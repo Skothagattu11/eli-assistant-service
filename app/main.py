@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 import structlog
 from fastapi import FastAPI
@@ -60,7 +60,15 @@ async def get_history(user_id: str):
 
 @app.get("/api/context/{user_id}")
 async def get_user_context(user_id: str):
-    ctx = await _context_service.fetch(user_id, date.today().isoformat())
+    # Use user's timezone (fetched first) to determine "today"
+    # Default to America/New_York; context_service will refine from profile
+    from zoneinfo import ZoneInfo
+    try:
+        tz = ZoneInfo("America/New_York")
+        today_str = datetime.now(tz).strftime("%Y-%m-%d")
+    except Exception:
+        today_str = datetime.utcnow().strftime("%Y-%m-%d")
+    ctx = await _context_service.fetch(user_id, today_str)
     return {
         "user_id": ctx.user_id,
         "timezone": ctx.timezone,
