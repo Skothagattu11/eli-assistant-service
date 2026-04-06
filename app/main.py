@@ -11,6 +11,7 @@ from app.api.activation_routes import router as activation_router
 from app.api.twilio_webhook import router as twilio_router
 from app.api.sendblue_webhook import router as sendblue_router
 from app.api.media_routes import router as media_router
+from app.api.meal_routes import router as meal_router
 from app.services.reminder_scheduler import start_scheduler, stop_scheduler
 from app.services.context_service import ContextService
 from app.core.database import get_supabase
@@ -41,6 +42,7 @@ app.include_router(activation_router)
 app.include_router(twilio_router)
 app.include_router(sendblue_router)
 app.include_router(media_router)
+app.include_router(meal_router)
 
 
 @app.get("/health")

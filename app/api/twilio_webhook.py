@@ -107,6 +107,8 @@ async def twilio_inbound(
         reply = await handle_task_swap_confirm(user_id, text, session, plan, db)
     elif intent == Intent.TASK_WHY:
         reply = await handle_task_why(user_id, session, plan, db)
+    elif intent == Intent.MEAL_FETCH:
+        reply = await _fetch_meal_summary(user_id, today)
     elif intent == Intent.MEAL_LOG:
         reply = await handle_meal_log(user_id, text, db)
     elif intent == Intent.RELAY_CONFIRM:
@@ -177,6 +179,33 @@ async def twilio_inbound(
         twilio.send_message(ConversationSid, reply)
 
     return {"status": "ok", "reply": reply, "intent": intent.value if intent else "llm"}
+
+
+async def _fetch_meal_summary(user_id: str, date_str: str) -> str:
+    """Fetch today's logged meals and return a text summary (for SMS/Twilio)."""
+    base = settings.PERSONALIZATION_API_URL
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{base}/api/v1/checkins/{user_id}/{date_str}")
+            if r.status_code == 200:
+                data = r.json()
+                nutrition_log = data.get("nutrition_log") or {}
+                meals = nutrition_log.get("meals") or []
+                totals = nutrition_log.get("daily_totals") or {}
+                if not meals:
+                    return "No meals logged yet today. Say what you ate to log it."
+                lines = ["Today's meals:"]
+                for m in meals:
+                    mtype = (m.get("type") or m.get("meal_type") or "meal").capitalize()
+                    items = ", ".join(m.get("items") or [])
+                    cal = (m.get("totals") or {}).get("calories") or 0
+                    lines.append(f"• {mtype}: {items} (~{cal} cal)")
+                if totals.get("calories"):
+                    lines.append(f"\nTotal: ~{totals['calories']} cal · {totals.get('protein_g',0)}g protein")
+                return "\n".join(lines)
+    except Exception as e:
+        logger.warning("Meal summary fetch failed", user_id=user_id, error=str(e))
+    return "Couldn't fetch your meals right now. Try again in a moment."
 
 
 async def _patch_checkin_rating(user_id: str, date_str: str, rating: int) -> None:

@@ -1,0 +1,312 @@
+"""
+Meal logging routes — two-step analyze → confirm flow for the chat UI.
+
+Flow:
+  1. POST /api/meal/analyze   — Gemini parses food text/description, checks for conflicts
+  2. POST /api/meal/confirm   — User confirms action (log / replace / discard), forwarded to personalization API
+  3. GET  /api/meal/today/{user_id} — Today's logged meals from personalization API
+
+Twilio SMS uses the old handle_meal_log() directly (no buttons on SMS).
+This flow is only for the chat UI where buttons are possible.
+"""
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+import httpx
+import structlog
+from fastapi import APIRouter, Header
+from pydantic import BaseModel
+
+from app.core.config import settings
+from app.services.gemini_client import get_client, make_config, extract_json, FLASH
+
+logger = structlog.get_logger(__name__)
+router = APIRouter(prefix="/api/meal")
+
+# ── Meal type rules ────────────────────────────────────────────────────────────
+# breakfast / lunch / dinner → one per day (conflict if same type exists)
+# snack → multiple allowed (no conflict)
+_SINGULAR_TYPES = {"breakfast", "lunch", "dinner"}
+
+_PARSE_PROMPT = """Analyze this food description. Return ONLY valid JSON — no markdown, no extra text.
+
+Current hour (24h): {hour}
+Message: "{text}"
+
+Return:
+{{
+  "meal_type": "breakfast|lunch|dinner|snack",
+  "items": ["item1", "item2"],
+  "estimated_calories": int,
+  "protein_g": int,
+  "carbs_g": int,
+  "fat_g": int,
+  "fiber_g": int,
+  "notes": "one-sentence nutritional insight"
+}}
+
+Rules:
+- Infer meal_type from the hour and content (e.g. hour<11 → breakfast, 11-14 → lunch, 14-17 → snack, 17+ → dinner)
+- Use USDA averages. Never return zero macros for real food.
+- If multiple foods, sum the macros."""
+
+
+# ── Pydantic models ────────────────────────────────────────────────────────────
+
+class AnalyzeRequest(BaseModel):
+    user_id: str
+    text: str
+    date: Optional[str] = None          # YYYY-MM-DD, defaults to today
+
+
+class ConfirmRequest(BaseModel):
+    user_id: str
+    date: Optional[str] = None
+    action: str                          # "log" | "replace" | "discard"
+    meal: dict                           # parsed meal dict from analyze step
+    meal_type: str
+    replace_id: Optional[str] = None    # id of existing meal to replace
+
+
+# ── Helpers ────────────────────────────────────────────────────────────────────
+
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _current_hour() -> int:
+    return datetime.now(timezone.utc).hour
+
+
+async def _fetch_existing_meals(user_id: str, date_str: str, auth_token: Optional[str] = None) -> list:
+    """Fetch already-logged meals from personalization API checkin."""
+    base = settings.PERSONALIZATION_API_URL
+    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    try:
+        async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
+            r = await client.get(f"{base}/api/v1/checkins/{user_id}/{date_str}")
+            if r.status_code == 200:
+                data = r.json()
+                nutrition_log = data.get("nutrition_log") or {}
+                return nutrition_log.get("meals") or []
+    except Exception as e:
+        logger.warning("meal_routes: failed to fetch existing meals", error=str(e))
+    return []
+
+
+async def _post_meal_to_api(user_id: str, date_str: str, meal_payload: dict,
+                             auth_token: Optional[str] = None) -> dict:
+    """Forward meal to personalization API. Returns response dict or raises."""
+    base = settings.PERSONALIZATION_API_URL
+    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
+        r = await client.post(
+            f"{base}/api/v1/checkins/{user_id}/{date_str}/nutrition/meal",
+            json=meal_payload,
+        )
+        if r.status_code in (200, 201):
+            return r.json()
+        raise RuntimeError(f"Personalization API returned {r.status_code}: {r.text[:200]}")
+
+
+async def _delete_meal_from_api(user_id: str, date_str: str, meal_id: str,
+                                 auth_token: Optional[str] = None) -> None:
+    """Delete a meal from personalization API (used for replace action)."""
+    base = settings.PERSONALIZATION_API_URL
+    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    try:
+        async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
+            await client.delete(
+                f"{base}/api/v1/checkins/{user_id}/{date_str}/nutrition/meal/{meal_id}",
+            )
+    except Exception as e:
+        logger.warning("meal_routes: delete existing meal failed", meal_id=meal_id, error=str(e))
+
+
+def _parse_macros(meal: dict) -> dict:
+    """Extract macro totals dict from a parsed meal."""
+    return {
+        "calories": meal.get("estimated_calories") or meal.get("totals", {}).get("calories") or 0,
+        "protein_g": meal.get("protein_g") or meal.get("totals", {}).get("protein_g") or 0,
+        "carbs_g": meal.get("carbs_g") or meal.get("totals", {}).get("carbs_g") or 0,
+        "fat_g": meal.get("fat_g") or meal.get("totals", {}).get("fat_g") or 0,
+        "fiber_g": meal.get("fiber_g") or meal.get("totals", {}).get("fiber_g") or 0,
+    }
+
+
+# ── Routes ─────────────────────────────────────────────────────────────────────
+
+@router.post("/analyze")
+async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Header(None)):
+    """
+    Step 1: Parse food description with Gemini, check for conflicts.
+
+    Returns:
+      { meal, meal_type, conflict: null | existing_meal }
+
+    The chat UI renders action buttons based on this response:
+    - conflict=null   → "Log [meal_type]" button
+    - conflict=...    → "Replace [meal_type]" + "Discard" buttons
+    """
+    date_str = req.date or _today()
+    auth_token = None
+    if authorization and authorization.startswith("Bearer "):
+        auth_token = authorization[7:]
+
+    # ── Parse with Gemini ──────────────────────────────────────────────
+    client = get_client()
+    config = make_config(json_mode=True, temperature=0)
+    hour = _current_hour()
+
+    try:
+        response = await client.aio.models.generate_content(
+            model=FLASH,
+            contents=_PARSE_PROMPT.format(text=req.text, hour=hour),
+            config=config,
+        )
+        parsed = extract_json(response.text)
+    except Exception as e:
+        logger.warning("meal_routes: Gemini parse failed", error=str(e))
+        parsed = {
+            "meal_type": "snack",
+            "items": [req.text],
+            "estimated_calories": 0,
+            "protein_g": 0, "carbs_g": 0, "fat_g": 0, "fiber_g": 0,
+            "notes": "",
+        }
+
+    meal_type = parsed.get("meal_type", "snack").lower()
+    parsed["meal_type"] = meal_type
+
+    # ── Conflict check (only for singular meal types) ──────────────────
+    conflict = None
+    if meal_type in _SINGULAR_TYPES:
+        existing = await _fetch_existing_meals(req.user_id, date_str, auth_token)
+        for m in existing:
+            if (m.get("type") or m.get("meal_type", "")).lower() == meal_type:
+                conflict = m
+                break
+
+    logger.info("meal_routes: analyzed",
+                user_id=req.user_id, meal_type=meal_type,
+                items=parsed.get("items"), has_conflict=bool(conflict))
+
+    return {
+        "status": "analyzed",
+        "meal": parsed,
+        "meal_type": meal_type,
+        "conflict": conflict,
+    }
+
+
+@router.post("/confirm")
+async def confirm_meal(req: ConfirmRequest, authorization: Optional[str] = Header(None)):
+    """
+    Step 2: User confirms their action after seeing the analysis.
+
+    action="discard"  → no API call, return discarded status
+    action="log"      → POST to personalization API
+    action="replace"  → DELETE existing + POST new to personalization API
+    """
+    date_str = req.date or _today()
+    auth_token = None
+    if authorization and authorization.startswith("Bearer "):
+        auth_token = authorization[7:]
+
+    if req.action == "discard":
+        return {"status": "discarded", "message": "Meal not logged."}
+
+    # Build meal payload for personalization API
+    macros = _parse_macros(req.meal)
+    meal_id = req.meal.get("id") or str(uuid.uuid4())
+    now_time = datetime.now(timezone.utc).strftime("%H:%M")
+
+    meal_payload = {
+        "id": meal_id,
+        "type": req.meal_type,
+        "time": req.meal.get("time") or now_time,
+        "items": req.meal.get("items") or [],
+        "totals": macros,
+        "notes": req.meal.get("notes") or "",
+    }
+
+    # Replace: delete old meal first
+    if req.action == "replace" and req.replace_id:
+        await _delete_meal_from_api(req.user_id, date_str, req.replace_id, auth_token)
+
+    try:
+        result = await _post_meal_to_api(req.user_id, date_str, meal_payload, auth_token)
+        logger.info("meal_routes: confirmed",
+                    user_id=req.user_id, action=req.action, meal_type=req.meal_type,
+                    calories=macros["calories"])
+
+        # Build human-readable note for the chat bubble
+        items_str = ", ".join(req.meal.get("items") or [req.meal_type])
+        note = result.get("note") or req.meal.get("notes") or ""
+        totals = result.get("daily_totals") or macros
+        gaps = result.get("gaps") or {}
+
+        action_label = "Replaced" if req.action == "replace" else "Logged"
+        reply = f"{action_label}: {items_str}\n~{macros['calories']} cal · {macros['protein_g']}g protein · {macros['carbs_g']}g carbs · {macros['fat_g']}g fat"
+        if gaps.get("protein_g"):
+            reply += f"\n{gaps['protein_g']}g protein remaining today."
+        if note:
+            reply += f"\n{note}"
+
+        return {
+            "status": "logged",
+            "meal_id": meal_id,
+            "meal_type": req.meal_type,
+            "macros": macros,
+            "daily_totals": totals,
+            "gaps": gaps,
+            "reply": reply,
+        }
+
+    except Exception as e:
+        logger.error("meal_routes: confirm failed", user_id=req.user_id, error=str(e))
+        return {
+            "status": "error",
+            "message": "Couldn't save the meal. Try again.",
+        }
+
+
+@router.get("/today/{user_id}")
+async def get_today_meals(user_id: str, date: Optional[str] = None,
+                           authorization: Optional[str] = Header(None)):
+    """
+    Fetch today's logged meals from personalization API.
+    Returns meals list + daily totals for display in the chat UI.
+    """
+    date_str = date or _today()
+    auth_token = None
+    if authorization and authorization.startswith("Bearer "):
+        auth_token = authorization[7:]
+
+    base = settings.PERSONALIZATION_API_URL
+    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+
+    try:
+        async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
+            r = await client.get(f"{base}/api/v1/checkins/{user_id}/{date_str}")
+            if r.status_code == 200:
+                data = r.json()
+                nutrition_log = data.get("nutrition_log") or {}
+                meals = nutrition_log.get("meals") or []
+                daily_totals = nutrition_log.get("daily_totals") or {}
+                targets = nutrition_log.get("targets") or {}
+                gaps = nutrition_log.get("gaps") or {}
+                return {
+                    "date": date_str,
+                    "meals": meals,
+                    "daily_totals": daily_totals,
+                    "targets": targets,
+                    "gaps": gaps,
+                    "meal_count": len(meals),
+                }
+            elif r.status_code == 404:
+                return {"date": date_str, "meals": [], "daily_totals": {}, "targets": {}, "gaps": {}, "meal_count": 0}
+    except Exception as e:
+        logger.warning("meal_routes: fetch today meals failed", user_id=user_id, error=str(e))
+
+    return {"date": date_str, "meals": [], "daily_totals": {}, "targets": {}, "gaps": {}, "meal_count": 0}

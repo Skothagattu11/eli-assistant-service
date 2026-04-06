@@ -13,6 +13,7 @@ class Intent(str, Enum):
     TASK_SWAP_CONFIRM = "task_swap_confirm"
     TASK_WHY = "task_why"
     MEAL_LOG = "meal_log"
+    MEAL_FETCH = "meal_fetch"     # "what have I eaten", "show my meals", "my meals today"
     RELAY_CONFIRM = "relay_confirm"
     RELAY_DENY = "relay_deny"
     CHECKIN_RATING = "checkin_rating"
@@ -28,6 +29,8 @@ _PATTERNS: list[tuple[re.Pattern, Intent]] = [
     (re.compile(r"^(skip|not today|pass|nope)$", re.I), Intent.TASK_SKIP),
     (re.compile(r"^(swap|alternative|different|another)", re.I), Intent.TASK_SWAP),
     (re.compile(r"^(why|reason|explain)\??\s*$", re.I), Intent.TASK_WHY),
+    # Meal fetch — "what have I eaten", "my meals", "show meals", "food log"
+    (re.compile(r"\b(what (have|did) i (eat|ate|have)|my meals|show meals|food log|what i('ve)? eaten|nutrition today)\b", re.I), Intent.MEAL_FETCH),
     (re.compile(r"\b(had|ate|just had|just ate|eating)\b", re.I), Intent.MEAL_LOG),
 ]
 

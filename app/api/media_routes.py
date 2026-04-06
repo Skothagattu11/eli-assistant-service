@@ -1,24 +1,45 @@
 """
 Media analysis routes — voice and camera input for meal/ingredient analysis.
 Uses Gemini's multimodal capabilities: audio Part for voice, image Part for photos.
+
+Voice and photo routes return { status: "analyzed", meal: {...}, meal_type, conflict: null }
+so the chat UI can show action buttons (Log / Replace / Discard) before writing to the DB.
 """
 from datetime import datetime, timezone
+from typing import Optional
 
 import structlog
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, File, Form, Header, UploadFile
 from google.genai import types
 
-from app.core.database import get_supabase
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH
+from app.api.meal_routes import _fetch_existing_meals, _SINGULAR_TYPES
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/media")
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+async def _check_conflict(user_id: str, meal_type: str, date_str: str,
+                           auth_token: Optional[str]) -> Optional[dict]:
+    """Return existing meal dict if conflict exists, else None."""
+    if meal_type not in _SINGULAR_TYPES:
+        return None
+    existing = await _fetch_existing_meals(user_id, date_str, auth_token)
+    for m in existing:
+        if (m.get("type") or m.get("meal_type", "")).lower() == meal_type:
+            return m
+    return None
 
 _VOICE_MEAL_PROMPT = """The user recorded a voice message describing food they ate or a meal.
 Transcribe the audio, then analyze the meal.
 Return ONLY valid JSON — no markdown:
 {
   "transcription": "what they said",
+  "meal_type": "breakfast|lunch|dinner|snack",
   "items": ["item1", "item2"],
   "estimated_calories": int,
   "protein_g": int,
@@ -27,12 +48,14 @@ Return ONLY valid JSON — no markdown:
   "fiber_g": int,
   "notes": "brief nutritional insight"
 }
-Use USDA data for estimates. Never return zero macros for real food."""
+Use USDA data for estimates. Never return zero macros for real food.
+Infer meal_type from content (oatmeal/eggs → breakfast, salad/sandwich → lunch, etc.)."""
 
 _PHOTO_MEAL_PROMPT = """Analyze this food photo.
 Identify all visible food items and estimate nutritional content using USDA data.
 Return ONLY valid JSON — no markdown:
 {
+  "meal_type": "breakfast|lunch|dinner|snack",
   "items": ["item1", "item2"],
   "estimated_calories": int,
   "protein_g": int,
@@ -42,7 +65,8 @@ Return ONLY valid JSON — no markdown:
   "ingredients_of_concern": ["high sodium", "processed sugar"],
   "notes": "brief nutritional insight"
 }
-Never return zero macros for visible food."""
+Never return zero macros for visible food.
+Infer meal_type from the food content (oatmeal → breakfast, burger → lunch/dinner, etc.)."""
 
 _INGREDIENT_PROMPT = """Analyze the ingredients or nutrition label in this photo.
 Return ONLY valid JSON — no markdown:
@@ -93,11 +117,17 @@ def _format_nutrition_reply(parsed: dict, transcription: str | None = None) -> s
 async def voice_meal_log(
     user_id: str = Form(...),
     audio: UploadFile = File(...),
+    authorization: Optional[str] = Header(None),
 ):
-    """Accepts a recorded audio file, transcribes + analyzes as a meal log."""
-    db = get_supabase()
+    """
+    Accepts a recorded audio file, transcribes + analyzes as a meal.
+    Returns analyzed meal data with conflict info — does NOT log directly.
+    Chat UI renders action buttons; user must confirm via POST /api/meal/confirm.
+    """
     audio_bytes = await audio.read()
     mime_type = audio.content_type or "audio/webm"
+    date_str = _today()
+    auth_token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
 
     client = get_client()
     config = make_config(json_mode=True, temperature=0)
@@ -116,30 +146,36 @@ async def voice_meal_log(
         logger.warning("Voice meal parse failed", user_id=user_id, error=str(e))
         return {"status": "error", "reply": "Couldn't parse the audio. Try typing your meal instead."}
 
-    now = datetime.now(timezone.utc).isoformat()
-    db.table("meal_logs").insert({
-        "user_id": user_id,
-        "logged_at": now,
-        "raw_text": parsed.get("transcription", "voice input"),
-        "items": parsed.get("items", []),
-        "estimated_calories": parsed.get("estimated_calories", 0),
-        "protein_g": parsed.get("protein_g", 0),
-        "date": now[:10],
-    }).execute()
+    meal_type = (parsed.get("meal_type") or "snack").lower()
+    parsed["meal_type"] = meal_type
+    conflict = await _check_conflict(user_id, meal_type, date_str, auth_token)
 
-    reply = _format_nutrition_reply(parsed, transcription=parsed.get("transcription"))
-    return {"status": "ok", "reply": reply, "intent": "meal_log", "data": parsed}
+    logger.info("Voice meal analyzed", user_id=user_id, meal_type=meal_type,
+                items=parsed.get("items"), has_conflict=bool(conflict))
+    return {
+        "status": "analyzed",
+        "meal": parsed,
+        "meal_type": meal_type,
+        "conflict": conflict,
+        "transcription": parsed.get("transcription", ""),
+    }
 
 
 @router.post("/photo-meal")
 async def photo_meal_log(
     user_id: str = Form(...),
     image: UploadFile = File(...),
+    authorization: Optional[str] = Header(None),
 ):
-    """Accepts a food photo, identifies items and estimates nutrition."""
-    db = get_supabase()
+    """
+    Accepts a food photo, identifies items and estimates nutrition.
+    Returns analyzed meal data with conflict info — does NOT log directly.
+    Chat UI renders action buttons; user must confirm via POST /api/meal/confirm.
+    """
     image_bytes = await image.read()
     mime_type = image.content_type or "image/jpeg"
+    date_str = _today()
+    auth_token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
 
     client = get_client()
     config = make_config(json_mode=True, temperature=0)
@@ -158,19 +194,18 @@ async def photo_meal_log(
         logger.warning("Photo meal parse failed", user_id=user_id, error=str(e))
         return {"status": "error", "reply": "Couldn't analyze the photo. Make sure the food is visible."}
 
-    now = datetime.now(timezone.utc).isoformat()
-    db.table("meal_logs").insert({
-        "user_id": user_id,
-        "logged_at": now,
-        "raw_text": "photo",
-        "items": parsed.get("items", []),
-        "estimated_calories": parsed.get("estimated_calories", 0),
-        "protein_g": parsed.get("protein_g", 0),
-        "date": now[:10],
-    }).execute()
+    meal_type = (parsed.get("meal_type") or "snack").lower()
+    parsed["meal_type"] = meal_type
+    conflict = await _check_conflict(user_id, meal_type, date_str, auth_token)
 
-    reply = _format_nutrition_reply(parsed)
-    return {"status": "ok", "reply": reply, "intent": "meal_log", "data": parsed}
+    logger.info("Photo meal analyzed", user_id=user_id, meal_type=meal_type,
+                items=parsed.get("items"), has_conflict=bool(conflict))
+    return {
+        "status": "analyzed",
+        "meal": parsed,
+        "meal_type": meal_type,
+        "conflict": conflict,
+    }
 
 
 @router.post("/scan-ingredients")
