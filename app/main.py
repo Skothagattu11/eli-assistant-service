@@ -1,8 +1,9 @@
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
@@ -59,7 +60,7 @@ async def get_history(user_id: str):
 
 
 @app.get("/api/context/{user_id}")
-async def get_user_context(user_id: str):
+async def get_user_context(user_id: str, authorization: Optional[str] = Header(None)):
     # Use user's timezone (fetched first) to determine "today"
     # Default to America/New_York; context_service will refine from profile
     from zoneinfo import ZoneInfo
@@ -68,7 +69,12 @@ async def get_user_context(user_id: str):
         today_str = datetime.now(tz).strftime("%Y-%m-%d")
     except Exception:
         today_str = datetime.utcnow().strftime("%Y-%m-%d")
-    ctx = await _context_service.fetch(user_id, today_str)
+    # Extract JWT from Authorization header if present — forwarded to personalization API
+    # so WHOOP/Sahha data endpoints can authenticate the user
+    auth_token = None
+    if authorization and authorization.startswith("Bearer "):
+        auth_token = authorization[7:]
+    ctx = await _context_service.fetch(user_id, today_str, auth_token=auth_token)
     return {
         "user_id": ctx.user_id,
         "timezone": ctx.timezone,

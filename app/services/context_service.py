@@ -165,17 +165,20 @@ class ContextService:
         for k in keys:
             del self._cache[k]
 
-    async def fetch(self, user_id: str, for_date: str, force_refresh: bool = False) -> UserContext:
+    async def fetch(self, user_id: str, for_date: str, force_refresh: bool = False,
+                    auth_token: Optional[str] = None) -> UserContext:
         cache_key = f"{user_id}:{for_date}"
         now = time.monotonic()
 
-        if not force_refresh and cache_key in self._cache:
+        # Only use cache for unauthenticated fetches; always re-fetch when caller
+        # supplies a JWT so we get live wearable data instead of cached nulls.
+        if not force_refresh and not auth_token and cache_key in self._cache:
             cached_at, cached_ctx = self._cache[cache_key]
             if now - cached_at < _CACHE_TTL_SECONDS:
                 logger.debug("Context cache hit", user_id=user_id, age_s=int(now - cached_at))
                 return cached_ctx
 
-        ctx = await self._fetch_all(user_id, for_date)
+        ctx = await self._fetch_all(user_id, for_date, auth_token=auth_token)
         self._cache[cache_key] = (now, ctx)
         # Evict oldest entries if cache grows too large
         if len(self._cache) > _CACHE_MAX_ENTRIES:
@@ -183,11 +186,13 @@ class ContextService:
             del self._cache[oldest_key]
         return ctx
 
-    async def _fetch_all(self, user_id: str, for_date: str) -> UserContext:
+    async def _fetch_all(self, user_id: str, for_date: str,
+                         auth_token: Optional[str] = None) -> UserContext:
         ctx = UserContext(user_id=user_id)
         base = settings.PERSONALIZATION_API_URL
+        headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
 
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
 
             # ── 1. Profile ────────────────────────────────────────────
             try:
