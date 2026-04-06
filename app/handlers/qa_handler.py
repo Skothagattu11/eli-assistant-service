@@ -20,6 +20,38 @@ No bullet points. No emoji. Write like a knowledgeable coach, not a list."""
 def _build_context_block(ctx: UserContext) -> str:
     parts = []
 
+    # ── User profile & onboarding ──────────────────────────────────────
+    profile_parts = []
+    if ctx.training_level:
+        profile_parts.append(f"training level: {ctx.training_level}")
+    if ctx.time_capacity:
+        profile_parts.append(f"time capacity: {ctx.time_capacity}")
+    if ctx.work_start_time and ctx.work_end_time:
+        profile_parts.append(f"work hours: {ctx.work_start_time}–{ctx.work_end_time}")
+    if profile_parts:
+        parts.append(f"User profile: {', '.join(profile_parts)}")
+    if ctx.primary_goals:
+        parts.append(f"Goals: {', '.join(ctx.primary_goals)}")
+    if ctx.blockers:
+        parts.append(f"Blockers: {', '.join(ctx.blockers)}")
+    if ctx.active_plans:
+        for ap in ctx.active_plans:
+            sport = ap.get("sport", "")
+            archetype = ap.get("archetype", "")
+            wt = ap.get("workout_time", "")
+            line = "Active plan:"
+            if sport and sport != "general_fitness":
+                line += f" sport={sport}"
+            if archetype:
+                line += f", archetype={archetype}"
+            if wt:
+                line += f", workout time={wt}"
+            parts.append(line)
+    if ctx.supplement_stacks:
+        names = [s.get("name", str(s)) for s in ctx.supplement_stacks[:5]]
+        parts.append(f"Supplements: {', '.join(names)}")
+
+    # ── Protocol & daily plan ──────────────────────────────────────────
     parts.append(f"Protocol: {ctx.protocol_name}" + (f" + {ctx.protocol_secondary}" if ctx.protocol_secondary else ""))
     parts.append(f"Energy zone: {ctx.energy_zone}")
     if ctx.day_tagline:
@@ -34,6 +66,8 @@ def _build_context_block(ctx: UserContext) -> str:
         parts.append(f"Today's approach: {ctx.today_approach}")
     if ctx.morning_message:
         parts.append(f"Morning message: {ctx.morning_message}")
+
+    # ── Health analysis ───────────────────────────────────────────────
     if ctx.health_overall:
         parts.append(f"Health assessment: {ctx.health_overall} (urgency: {ctx.health_urgency})")
     if ctx.health_patterns:
@@ -43,10 +77,8 @@ def _build_context_block(ctx: UserContext) -> str:
     if ctx.prevention_alerts:
         for a in ctx.prevention_alerts:
             parts.append(f"Alert [{a['severity']}]: {a['title']} — {a['message']}")
-    if ctx.primary_goals:
-        parts.append(f"Goals: {', '.join(ctx.primary_goals)}")
 
-    # WHOOP sleep details
+    # ── Wearable — sleep ──────────────────────────────────────────────
     sleep_parts = []
     if ctx.sleep_duration_hours is not None:
         sleep_parts.append(f"{ctx.sleep_duration_hours:.1f}h")
@@ -63,7 +95,20 @@ def _build_context_block(ctx: UserContext) -> str:
     if sleep_parts:
         parts.append(f"Sleep: {', '.join(sleep_parts)}")
 
-    # Data source
+    # ── Wearable — recovery ───────────────────────────────────────────
+    if ctx.recovery_score is not None:
+        rec_line = f"Recovery: {ctx.recovery_score:.0f}%"
+        if ctx.recovery_trend:
+            rec_line += f" ({ctx.recovery_trend})"
+        if ctx.hrv_rmssd is not None:
+            rec_line += f", HRV {ctx.hrv_rmssd:.0f}ms"
+            if ctx.hrv_vs_baseline_pct is not None:
+                rec_line += f" ({ctx.hrv_vs_baseline_pct:+.0f}% vs baseline)"
+        if ctx.rhr is not None:
+            rec_line += f", RHR {ctx.rhr}bpm"
+        parts.append(rec_line)
+
+    # ── Wearable — source & baselines ─────────────────────────────────
     if ctx.data_source and ctx.data_source != "unknown":
         source_str = ctx.data_source.upper()
         if ctx.connected_sources:
@@ -72,11 +117,14 @@ def _build_context_block(ctx: UserContext) -> str:
         parts.append(f"Wearable data source: {source_str}")
     if ctx.has_manual_overrides and ctx.manual_overrides:
         overrides = ", ".join(f"{k}: {v}" for k, v in ctx.manual_overrides.items())
-        parts.append(f"Manual overrides applied: {overrides}")
+        parts.append(f"Manual overrides: {overrides}")
     if ctx.baseline_recovery is not None:
-        parts.append(f"30-day baselines: recovery {ctx.baseline_recovery:.0f}%, HRV {ctx.baseline_hrv:.0f}ms, sleep {ctx.baseline_sleep:.1f}h")
+        parts.append(
+            f"30-day baselines: recovery {ctx.baseline_recovery:.0f}%, "
+            f"HRV {ctx.baseline_hrv:.0f}ms, sleep {ctx.baseline_sleep:.1f}h"
+        )
 
-    # Activity
+    # ── Activity ──────────────────────────────────────────────────────
     activity_parts = []
     if ctx.daily_steps:
         activity_parts.append(f"{ctx.daily_steps:,} steps")
@@ -87,7 +135,7 @@ def _build_context_block(ctx: UserContext) -> str:
     if activity_parts:
         parts.append(f"Activity: {', '.join(activity_parts)}")
 
-    # Wearable strain & workout
+    # ── Strain & workout ──────────────────────────────────────────────
     strain_parts = []
     if ctx.daily_strain is not None:
         strain_parts.append(f"today {ctx.daily_strain:.1f}")
@@ -105,7 +153,7 @@ def _build_context_block(ctx: UserContext) -> str:
             workout_line += f", max HR {ctx.max_heart_rate} bpm"
         parts.append(workout_line)
 
-    # Calendar commitments
+    # ── Calendar & commitments ────────────────────────────────────────
     if ctx.num_meetings_today:
         meeting_line = f"Meetings today: {ctx.num_meetings_today} ({ctx.meeting_hours_today:.1f}h)"
         if ctx.evening_meetings:
@@ -125,21 +173,61 @@ def _build_context_block(ctx: UserContext) -> str:
         if meal_times:
             parts.append(f"Meal windows: {', '.join(meal_times)}")
 
+    # ── Weekly performance goals ──────────────────────────────────────
+    if ctx.week_type or ctx.weekly_focus:
+        wk_line = f"This week: {ctx.week_type} week"
+        if ctx.weekly_focus:
+            wk_line += f" — focus: {ctx.weekly_focus}"
+        parts.append(wk_line)
+    if ctx.weekly_goals:
+        parts.append(
+            f"Weekly goals ({ctx.weekly_goals_completed} completed, "
+            f"{ctx.weekly_goals_on_track} on track, "
+            f"{ctx.weekly_goals_behind} behind of {ctx.weekly_goal_count}):"
+        )
+        for g in ctx.weekly_goals:
+            label   = g.get("label") or g.get("metric", "")
+            status  = g.get("status", "")
+            cur     = g.get("current_value")
+            target  = g.get("target_value")
+            pct     = g.get("current_pct")
+            unit    = g.get("unit", "")
+            line = f"  · {label}: {status}"
+            if cur is not None and target is not None:
+                line += f" ({cur}{unit} / {target}{unit})"
+            elif pct is not None:
+                line += f" ({pct:.0f}%)"
+            parts.append(line)
+    if ctx.weekly_adherence_pct is not None:
+        parts.append(f"Weekly protocol adherence: {ctx.weekly_adherence_pct:.0f}%")
+    if ctx.weekly_category_progress:
+        cat_lines = []
+        for cat, prog in ctx.weekly_category_progress.items():
+            actual = prog.get("actual", 0)
+            target = prog.get("target", 0)
+            pct    = prog.get("completion_pct")
+            cat_lines.append(
+                f"{cat}: {actual}/{target}" + (f" ({pct:.0f}%)" if pct is not None else "")
+            )
+        if cat_lines:
+            parts.append("Category progress this week: " + ", ".join(cat_lines))
+
+    # ── Today's tasks ─────────────────────────────────────────────────
     if ctx.tasks_completed or ctx.tasks_total:
         parts.append(f"Tasks completed today: {ctx.tasks_completed}/{ctx.tasks_total}")
 
     if ctx.tasks:
         parts.append("Today's scheduled tasks (in order):")
         for i, t in enumerate(ctx.tasks, 1):
-            name = t.get("name", "")
-            time_str = t.get("scheduled_time") or ""
-            dur = t.get("duration_minutes") or ""
-            cat = t.get("category") or ""
-            energy = t.get("energy_level_needed") or ""
-            reasoning = t.get("reasoning") or ""
+            name       = t.get("name", "")
+            time_str   = t.get("scheduled_time") or ""
+            dur        = t.get("duration_minutes") or ""
+            cat        = t.get("category") or ""
+            energy     = t.get("energy_level_needed") or ""
+            reasoning  = t.get("reasoning") or ""
             health_tag = t.get("health_tag") or ""
             health_reason = t.get("health_reason") or ""
-            desc = t.get("task_description") or ""
+            desc       = t.get("task_description") or ""
 
             line = f"  {i}. {name}"
             if time_str:
@@ -160,7 +248,7 @@ def _build_context_block(ctx: UserContext) -> str:
             alts = t.get("alternatives") or []
             if alts:
                 alt_names = [f"{a['name']} ({a.get('duration_minutes', '?')}min)" for a in alts[:3]]
-                parts.append(f"     Alternatives: {', '.join(alt_names)}")
+                parts.append(f"     Swap options: {', '.join(alt_names)}")
     elif ctx.plan_reasoning:
         parts.append(f"Plan reasoning: {ctx.plan_reasoning}")
 
