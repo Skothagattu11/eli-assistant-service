@@ -25,7 +25,7 @@ services:
         sync: false
       - key: SUPABASE_KEY
         sync: false
-      - key: ANTHROPIC_API_KEY
+      - key: GEMINI_API_KEY
         sync: false
       - key: EXPERT_RELAY_ENABLED
         value: "true"

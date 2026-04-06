@@ -28,7 +28,7 @@ _PATTERNS: list[tuple[re.Pattern, Intent]] = [
     (re.compile(r"^(skip|not today|pass|nope)$", re.I), Intent.TASK_SKIP),
     (re.compile(r"^(swap|alternative|different|another)", re.I), Intent.TASK_SWAP),
     (re.compile(r"^(why|reason|explain)\??\s*$", re.I), Intent.TASK_WHY),
-    (re.compile(r"\b(had|ate|just had|eating|breakfast|lunch|dinner|snack)\b", re.I), Intent.MEAL_LOG),
+    (re.compile(r"\b(had|ate|just had|just ate|eating)\b", re.I), Intent.MEAL_LOG),
 ]
 
 _RELAY_YES = re.compile(r"^(yes|yeah|yep|sure|ok|okay)$", re.I)
@@ -57,6 +57,9 @@ class IntentRouter:
 
         for pattern, intent in _PATTERNS:
             if pattern.search(text):
+                # Don't classify as MEAL_LOG if the message is a question
+                if intent == Intent.MEAL_LOG and "?" in text:
+                    continue
                 return intent
 
         return None
@@ -71,8 +74,8 @@ Message: "{text}"
 
 Categories:
 - CART_CHECK: User is listing multiple grocery/store items to check alignment with their diet (must have 2+ items separated by commas or line breaks, e.g. "almond butter, eggs, white bread")
-- MEAL_LOG: User is reporting food they ate or plan to eat (includes single food items, e.g. "eggs", "had oatmeal", "just ate a banana")
-- QUESTION: User is asking a health or wellness question
+- MEAL_LOG: User is REPORTING food they actually consumed — past or present tense (e.g. "had oatmeal", "just ate a banana", "ate junk food today"). NOT a question about food.
+- QUESTION: User is asking anything — including questions that mention food (e.g. "is almond butter good for me?", "should I eat before my workout?", "what should I have for lunch?")
 - CHITCHAT: Greeting, acknowledgement, or off-topic
 
 Reply with ONLY the category name."""

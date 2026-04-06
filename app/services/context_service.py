@@ -40,6 +40,7 @@ from app.core.config import settings
 logger = structlog.get_logger(__name__)
 
 _CACHE_TTL_SECONDS = 30 * 60   # 30 minutes
+_CACHE_MAX_ENTRIES = 30        # evict oldest entries beyond this limit
 
 
 @dataclass
@@ -176,13 +177,17 @@ class ContextService:
 
         ctx = await self._fetch_all(user_id, for_date)
         self._cache[cache_key] = (now, ctx)
+        # Evict oldest entries if cache grows too large
+        if len(self._cache) > _CACHE_MAX_ENTRIES:
+            oldest_key = min(self._cache, key=lambda k: self._cache[k][0])
+            del self._cache[oldest_key]
         return ctx
 
     async def _fetch_all(self, user_id: str, for_date: str) -> UserContext:
         ctx = UserContext(user_id=user_id)
         base = settings.PERSONALIZATION_API_URL
 
-        async with httpx.AsyncClient(timeout=12.0) as client:
+        async with httpx.AsyncClient(timeout=8.0) as client:
 
             # ── 1. Profile ────────────────────────────────────────────
             try:
