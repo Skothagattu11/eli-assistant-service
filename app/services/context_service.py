@@ -6,27 +6,17 @@ No separate Supabase cache table — the cache key is user_id:date, so a date ro
 automatically invalidates stale context. Server restart triggers a re-fetch on first
 message, which is acceptable.
 
-What is fetched (in order):
-  1. Profile           — /api/v1/users/{user_id}/profile
-                          timezone, schedule, goals, blockers, training level,
-                          time capacity, work hours, supplement stacks, active plans
-  2. Daily plan        — /api/v1/personalization/daily-plan/{user_id}/{date}
-                          protocol, tasks (+ alternatives), energy zone, health analysis
-  3. Daily checkin     — /api/v1/checkins/{user_id}/{date}
-                          completed task count (derived from tasks_completed_details)
-  4. Health metrics    — /api/v1/health/metrics?user_id=&date=&days=3
-                          WHOOP/Oura/Sahha/Spike merged: recovery, HRV, sleep, strain,
-                          steps, baselines, 3-day trend
-  5. Health context    — /api/v1/health/context?user_id=&date=
-                          recurring commitments, meal windows, meeting counts
-  6. Weekly goals      — /api/v1/weekly-performance/goals/{user_id}
-                          week_type, weekly focus, per-goal progress and status
-  7. Weekly adherence  — /api/v1/weekly-performance/adherence/{user_id}
-                          overall completion %, per-category target vs actual
+Single endpoint call:
+  GET /api/v1/context/{user_id}/snapshot?date={date}
 
-NOT fetched (require user JWT — server-to-server calls blocked):
-  - /api/v1/sc/context          (sport/SC profile — needs auth)
-  - /api/v1/users/{id}/progress (protocol streaks — needs auth)
+  Returns a fully-typed UserContextSnapshot covering:
+    - Profile (onboarding data, day templates, weekly schedule, supplement stacks)
+    - Health metrics (WHOOP/Oura/Sahha/Spike, with DB fallback)
+    - 30-day baselines
+    - Today's daily plan (protocol, tasks, health analysis, calendar context)
+    - Weekly performance (goals + progress + adherence)
+
+  Pass Authorization: Bearer <jwt> to enable live wearable fetches.
 """
 
 import time
@@ -194,277 +184,173 @@ class ContextService:
         base = settings.PERSONALIZATION_API_URL
         headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
 
-        async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
-
-            # ── 1. Profile ────────────────────────────────────────────
-            try:
-                r = await client.get(f"{base}/api/v1/users/{user_id}/profile")
-                if r.status_code == 200:
-                    p = r.json()
-                    od = p.get("onboarding_data") or {}
-                    ctx.timezone = p.get("timezone") or "America/New_York"
-
-                    ctx.wake_time       = od.get("wake_time", "07:00")
-                    ctx.sleep_time      = od.get("sleep_time", "23:00")
-                    ctx.work_start_time = od.get("work_start_time")
-                    ctx.work_end_time   = od.get("work_end_time")
-                    ctx.primary_goals   = od.get("primary_goals") or od.get("primary_goal") and [od["primary_goal"]] or []
-                    ctx.blockers        = od.get("blockers") or []
-                    ctx.meeting_load    = od.get("meeting_load", "2-4h")
-                    ctx.training_level  = od.get("training_level", "intermediate")
-                    ctx.time_capacity   = od.get("time_capacity", "30-45min")
-
-                    # Supplement stacks
-                    raw_stacks = od.get("supplement_stacks") or []
-                    ctx.supplement_stacks = [
-                        s if isinstance(s, dict) else {"name": str(s)}
-                        for s in raw_stacks
-                    ]
-
-                    # Active plans (sport / archetype combos)
-                    raw_plans = od.get("active_plans") or od.get("archetype_profiles") or []
-                    ctx.active_plans = [
-                        {
-                            "sport":          ap.get("sport", "general_fitness"),
-                            "archetype":      ap.get("archetype", ""),
-                            "workout_time":   ap.get("workout_time", ""),
-                            "training_level": ap.get("training_level", ctx.training_level),
-                        }
-                        for ap in raw_plans if isinstance(ap, dict)
-                    ]
-
-                    # Day templates — user-defined day types (Gym Day, Office Day, Rest Day etc.)
-                    # Stored as onboarding_data.day_templates [{name, days:[0-6], schedule, ...}]
-                    # days array uses 0=Mon…6=Sun (same as Python weekday())
-                    day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-                    raw_templates = od.get("day_templates") or []
-                    ctx.day_templates = raw_templates
-                    weekly = {}
-                    for tmpl in raw_templates:
-                        if not isinstance(tmpl, dict):
-                            continue
-                        name = tmpl.get("name", "")
-                        for day_idx in (tmpl.get("days") or []):
-                            if isinstance(day_idx, int) and 0 <= day_idx <= 6:
-                                weekly[day_names[day_idx]] = name
-                    ctx.weekly_schedule = weekly
-            except Exception as e:
-                logger.warning("Profile fetch failed", user_id=user_id, error=str(e))
-
-            # ── 2. Daily plan ─────────────────────────────────────────
-            try:
-                r = await client.get(f"{base}/api/v1/personalization/daily-plan/{user_id}/{for_date}")
-                if r.status_code == 200:
-                    resp = r.json()
-                    plan = resp.get("plan") or resp
-
-                    ctx.protocol_name      = plan.get("protocol_name", "")
-                    ctx.protocol_secondary = plan.get("protocol_secondary") or ""
-                    ctx.energy_zone        = plan.get("energy_zone", "green")
-                    ctx.tasks              = plan.get("tasks", [])
-                    ctx.plan_reasoning     = plan.get("reasoning", "")
-                    ctx.calendar_context   = plan.get("calendar_context", "")
-                    ctx.confidence_score   = plan.get("confidence_score", 0.0)
-                    ctx.tasks_total        = len(ctx.tasks)
-
-                    a1 = plan.get("agent1_response") or {}
-                    ha = a1.get("health_analysis") or {}
-                    ctx.health_patterns  = ha.get("patterns_detected") or []
-                    ctx.health_red_flags = ha.get("red_flags") or []
-                    ctx.health_urgency   = ha.get("urgency_level") or "low"
-                    ctx.health_overall   = ha.get("overall_assessment") or ""
-
-                    ps      = a1.get("protocol_selection") or {}
-                    primary = ps.get("primary") or {}
-                    ctx.protocol_why = primary.get("why") or ""
-                    ctx.day_tagline  = a1.get("day_tagline") or ""
-
-                    ug = a1.get("user_guidance") or {}
-                    ctx.morning_message      = ug.get("morning_message") or ""
-                    ctx.protocol_explanation = ug.get("protocol_explanation") or ""
-                    ctx.today_approach       = ug.get("today_approach") or ""
-
-                    insights = resp.get("insights") or plan.get("insights") or {}
-                    brief    = insights.get("todays_brief") or {}
-                    ctx.todays_brief    = brief.get("headline") or ""
-                    alerts              = insights.get("prevention_alerts") or []
-                    ctx.prevention_alerts = [
-                        {"severity": a.get("severity"), "title": a.get("title"), "message": a.get("message")}
-                        for a in alerts
-                    ]
-
-                    logger.info("Plan loaded", user_id=user_id,
-                                task_count=len(ctx.tasks), protocol=ctx.protocol_name, zone=ctx.energy_zone)
-            except Exception as e:
-                logger.warning("Daily plan fetch failed", user_id=user_id, error=str(e))
-
-            # ── 3. Daily checkin ──────────────────────────────────────
-            try:
-                r = await client.get(f"{base}/api/v1/checkins/{user_id}/{for_date}")
-                if r.status_code == 200:
-                    checkin = r.json()
-                    details = checkin.get("tasks_completed_details") or []
-                    if isinstance(details, str):
-                        import json as _json
-                        details = _json.loads(details)
-                    ctx.tasks_completed = sum(1 for t in details if t.get("completed") and not t.get("skipped"))
-                    top_total = checkin.get("tasks_total") or 0
-                    if top_total > 0:
-                        ctx.tasks_total = top_total
-                    elif ctx.tasks_total == 0:
-                        ctx.tasks_total = len(details)
-            except Exception as e:
-                logger.warning("Checkin fetch failed", user_id=user_id, error=str(e))
-
-            # ── 4. Unified health metrics ─────────────────────────────
+        async with httpx.AsyncClient(timeout=12.0, headers=headers) as client:
             try:
                 r = await client.get(
-                    f"{base}/api/v1/health/metrics",
-                    params={"user_id": user_id, "date": for_date, "days": 3},
+                    f"{base}/api/v1/context/{user_id}/snapshot",
+                    params={"date": for_date},
                 )
-                if r.status_code == 200:
-                    data    = r.json()
-                    metrics = data.get("metrics", [])
-                    if metrics:
-                        m = metrics[0]
-                        ctx.recovery_score       = m.get("recovery_score")
-                        ctx.hrv_rmssd            = m.get("hrv_rmssd")
-                        ctx.hrv_vs_baseline_pct  = m.get("hrv_vs_baseline_pct")
-                        ctx.rhr                  = m.get("rhr") or m.get("resting_heart_rate")
-                        ctx.spo2                 = m.get("spo2")
-                        ctx.data_source          = m.get("data_source", "unknown")
-                        ctx.metric_sources       = m.get("metric_sources") or {}
+                if r.status_code != 200:
+                    logger.warning("Snapshot fetch failed", user_id=user_id,
+                                   status=r.status_code, body=r.text[:200])
+                    return ctx
 
-                        ctx.sleep_duration_hours  = m.get("sleep_duration_hours")
-                        ctx.sleep_efficiency_pct  = m.get("sleep_efficiency_pct")
-                        ctx.sleep_performance_pct = m.get("sleep_performance_pct")
-                        ctx.sleep_debt_hours      = m.get("sleep_debt_hours")
-                        ctx.rem_pct               = m.get("rem_pct")
-                        ctx.deep_pct              = m.get("deep_pct")
-                        ctx.disturbances          = m.get("disturbances")
-                        ctx.respiratory_rate      = m.get("respiratory_rate")
-
-                        ctx.daily_strain       = m.get("daily_strain")
-                        ctx.workout_strain     = m.get("workout_strain")
-                        ctx.workout_duration_min = m.get("workout_duration_min")
-                        ctx.max_heart_rate     = m.get("max_heart_rate")
-                        ctx.avg_heart_rate     = m.get("avg_heart_rate")
-
-                        ctx.daily_steps        = m.get("daily_steps")
-                        ctx.active_calories    = m.get("active_calories")
-                        ctx.oura_readiness_score = m.get("oura_readiness_score")
-
-                        ctx.has_manual_overrides = m.get("has_manual_overrides", False)
-                        ctx.manual_overrides     = m.get("manual_overrides") or {}
-
-                        ctx.num_meetings_today  = m.get("num_meetings_today") or 0
-                        ctx.meeting_hours_today = m.get("meeting_hours_today") or 0.0
-                        ctx.evening_meetings    = m.get("evening_meetings") or False
-
-                        if len(metrics) >= 2:
-                            ctx.yesterday_strain = metrics[1].get("daily_strain")
-                        if len(metrics) >= 2:
-                            strains    = [x.get("daily_strain") for x in metrics if x.get("daily_strain")]
-                            recoveries = [x.get("recovery_score") for x in metrics if x.get("recovery_score")]
-                            ctx.weekly_avg_strain = round(sum(strains) / len(strains), 1) if strains else None
-                            if len(recoveries) >= 2:
-                                ctx.recovery_trend = (
-                                    "improving"  if recoveries[0] > recoveries[-1] + 5 else
-                                    "declining"  if recoveries[0] < recoveries[-1] - 5 else
-                                    "stable"
-                                )
-
-                    baselines = data.get("baselines") or {}
-                    ctx.baseline_recovery = baselines.get("recovery_score")
-                    ctx.baseline_hrv      = baselines.get("hrv_rmssd")
-                    ctx.baseline_sleep    = baselines.get("sleep_duration_hours")
-
-                    ctx.connected_sources = {
-                        "whoop": data.get("whoop_authenticated", False),
-                        "oura":  data.get("oura_authenticated", False),
-                        "sahha": data.get("sahha_authenticated", False),
-                        "spike": data.get("spike_authenticated", False),
-                    }
-
-                    logger.info("Unified metrics loaded", user_id=user_id,
-                                source=ctx.data_source, recovery=ctx.recovery_score,
-                                strain=ctx.daily_strain, days=len(metrics))
+                snap = r.json()
+                self._map_snapshot(ctx, snap)
+                logger.info("Snapshot loaded", user_id=user_id,
+                            fetched=snap.get("sources_fetched"),
+                            failed=snap.get("sources_failed"))
             except Exception as e:
-                logger.warning("Unified metrics fetch failed", user_id=user_id, error=str(e))
+                logger.warning("Snapshot fetch error", user_id=user_id, error=str(e))
 
-            # ── 5. Health context (commitments + meal anchors) ─────────
-            try:
-                r = await client.get(
-                    f"{base}/api/v1/health/context",
-                    params={"user_id": user_id, "date": for_date},
-                )
-                if r.status_code == 200:
-                    hc = r.json()
-                    ctx.todays_commitments = [
-                        {
-                            "name":             b.get("name"),
-                            "start_time":       b.get("start_time"),
-                            "duration_minutes": b.get("duration_minutes"),
-                            "category":         b.get("category"),
-                            "emoji":            b.get("emoji"),
-                        }
-                        for b in (hc.get("todays_recurring_blocks") or [])
-                    ]
-                    ctx.meal_windows = hc.get("meal_windows") or []
-                    if not ctx.num_meetings_today:
-                        ctx.num_meetings_today  = hc.get("num_meetings_today") or 0
-                        ctx.meeting_hours_today = hc.get("meeting_hours_today") or 0.0
-                        ctx.evening_meetings    = hc.get("evening_meetings") or False
-            except Exception as e:
-                logger.warning("Health context fetch failed", user_id=user_id, error=str(e))
+        return ctx
 
-            # ── 6. Weekly goals (live progress) ───────────────────────
-            try:
-                r = await client.get(f"{base}/api/v1/weekly-performance/goals/{user_id}")
-                if r.status_code == 200:
-                    wg = r.json()
-                    ctx.week_type   = wg.get("week_type", "")
-                    ctx.weekly_focus = wg.get("focus", "")
+    # ── Snapshot → UserContext mapper ─────────────────────────────────────────
 
-                    raw_goals = wg.get("goals") or []
-                    ctx.weekly_goals = [
-                        {
-                            "label":         g.get("label") or g.get("metric", ""),
-                            "metric":        g.get("metric", ""),
-                            "target_value":  g.get("target_value"),
-                            "current_value": g.get("current_value"),
-                            "current_pct":   g.get("current_pct"),
-                            "status":        g.get("status", ""),
-                            "unit":          g.get("unit", ""),
-                        }
-                        for g in raw_goals
-                    ]
-                    ctx.weekly_goal_count      = wg.get("goal_count", len(raw_goals))
-                    ctx.weekly_goals_completed = wg.get("completed_count", 0)
-                    ctx.weekly_goals_on_track  = wg.get("on_track_count", 0)
-                    ctx.weekly_goals_behind    = wg.get("behind_count", 0)
+    def _map_snapshot(self, ctx: "UserContext", snap: dict) -> None:
+        """Map a UserContextSnapshot dict into a UserContext dataclass."""
 
-                    logger.info("Weekly goals loaded", user_id=user_id,
-                                week_type=ctx.week_type, goal_count=ctx.weekly_goal_count,
-                                on_track=ctx.weekly_goals_on_track, behind=ctx.weekly_goals_behind)
-                elif r.status_code == 404:
-                    logger.info("No weekly plan yet", user_id=user_id)
-            except Exception as e:
-                logger.warning("Weekly goals fetch failed", user_id=user_id, error=str(e))
+        # ── Profile ───────────────────────────────────────────────────
+        p = snap.get("profile") or {}
+        if p:
+            ctx.timezone        = p.get("timezone") or "America/New_York"
+            ctx.wake_time       = p.get("wake_time") or "07:00"
+            ctx.sleep_time      = p.get("sleep_time") or "23:00"
+            ctx.work_start_time = p.get("work_start_time")
+            ctx.work_end_time   = p.get("work_end_time")
+            ctx.primary_goals   = p.get("primary_goals") or []
+            ctx.blockers        = p.get("blockers") or []
+            ctx.meeting_load    = p.get("meeting_load") or "2-4h"
+            ctx.training_level  = p.get("training_level") or "intermediate"
+            ctx.time_capacity   = p.get("time_capacity") or "30-45min"
 
-            # ── 7. Weekly adherence (category-level progress vs targets)
-            try:
-                r = await client.get(f"{base}/api/v1/weekly-performance/adherence/{user_id}")
-                if r.status_code == 200:
-                    wa = r.json()
-                    ctx.weekly_adherence_pct      = wa.get("overall_completion_pct")
-                    ctx.weekly_category_progress  = wa.get("category_progress") or {}
-                    # category_progress: {category: {target, actual, completion_pct}}
-                    logger.info("Weekly adherence loaded", user_id=user_id,
-                                adherence_pct=ctx.weekly_adherence_pct)
-                elif r.status_code == 404:
-                    pass  # no weekly plan yet — silent
-            except Exception as e:
-                logger.warning("Weekly adherence fetch failed", user_id=user_id, error=str(e))
+            ctx.day_templates   = [
+                {"name": t.get("name", ""), "days": t.get("days", [])}
+                for t in (p.get("day_templates") or [])
+            ]
+            ctx.weekly_schedule = p.get("weekly_schedule") or {}
+
+            ctx.supplement_stacks = [
+                {"name": s.get("name", ""), "supplements": s.get("supplements", [])}
+                for s in (p.get("supplement_stacks") or [])
+            ]
+            ctx.active_plans = [
+                {
+                    "sport":        ap.get("sport", "general_fitness"),
+                    "archetype":    ap.get("archetype", ""),
+                    "workout_time": ap.get("workout_time", ""),
+                }
+                for ap in (p.get("active_plans") or [])
+            ]
+
+        # ── Health metrics ─────────────────────────────────────────────
+        h = snap.get("health") or {}
+        if h:
+            ctx.recovery_score       = h.get("recovery_score")
+            ctx.hrv_rmssd            = h.get("hrv_rmssd")
+            ctx.hrv_vs_baseline_pct  = h.get("hrv_vs_baseline_pct")
+            ctx.rhr                  = h.get("rhr")
+            ctx.recovery_trend       = h.get("recovery_trend")
+            ctx.sleep_duration_hours = h.get("sleep_duration_hours")
+            ctx.sleep_efficiency_pct = h.get("sleep_efficiency_pct")
+            ctx.sleep_debt_hours     = h.get("sleep_debt_hours")
+            ctx.rem_pct              = h.get("rem_pct")
+            ctx.deep_pct             = h.get("deep_pct")
+            ctx.disturbances         = h.get("disturbances")
+            ctx.daily_strain         = h.get("daily_strain")
+            ctx.yesterday_strain     = h.get("yesterday_strain")
+            ctx.weekly_avg_strain    = h.get("weekly_avg_strain")
+            ctx.workout_strain       = h.get("workout_strain")
+            ctx.workout_duration_min = h.get("workout_duration_min")
+            ctx.avg_heart_rate       = h.get("avg_heart_rate")
+            ctx.max_heart_rate       = h.get("max_heart_rate")
+            ctx.daily_steps          = h.get("daily_steps")
+            ctx.active_calories      = h.get("active_calories")
+            ctx.oura_readiness_score = h.get("oura_readiness_score")
+            ctx.data_source          = h.get("data_source") or "unknown"
+            ctx.connected_sources    = h.get("connected_sources") or {}
+            ctx.has_manual_overrides = h.get("has_manual_overrides", False)
+            ctx.manual_overrides     = h.get("manual_overrides") or {}
+
+        b = snap.get("baselines") or {}
+        if b:
+            ctx.baseline_recovery = b.get("recovery")
+            ctx.baseline_hrv      = b.get("hrv")
+            ctx.baseline_sleep    = b.get("sleep")
+
+        # ── Health analysis ────────────────────────────────────────────
+        ha = snap.get("health_analysis") or {}
+        if ha:
+            ctx.health_overall   = ha.get("overall") or ""
+            ctx.health_urgency   = ha.get("urgency") or "none"
+            ctx.health_patterns  = ha.get("patterns") or []
+            ctx.health_red_flags = ha.get("red_flags") or []
+            ctx.prevention_alerts = [
+                {"severity": a.get("severity"), "title": a.get("title"), "message": a.get("message")}
+                for a in (ha.get("prevention_alerts") or [])
+            ]
+
+        # ── Protocol / Daily plan ──────────────────────────────────────
+        pr = snap.get("protocol") or {}
+        if pr:
+            ctx.protocol_name      = pr.get("protocol_name") or ""
+            ctx.protocol_secondary = pr.get("protocol_secondary") or ""
+            ctx.energy_zone        = pr.get("energy_zone") or "green"
+            ctx.day_tagline        = pr.get("day_tagline") or ""
+            ctx.protocol_why       = pr.get("protocol_why") or ""
+            ctx.protocol_explanation = pr.get("protocol_explanation") or ""
+            ctx.todays_brief       = pr.get("todays_brief") or ""
+            ctx.today_approach     = pr.get("today_approach") or ""
+            ctx.morning_message    = pr.get("morning_message") or ""
+            ctx.plan_reasoning     = pr.get("plan_reasoning") or ""
+            ctx.tasks              = pr.get("tasks") or []
+            ctx.tasks_completed    = pr.get("tasks_completed") or 0
+            ctx.tasks_total        = pr.get("tasks_total") or len(ctx.tasks)
+
+        # ── Calendar context ───────────────────────────────────────────
+        cal = snap.get("calendar") or {}
+        if cal:
+            ctx.num_meetings_today  = cal.get("num_meetings_today") or 0
+            ctx.meeting_hours_today = cal.get("meeting_hours_today") or 0.0
+            ctx.evening_meetings    = cal.get("evening_meetings") or False
+            ctx.calendar_context    = cal.get("calendar_context") or ""
+            ctx.todays_commitments  = [
+                {
+                    "name":             c.get("name"),
+                    "start_time":       c.get("start_time"),
+                    "duration_minutes": c.get("duration_minutes"),
+                    "category":         c.get("category"),
+                }
+                for c in (cal.get("todays_commitments") or [])
+            ]
+            ctx.meal_windows = [
+                {"name": m.get("name"), "time": m.get("time")}
+                for m in (cal.get("meal_windows") or [])
+            ]
+
+        # ── Weekly performance ─────────────────────────────────────────
+        wk = snap.get("weekly") or {}
+        if wk:
+            ctx.week_type            = wk.get("week_type") or ""
+            ctx.weekly_focus         = wk.get("weekly_focus") or ""
+            ctx.weekly_adherence_pct = wk.get("weekly_adherence_pct")
+            ctx.weekly_goals_completed = wk.get("goals_completed") or 0
+            ctx.weekly_goals_on_track  = wk.get("goals_on_track") or 0
+            ctx.weekly_goals_behind    = wk.get("goals_behind") or 0
+            raw_goals = wk.get("goals") or []
+            ctx.weekly_goals = [
+                {
+                    "label":         g.get("label") or g.get("metric", ""),
+                    "metric":        g.get("metric", ""),
+                    "target_value":  g.get("target_value"),
+                    "current_value": g.get("current_value"),
+                    "current_pct":   g.get("current_pct"),
+                    "status":        g.get("status", ""),
+                    "unit":          g.get("unit", ""),
+                }
+                for g in raw_goals
+            ]
+            ctx.weekly_goal_count       = len(raw_goals)
+            ctx.weekly_category_progress = wk.get("category_progress") or {}
 
         return ctx
