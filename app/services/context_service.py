@@ -60,6 +60,8 @@ class UserContext:
     time_capacity: str = "30-45min"             # 20-30min | 30-45min | 60+min
     supplement_stacks: list = field(default_factory=list)
     active_plans: list = field(default_factory=list)  # [{sport, archetype, workout_time, training_level}]
+    day_templates: list = field(default_factory=list)   # raw DayTemplate JSON from onboarding_data
+    weekly_schedule: dict = field(default_factory=dict) # {day_name: template_name} e.g. {"Mon":"Gym Day"}
 
     # ── Daily Plan ────────────────────────────────────────────────────
     protocol_name: str = ""
@@ -230,6 +232,22 @@ class ContextService:
                         }
                         for ap in raw_plans if isinstance(ap, dict)
                     ]
+
+                    # Day templates — user-defined day types (Gym Day, Office Day, Rest Day etc.)
+                    # Stored as onboarding_data.day_templates [{name, days:[0-6], schedule, ...}]
+                    # days array uses 0=Mon…6=Sun (same as Python weekday())
+                    day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                    raw_templates = od.get("day_templates") or []
+                    ctx.day_templates = raw_templates
+                    weekly = {}
+                    for tmpl in raw_templates:
+                        if not isinstance(tmpl, dict):
+                            continue
+                        name = tmpl.get("name", "")
+                        for day_idx in (tmpl.get("days") or []):
+                            if isinstance(day_idx, int) and 0 <= day_idx <= 6:
+                                weekly[day_names[day_idx]] = name
+                    ctx.weekly_schedule = weekly
             except Exception as e:
                 logger.warning("Profile fetch failed", user_id=user_id, error=str(e))
 

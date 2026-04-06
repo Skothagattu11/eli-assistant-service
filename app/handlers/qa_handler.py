@@ -51,6 +51,21 @@ def _build_context_block(ctx: UserContext) -> str:
         names = [s.get("name", str(s)) for s in ctx.supplement_stacks[:5]]
         parts.append(f"Supplements: {', '.join(names)}")
 
+    # ── Weekly schedule / day types ───────────────────────────────────
+    if ctx.weekly_schedule:
+        day_order = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        sched_lines = [
+            f"  {d}: {ctx.weekly_schedule[d]}"
+            for d in day_order if d in ctx.weekly_schedule
+        ]
+        if sched_lines:
+            parts.append("Weekly day types:\n" + "\n".join(sched_lines))
+    elif ctx.day_templates:
+        # Fallback: list template names even if days aren't mapped
+        names = [t.get("name", "") for t in ctx.day_templates if isinstance(t, dict) and t.get("name")]
+        if names:
+            parts.append(f"Day type templates: {', '.join(names)}")
+
     # ── Protocol & daily plan ──────────────────────────────────────────
     parts.append(f"Protocol: {ctx.protocol_name}" + (f" + {ctx.protocol_secondary}" if ctx.protocol_secondary else ""))
     parts.append(f"Energy zone: {ctx.energy_zone}")
