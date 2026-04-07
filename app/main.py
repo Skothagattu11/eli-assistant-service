@@ -61,6 +61,14 @@ async def get_history(user_id: str):
     return {"history": history, "session_summary": summary}
 
 
+@app.post("/api/context/{user_id}/refresh")
+async def refresh_user_context(user_id: str):
+    """Invalidate cached context so the next fetch pulls fresh data."""
+    _context_service.invalidate(user_id)
+    logger.info("Context cache invalidated", user_id=user_id)
+    return {"status": "ok", "message": "Cache cleared — next fetch will pull fresh data"}
+
+
 @app.get("/api/context/{user_id}")
 async def get_user_context(user_id: str, authorization: Optional[str] = Header(None)):
     # Use user's timezone (fetched first) to determine "today"
