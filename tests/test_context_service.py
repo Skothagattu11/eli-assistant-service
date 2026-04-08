@@ -1,54 +1,66 @@
 import pytest
 import httpx
-import respx
+from unittest.mock import patch, AsyncMock, MagicMock
 from app.services.context_service import ContextService, UserContext
+
+BASE = "http://testhost:8002"
+
+
+def _make_mock_get(response_map: dict):
+    """
+    Returns an async mock for httpx.AsyncClient.get that dispatches by URL prefix.
+    response_map: {url_substring: (status_code, json_body)}
+    """
+    async def _mock_get(self, url, **kwargs):
+        for key, (status, body) in response_map.items():
+            if key in url:
+                mock_resp = MagicMock(spec=httpx.Response)
+                mock_resp.status_code = status
+                mock_resp.json.return_value = body
+                mock_resp.raise_for_status = MagicMock()
+                if status >= 400:
+                    mock_resp.raise_for_status.side_effect = httpx.HTTPStatusError(
+                        "error", request=MagicMock(), response=mock_resp
+                    )
+                return mock_resp
+        raise httpx.ConnectError(f"No mock for {url}")
+
+    return _mock_get
 
 
 @pytest.mark.asyncio
-@respx.mock
-async def test_fetch_user_context_builds_object(monkeypatch):
-    monkeypatch.setenv("PERSONALIZATION_API_URL", "http://localhost:8002")
-
-    profile_data = {
+async def test_fetch_user_context_builds_object():
+    snapshot_data = {
         "user_id": "u1",
-        "timezone": "America/New_York",
-        "onboarding_data": {
+        "profile": {
+            "timezone": "America/New_York",
             "wake_time": "06:45",
             "sleep_time": "23:00",
             "primary_goals": ["focus"],
             "blockers": ["calendar_explodes"],
             "meeting_load": "6+h",
         },
-    }
-    plan_data = {
-        "user_id": "u1",
-        "date": "2026-04-02",
-        "protocol_name": "Recovery Focus",
-        "energy_zone": "yellow",
-        "tasks": [],
-        "confidence_score": 0.85,
-        "reasoning": "Low HRV",
-        "total_duration_minutes": 0,
-        "gaps_analysis": [],
-        "calendar_context": "Heavy meetings",
-    }
-    metrics_data = {
-        "user_id": "u1",
-        "metrics": [{"recovery_score": 61, "hrv_rmssd": 52, "sleep_duration_hours": 6.8, "date": "2026-04-02"}],
+        "health": {
+            "recovery_score": 61,
+            "hrv_rmssd": 52,
+            "sleep_duration_hours": 6.8,
+        },
+        "protocol": {
+            "protocol_name": "Recovery Focus",
+            "energy_zone": "yellow",
+            "tasks": [],
+        },
+        "sources_fetched": ["sahha"],
+        "sources_failed": [],
     }
 
-    respx.get("http://localhost:8002/api/v1/users/u1/profile").mock(
-        return_value=httpx.Response(200, json=profile_data)
-    )
-    respx.get("http://localhost:8002/api/v1/personalization/daily-plan/u1/2026-04-02").mock(
-        return_value=httpx.Response(200, json=plan_data)
-    )
-    respx.get("http://localhost:8002/api/v1/health/metrics").mock(
-        return_value=httpx.Response(200, json=metrics_data)
-    )
+    mock_get = _make_mock_get({"/snapshot": (200, snapshot_data)})
 
-    svc = ContextService()
-    ctx = await svc.fetch("u1", "2026-04-02")
+    with patch("app.services.context_service.settings") as mock_settings:
+        mock_settings.PERSONALIZATION_API_URL = BASE
+        with patch("httpx.AsyncClient.get", new=mock_get):
+            svc = ContextService()
+            ctx = await svc.fetch("u1", "2026-04-02")
 
     assert ctx.user_id == "u1"
     assert ctx.protocol_name == "Recovery Focus"
@@ -57,24 +69,15 @@ async def test_fetch_user_context_builds_object(monkeypatch):
 
 
 @pytest.mark.asyncio
-@respx.mock
-async def test_fetch_handles_api_failure_gracefully(monkeypatch):
-    monkeypatch.setenv("PERSONALIZATION_API_URL", "http://localhost:8002")
+async def test_fetch_handles_api_failure_gracefully():
+    mock_get = _make_mock_get({"/snapshot": (500, {})})
 
-    respx.get("http://localhost:8002/api/v1/users/u1/profile").mock(
-        return_value=httpx.Response(500)
-    )
-    respx.get("http://localhost:8002/api/v1/personalization/daily-plan/u1/2026-04-02").mock(
-        return_value=httpx.Response(404)
-    )
-    respx.get("http://localhost:8002/api/v1/health/metrics").mock(
-        return_value=httpx.Response(500)
-    )
+    with patch("app.services.context_service.settings") as mock_settings:
+        mock_settings.PERSONALIZATION_API_URL = BASE
+        with patch("httpx.AsyncClient.get", new=mock_get):
+            svc = ContextService()
+            ctx = await svc.fetch("u1", "2026-04-02")
 
-    svc = ContextService()
-    ctx = await svc.fetch("u1", "2026-04-02")
-
-    # Should return defaults, not raise
     assert ctx.user_id == "u1"
     assert ctx.protocol_name == ""
     assert ctx.recovery_score is None

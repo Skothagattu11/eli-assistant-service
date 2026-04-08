@@ -1,7 +1,20 @@
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, AsyncMock, patch
 from app.handlers.qa_handler import handle_qa
 from app.services.context_service import UserContext
+
+
+def _make_mock_client(reply_text: str):
+    """Return a mock Gemini client whose chat.send_message returns reply_text."""
+    mock_response = MagicMock()
+    mock_response.text = reply_text
+
+    mock_chat = MagicMock()
+    mock_chat.send_message = AsyncMock(return_value=mock_response)
+
+    mock_client = MagicMock()
+    mock_client.aio.chats.create.return_value = mock_chat
+    return mock_client, mock_chat
 
 
 @pytest.mark.asyncio
@@ -20,11 +33,9 @@ async def test_handle_qa_returns_short_answer():
     mock_db.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
     mock_db.table.return_value.upsert.return_value.execute.return_value.data = [{}]
 
-    with patch("app.handlers.qa_handler.anthropic.Anthropic") as mock_anthropic:
-        mock_msg = MagicMock()
-        mock_msg.content = [MagicMock(text="HRV lags subjective feel by 48-72h. Keep the recovery protocol.")]
-        mock_anthropic.return_value.messages.create.return_value = mock_msg
+    mock_client, _ = _make_mock_client("HRV lags subjective feel by 48-72h. Keep the recovery protocol.")
 
+    with patch("app.handlers.qa_handler.get_client", return_value=mock_client):
         result = await handle_qa(
             user_id="u1",
             text="why is my hrv low",
@@ -52,20 +63,23 @@ async def test_handle_qa_includes_context_in_prompt():
     mock_db.table.return_value.upsert.return_value.execute.return_value.data = [{}]
 
     captured_messages = []
+    mock_response = MagicMock()
+    mock_response.text = "Great question about energy."
 
-    with patch("app.handlers.qa_handler.anthropic.Anthropic") as mock_anthropic:
-        mock_msg = MagicMock()
-        mock_msg.content = [MagicMock(text="Great question about energy.")]
+    mock_chat = MagicMock()
 
-        def capture_create(**kwargs):
-            captured_messages.extend(kwargs.get("messages", []))
-            return mock_msg
+    async def capture_send(message):
+        captured_messages.append(message)
+        return mock_response
 
-        mock_anthropic.return_value.messages.create.side_effect = capture_create
+    mock_chat.send_message = capture_send
+    mock_client = MagicMock()
+    mock_client.aio.chats.create.return_value = mock_chat
 
+    with patch("app.handlers.qa_handler.get_client", return_value=mock_client):
         await handle_qa(user_id="u1", text="how do I boost energy?", user_ctx=ctx, session=session, db=mock_db)
 
-    # Context block should be in the last user message
-    last_msg = captured_messages[-1]["content"]
-    assert "Peak Performance" in last_msg
-    assert "85" in last_msg
+    # The user_message sent to chat should include protocol name and recovery score
+    all_text = " ".join(captured_messages)
+    assert "Peak Performance" in all_text
+    assert "85" in all_text

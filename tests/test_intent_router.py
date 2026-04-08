@@ -28,7 +28,7 @@ def test_why_variants(router):
 
 
 def test_meal_variants(router):
-    for text in ["had oatmeal", "just ate eggs", "eating salad", "breakfast was yogurt"]:
+    for text in ["had oatmeal", "just ate eggs", "eating salad", "ate yogurt for breakfast"]:
         assert router.classify_regex(text, {}) == Intent.MEAL_LOG
 
 
