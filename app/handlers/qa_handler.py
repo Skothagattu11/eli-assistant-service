@@ -134,10 +134,12 @@ def _build_context_block(ctx: UserContext) -> str:
         overrides = ", ".join(f"{k}: {v}" for k, v in ctx.manual_overrides.items())
         parts.append(f"Manual overrides: {overrides}")
     if ctx.baseline_recovery is not None:
-        parts.append(
-            f"30-day baselines: recovery {ctx.baseline_recovery:.0f}%, "
-            f"HRV {ctx.baseline_hrv:.0f}ms, sleep {ctx.baseline_sleep:.1f}h"
-        )
+        baseline_parts = [f"recovery {ctx.baseline_recovery:.0f}%"]
+        if ctx.baseline_hrv is not None:
+            baseline_parts.append(f"HRV {ctx.baseline_hrv:.0f}ms")
+        if ctx.baseline_sleep is not None:
+            baseline_parts.append(f"sleep {ctx.baseline_sleep:.1f}h")
+        parts.append(f"30-day baselines: {', '.join(baseline_parts)}")
 
     # ── Activity ──────────────────────────────────────────────────────
     activity_parts = []
