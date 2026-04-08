@@ -34,9 +34,11 @@ async def _fetch_plan(user_id: str, for_date: str) -> Optional[dict]:
             logger.info("Plan fetch", user_id=user_id, status=r.status_code, url=url)
             if r.status_code == 200:
                 data = r.json()
-                logger.info("Plan tasks", user_id=user_id, task_count=len(data.get("tasks", [])),
-                            protocol=data.get("protocol_name"), zone=data.get("energy_zone"))
-                return data
+                # Plan endpoint returns {"plan": {...}, "success": ...} — extract nested plan
+                plan_data = data.get("plan") or data
+                logger.info("Plan tasks", user_id=user_id, task_count=len(plan_data.get("tasks", [])),
+                            protocol=plan_data.get("protocol_name"), zone=plan_data.get("energy_zone"))
+                return plan_data
             else:
                 logger.warning("Plan fetch non-200", user_id=user_id, status=r.status_code, body=r.text[:200])
                 return None
