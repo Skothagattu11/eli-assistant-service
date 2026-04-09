@@ -18,7 +18,7 @@ from fastapi import APIRouter, Header
 from pydantic import BaseModel
 
 from app.core.config import settings
-from app.services.gemini_client import get_client, make_config, extract_json, FLASH
+from app.services.gemini_client import get_client, make_config, extract_json, FLASH, FLASH_LITE
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/meal")
@@ -164,7 +164,7 @@ async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Heade
 
     try:
         response = await client.aio.models.generate_content(
-            model=FLASH,
+            model=FLASH_LITE,
             contents=_PARSE_PROMPT.format(text=req.text, hour=hour),
             config=config,
         )
