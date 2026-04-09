@@ -8,9 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
 from app.api.activation_routes import router as activation_router
-from app.api.twilio_webhook import router as twilio_router
 from app.api.sunshine_webhook import router as sunshine_router
-from app.api.sendblue_webhook import router as sendblue_router
 from app.api.media_routes import router as media_router
 from app.api.meal_routes import router as meal_router
 from app.services.reminder_scheduler import start_scheduler, stop_scheduler
@@ -40,9 +38,7 @@ app.add_middleware(
 )
 
 app.include_router(activation_router)
-app.include_router(twilio_router)
-app.include_router(sunshine_router)
-app.include_router(sendblue_router)
+app.include_router(sunshine_router)   # ready for AMB — wired up when Zendesk creds are set
 app.include_router(media_router)
 app.include_router(meal_router)
 
@@ -144,27 +140,11 @@ async def get_user_context(user_id: str, authorization: Optional[str] = Header(N
 @app.post("/api/chat")
 async def chat_message(payload: dict):
     """
-    Direct chat endpoint — no Twilio required.
+    Chat UI endpoint — no external messaging channel required.
     Accepts: {"user_id": "...", "message": "..."}
-    Returns: {"reply": "...", "intent": "..."}
-
-    Used by the chat UI. Runs the same intent routing + handler pipeline
-    as the Twilio webhook, but skips the ConversationSid/activation lookup.
+    Returns:  {"reply": "...", "intent": "..."}
     """
-    from datetime import date
-    from app.api.twilio_webhook import (
-        _fetch_plan, _fetch_meal_summary, _intent_router as _ir,
-        _context_service as _cs,
-    )
-    from app.services.intent_router import Intent
-    from app.crud.sessions import get_session, save_session
-    from app.handlers.task_handler import (
-        handle_task_complete, handle_task_skip, handle_task_swap,
-        handle_task_swap_confirm, handle_task_why,
-    )
-    from app.handlers.meal_handler import handle_meal_log
-    from app.handlers.cart_handler import handle_cart_check
-    from app.handlers.qa_handler import handle_qa
+    from app.services.message_dispatch import dispatch
 
     user_id = payload.get("user_id", "")
     text = (payload.get("message") or "").strip()
@@ -172,63 +152,17 @@ async def chat_message(payload: dict):
         return {"reply": "Missing user_id or message.", "intent": "error"}
 
     db = get_supabase()
-    today = date.today().isoformat()
-    session = get_session(user_id, db) or {}
 
-    # Flatten pending flags from last_context into session
-    _lc = session.get("last_context") or {}
-    if _lc.get("pending_checkin"):
-        session["pending_checkin"] = True
-    if _lc.get("pending_swap"):
-        session["pending_swap"] = True
+    reply, intent = await dispatch(
+        user_id=user_id,
+        text=text,
+        conversation_id=f"CHtest_{user_id[:8]}",
+        db=db,
+        send_fn=None,
+        is_test=True,          # chat UI — reply returned in JSON, nothing sent externally
+    )
 
-    intent = _ir.classify_regex(text, session)
-    plan = await _fetch_plan(user_id, today)
-    if plan is None:
-        plan = {"user_id": user_id, "date": today, "protocol_name": "", "tasks": [],
-                "energy_zone": "green", "reasoning": "", "total_duration_minutes": 0,
-                "gaps_analysis": [], "calendar_context": "", "confidence_score": 0.0}
-
-    reply = None
-
-    if intent == Intent.TASK_COMPLETE:
-        reply = await handle_task_complete(user_id, session, plan, db)
-    elif intent == Intent.TASK_SKIP:
-        reply = await handle_task_skip(user_id, session, plan, db)
-    elif intent == Intent.TASK_SWAP:
-        reply = await handle_task_swap(user_id, session, plan, db)
-    elif intent == Intent.TASK_SWAP_CONFIRM:
-        reply = await handle_task_swap_confirm(user_id, text, session, plan, db)
-    elif intent == Intent.TASK_WHY:
-        reply = await handle_task_why(user_id, session, plan, db)
-    elif intent == Intent.MEAL_FETCH:
-        reply = await _fetch_meal_summary(user_id, today)
-    elif intent == Intent.MEAL_LOG:
-        reply = await handle_meal_log(user_id, text, db)
-    else:
-        # LLM classification for ambiguous messages
-        llm_intent = await _ir.classify_with_llm(text)
-        user_ctx = await _cs.fetch(user_id, today)
-
-        if not user_ctx.tasks and plan.get("tasks"):
-            user_ctx.tasks = plan["tasks"]
-            user_ctx.tasks_total = len(plan["tasks"])
-        if not user_ctx.protocol_name and plan.get("protocol_name"):
-            user_ctx.protocol_name = plan["protocol_name"]
-        if not user_ctx.energy_zone and plan.get("energy_zone"):
-            user_ctx.energy_zone = plan["energy_zone"]
-
-        if llm_intent == Intent.CART_CHECK:
-            reply = await handle_cart_check(user_id, text, user_ctx, db)
-            intent = Intent.CART_CHECK
-        elif llm_intent == Intent.MEAL_LOG:
-            reply = await handle_meal_log(user_id, text, db)
-            intent = Intent.MEAL_LOG
-        else:
-            reply = await handle_qa(user_id, text, user_ctx, session, db)
-            intent = Intent.QUESTION
-
-    return {"reply": reply or "I'm not sure how to respond to that.", "intent": str(intent)}
+    return {"reply": reply or "I'm not sure how to respond to that.", "intent": intent}
 
 
 @app.get("/chat", response_class=HTMLResponse)

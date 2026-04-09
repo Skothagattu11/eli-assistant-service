@@ -155,18 +155,6 @@ async def dispatch(
         reply = await _fetch_meal_summary(user_id, today)
     elif intent == Intent.MEAL_LOG:
         reply = await handle_meal_log(user_id, text, db)
-    elif intent == Intent.RELAY_CONFIRM:
-        if settings.EXPERT_RELAY_ENABLED:
-            from app.services.expert_relay_service import relay_to_expert
-            reply = await relay_to_expert(user_id, session.get("pending_message", text), db)
-        else:
-            reply = "Expert relay is not active. Ask me directly."
-        save_session(user_id, db=db, pending_relay=False, pending_message=None)
-    elif intent == Intent.RELAY_DENY:
-        save_session(user_id, db=db, pending_relay=False, pending_message=None)
-        pending = session.get("pending_message", text)
-        user_ctx = await _context_service.fetch(user_id, today)
-        reply = await handle_qa(user_id, pending, user_ctx, session, db)
     elif intent == Intent.CHECKIN_RATING:
         try:
             rating = int(text)
@@ -189,27 +177,6 @@ async def dispatch(
             user_ctx.protocol_name = plan["protocol_name"]
         if not user_ctx.energy_zone and plan.get("energy_zone"):
             user_ctx.energy_zone = plan["energy_zone"]
-
-        # Expert relay prompt
-        if settings.EXPERT_RELAY_ENABLED and len(text) > 20:
-            expert_relay = (
-                db.table("expert_relay_sessions")
-                .select("id").eq("user_id", user_id).eq("active", True).execute()
-            )
-            if expert_relay.data:
-                save_session(user_id, db=db, pending_relay=True, pending_message=text)
-                if not is_test:
-                    await send_fn(conversation_id, "Send this to your coach?\n\nReply: Yes · No")
-                if llm_intent in (Intent.QUESTION, Intent.CART_CHECK, Intent.MEAL_LOG):
-                    if llm_intent == Intent.CART_CHECK:
-                        ai_reply = await handle_cart_check(user_id, text, user_ctx, db)
-                    elif llm_intent == Intent.MEAL_LOG:
-                        ai_reply = await handle_meal_log(user_id, text, db)
-                    else:
-                        ai_reply = await handle_qa(user_id, text, user_ctx, session, db)
-                    if not is_test:
-                        await send_fn(conversation_id, f"AI: {ai_reply}")
-                return None, "relay_prompted"
 
         if llm_intent == Intent.CART_CHECK:
             reply = await handle_cart_check(user_id, text, user_ctx, db)

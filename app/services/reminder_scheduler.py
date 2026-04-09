@@ -5,11 +5,12 @@ import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.core.config import settings
 from app.core.database import get_supabase
 from app.crud.activations import get_active_activations, update_last_reminder_sent
 from app.crud.sessions import get_session, save_session
 from app.services.context_service import ContextService
-from app.services.twilio_client import get_twilio_client
+from app.services.sunshine_client import get_sunshine_client
 
 logger = structlog.get_logger(__name__)
 _scheduler = AsyncIOScheduler()
@@ -81,7 +82,7 @@ def _parse_hhmm(time_str: str) -> Optional[int]:
 async def _run_reminders():
     """Called every 5 minutes. Sends due task reminders and morning briefs."""
     db = get_supabase()
-    twilio = get_twilio_client()
+    sunshine = get_sunshine_client() if settings.SUNSHINE_APP_ID else None
     today = date.today().isoformat()
 
     activations = get_active_activations(db)
@@ -122,7 +123,8 @@ async def _run_reminders():
                     task_count=len(ctx.tasks),
                     total_minutes=sum(t.get("duration_minutes", 0) for t in ctx.tasks),
                 )
-                twilio.send_message(conversation_sid, msg)
+                if sunshine:
+                    await sunshine.send_message(conversation_sid, msg)
                 save_session(
                     user_id, db=db,
                     last_context={"type": "morning_brief", "date": today},
@@ -139,7 +141,8 @@ async def _run_reminders():
                 checkin_minutes = sleep_minutes - 30
                 if window_start <= checkin_minutes < window_end:
                     msg = _format_evening_checkin(ctx.tasks_completed, ctx.tasks_total)
-                    twilio.send_message(conversation_sid, msg)
+                    if sunshine:
+                        await sunshine.send_message(conversation_sid, msg)
                     save_session(
                         user_id, db=db,
                         last_context={"type": "evening_checkin", "pending_checkin": True, "date": today},
@@ -157,7 +160,8 @@ async def _run_reminders():
                     continue
                 if window_start <= task_minutes < window_end:
                     msg = _format_task_reminder(task)
-                    twilio.send_message(conversation_sid, msg)
+                    if sunshine:
+                        await sunshine.send_message(conversation_sid, msg)
                     save_session(
                         user_id, db=db,
                         last_context={
