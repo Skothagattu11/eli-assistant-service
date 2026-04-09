@@ -128,6 +128,32 @@ class UserContext:
     todays_commitments: list = field(default_factory=list)
     meal_windows: list = field(default_factory=list)
 
+    # ── Adaptive signals (enhanced engine) ───────────────────────────
+    day_classification: Optional[str] = None    # green | yellow | orange | red
+    # HR training guidance
+    hr_prescription: Optional[str] = None       # upgrade | maintain | downgrade
+    hr_zone_ceiling_bpm: Optional[int] = None
+    hr_zone_type: Optional[str] = None          # aerobic_z2 | recovery_z2 | threshold
+    hr_prescription_reason: Optional[str] = None
+    hr_vs_baseline: Optional[str] = None        # upgrade | maintain | downgrade
+    hr_vs_baseline_message: Optional[str] = None
+    # Sleep guidance
+    sleep_target_hours: Optional[float] = None
+    sleep_bedtime_rec: Optional[str] = None     # recommended bedtime "HH:MM"
+    sleep_guidance_reason: Optional[str] = None
+    # Nutrition guidance
+    fueling_score: Optional[float] = None       # 0-100
+    fueling_status: Optional[str] = None        # adequate | low_carb | under_fueled
+    nutrition_adjustment: Optional[str] = None  # maintain_current_pattern | etc.
+    nutrition_vs_baseline_message: Optional[str] = None
+    # Today's meals (from nutrition_log)
+    nutrition_meals: list = field(default_factory=list)  # [{type, totals, items}]
+    nutrition_daily_totals: Optional[dict] = None        # {calories, protein_g, carbs_g, fat_g}
+    # Weekly reconciliation
+    weekly_today_decision: Optional[str] = None   # workout | rest | modified
+    weekly_decision_reason: Optional[str] = None
+    weekly_trend: Optional[str] = None            # on_track | behind | ahead
+
     # ── Weekly Performance ────────────────────────────────────────────
     week_type: str = ""                         # recovery | balanced | push
     weekly_focus: str = ""                      # e.g. "Sleep quality + HRV recovery"
@@ -327,6 +353,40 @@ class ContextService:
                 {"name": m.get("name"), "time": m.get("time")}
                 for m in (cal.get("meal_windows") or [])
             ]
+
+        # ── Adaptive signals (enhanced engine) ────────────────────────
+        tt = snap.get("tasks_today") or {}
+        hr = tt.get("hr_guidance") or {}
+        if hr:
+            ctx.day_classification       = snap.get("day_classification")
+            ctx.hr_prescription          = hr.get("prescription")
+            ctx.hr_zone_ceiling_bpm      = hr.get("zone_ceiling_bpm")
+            ctx.hr_zone_type             = hr.get("zone_type")
+            ctx.hr_prescription_reason   = hr.get("prescription_reason")
+            ctx.hr_vs_baseline           = hr.get("vs_baseline")
+            ctx.hr_vs_baseline_message   = hr.get("vs_baseline_message")
+
+        nt = snap.get("nutrition_today") or {}
+        guidance = nt.get("guidance") or {}
+        if guidance:
+            ctx.fueling_score                 = nt.get("fueling_score")
+            ctx.fueling_status                = guidance.get("fueling_status")
+            ctx.nutrition_adjustment          = guidance.get("adjustment")
+            ctx.nutrition_vs_baseline_message = guidance.get("vs_baseline_message")
+        ctx.nutrition_meals        = nt.get("meals") or []
+        ctx.nutrition_daily_totals = nt.get("daily_totals")
+
+        sg = tt.get("sleep_guidance") or {}
+        if sg:
+            ctx.sleep_target_hours    = sg.get("target_hours")
+            ctx.sleep_bedtime_rec     = sg.get("bedtime")
+            ctx.sleep_guidance_reason = sg.get("reason")
+
+        wr = tt.get("weekly_reconciliation") or {}
+        if wr:
+            ctx.weekly_today_decision  = wr.get("today_decision")
+            ctx.weekly_decision_reason = wr.get("decision_reason")
+            ctx.weekly_trend           = wr.get("weekly_trend")
 
         # ── Weekly performance ─────────────────────────────────────────
         wk = snap.get("weekly") or {}

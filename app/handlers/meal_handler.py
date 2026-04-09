@@ -1,4 +1,5 @@
 import hashlib
+import re
 import httpx
 import structlog
 from supabase import Client
@@ -9,15 +10,18 @@ from app.services.gemini_client import get_client, make_config, extract_json, FL
 
 logger = structlog.get_logger(__name__)
 
-_PARSE_PROMPT = """Parse this meal description and break down EACH ingredient separately.
+# Use string concat (not .format()) to avoid conflicts with curly braces in JSON template
+_PARSE_PROMPT_PREFIX = """Parse this meal description and break down EACH ingredient separately.
 Return ONLY valid JSON — no markdown, no extra text.
 
-Message: "{text}"
+Message: \""""
+
+_PARSE_PROMPT_SUFFIX = """\"
 
 Return:
-{{
+{
   "items": [
-    {{
+    {
       "name": "ingredient name",
       "quantity": "e.g. 1 cup, 4oz",
       "calories": int,
@@ -25,28 +29,66 @@ Return:
       "carbs_g": int,
       "fat_g": int,
       "fiber_g": int
-    }}
+    }
   ],
   "notes": "optional brief nutritional note about the overall meal"
-}}
+}
 
 Use USDA data for each ingredient. Estimate a realistic serving size if not specified.
 Never return zero macros for real food. Every item must have all macro fields filled."""
+
+
+def _detect_meal_type(text: str) -> str:
+    """
+    Extract meal type from message text first (most reliable).
+    Falls back to UTC hour if no explicit mention.
+
+    Handles: 'for breakfast', 'had lunch', 'ate dinner', 'as a snack',
+    'pre-workout', 'post-workout', 'at breakfast', 'my lunch', etc.
+    """
+    lower = text.lower()
+    # Explicit mentions take priority
+    if re.search(r'\b(breakfast|morning meal|brekkie)\b', lower):
+        return "breakfast"
+    if re.search(r'\b(lunch|midday|noon meal)\b', lower):
+        return "lunch"
+    if re.search(r'\b(dinner|supper|evening meal)\b', lower):
+        return "dinner"
+    if re.search(r'\b(pre.?workout|pre workout|before (gym|workout|training))\b', lower):
+        return "pre_workout"
+    if re.search(r'\b(post.?workout|post workout|after (gym|workout|training))\b', lower):
+        return "post_workout"
+    if re.search(r'\b(snack|munch|bite)\b', lower):
+        return "snack"
+    # Fall back to UTC hour
+    hour = datetime.now(timezone.utc).hour
+    if hour < 10:
+        return "breakfast"
+    elif hour < 13:
+        return "lunch"
+    elif hour < 17:
+        return "snack"
+    else:
+        return "dinner"
 
 
 async def handle_meal_log(user_id: str, text: str, db: Client) -> str:
     client = get_client()
     config = make_config(temperature=0, max_tokens=2048)
 
+    # Build prompt with string concat to avoid .format() brace conflicts
+    prompt = _PARSE_PROMPT_PREFIX + text + _PARSE_PROMPT_SUFFIX
+
     response = await client.aio.models.generate_content(
         model=FLASH,
-        contents=_PARSE_PROMPT.format(text=text),
+        contents=prompt,
         config=config,
     )
 
     try:
         parsed = extract_json(response.text)
-    except (ValueError, Exception):
+    except (ValueError, Exception) as e:
+        logger.warning("Meal parse failed", user_id=user_id, error=str(e), raw=response.text[:200])
         parsed = {"items": [{"name": text, "calories": 0, "protein_g": 0,
                              "carbs_g": 0, "fat_g": 0, "fiber_g": 0}], "notes": ""}
 
@@ -62,7 +104,7 @@ async def handle_meal_log(user_id: str, text: str, db: Client) -> str:
     total_fat = sum(i.get("fat_g") or 0 for i in raw_items)
     total_fiber = sum(i.get("fiber_g") or 0 for i in raw_items)
 
-    # Write to messaging service's meal_logs table (keep raw item names for simplicity)
+    # Write to messaging service's meal_logs table
     db.table("meal_logs").insert({
         "user_id": user_id,
         "logged_at": now,
@@ -73,19 +115,10 @@ async def handle_meal_log(user_id: str, text: str, db: Client) -> str:
         "date": today,
     }).execute()
 
-    # Infer meal type from time of day (UTC)
-    hour = datetime.now(timezone.utc).hour
-    if hour < 10:
-        meal_type = "breakfast"
-    elif hour < 14:
-        meal_type = "lunch"
-    elif hour < 17:
-        meal_type = "snack"
-    else:
-        meal_type = "dinner"
+    # Detect meal type from message text (not just UTC clock)
+    meal_type = _detect_meal_type(text)
 
-    # Build per-item payload for personalization API (includes individual macros)
-    # Note: MealItem.quantity is Optional[float] — include serving size in name instead
+    # Per-item payload — include serving size in name (MealItem.quantity is Optional[float])
     checkin_items = [
         {
             "name": f"{i.get('name', '')} ({i['quantity']})" if i.get("quantity") else i.get("name", ""),
@@ -98,15 +131,13 @@ async def handle_meal_log(user_id: str, text: str, db: Client) -> str:
         for i in raw_items
     ]
 
-    # Deterministic ID: same user + date + meal_type always overwrites the same entry.
-    # Snacks get a sub-type based on order (snack1 → first snack of day, snack2 → second).
-    # For simplicity, snack uses "snack" — if user logs snack again it replaces.
+    # Deterministic ID: same user + date + meal_type always overwrites (never duplicates)
     meal_id = hashlib.md5(f"{user_id}:{today}:{meal_type}".encode()).hexdigest()
 
     meal_payload = {
         "id": meal_id,
         "type": meal_type,
-        "time": now[11:16],  # HH:MM
+        "time": now[11:16],
         "logged_at": now,
         "notes": f"{text}{' — ' + notes if notes else ''}",
         "items": checkin_items,
@@ -134,7 +165,7 @@ async def handle_meal_log(user_id: str, text: str, db: Client) -> str:
     except Exception as e:
         logger.warning("Nutrition checkin sync error", user_id=user_id, error=str(e))
 
-    # Build reply showing per-item breakdown
+    # Reply: per-item breakdown
     item_lines = []
     for i in raw_items:
         qty = f" ({i['quantity']})" if i.get("quantity") else ""
@@ -143,7 +174,7 @@ async def handle_meal_log(user_id: str, text: str, db: Client) -> str:
             f"{i.get('protein_g')}g P · {i.get('carbs_g')}g C · {i.get('fat_g')}g F"
         )
 
-    msg = "Logged:\n" + "\n".join(item_lines)
+    msg = f"Logged ({meal_type}):\n" + "\n".join(item_lines)
     msg += f"\n\nTotal: ~{total_cal} cal · {total_protein}g protein · {total_carbs}g carbs · {total_fat}g fat"
     if notes:
         msg += f"\n{notes}"

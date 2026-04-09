@@ -1,6 +1,6 @@
 """
 Gemini client using the current google-genai SDK (v1.x).
-  - FLASH      = gemini-3-flash-preview      → QA, meal analysis, multimodal (audio/image)
+  - FLASH      = gemini-2.0-flash-lite        → QA, meal analysis, multimodal (audio/image)
   - FLASH_LITE = gemini-3.1-flash-lite-preview → intent classification (cheapest: $0.25/1M)
 """
 import json
@@ -13,7 +13,7 @@ from app.core.config import settings
 
 logger = structlog.get_logger(__name__)
 
-FLASH = "gemini-3-flash-preview"
+FLASH = "gemini-2.0-flash-lite"
 FLASH_LITE = "gemini-3.1-flash-lite-preview"
 
 _client: genai.Client | None = None

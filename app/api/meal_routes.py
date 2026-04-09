@@ -28,27 +28,31 @@ router = APIRouter(prefix="/api/meal")
 # snack → multiple allowed (no conflict)
 _SINGULAR_TYPES = {"breakfast", "lunch", "dinner"}
 
-_PARSE_PROMPT = """Analyze this food description. Return ONLY valid JSON — no markdown, no extra text.
+_PARSE_PROMPT = """Analyze this food description. Return ONLY a valid JSON object — no markdown, no extra text.
 
 Current hour (24h): {hour}
 Message: "{text}"
 
-Return:
+Return exactly this structure:
 {{
-  "meal_type": "breakfast|lunch|dinner|snack",
-  "items": ["item1", "item2"],
+  "meal_type": "breakfast|lunch|dinner|snack|post_workout",
+  "items": [
+    {{"name": "food name with portion", "calories": int, "protein_g": float, "carbs_g": float, "fat_g": float, "fiber_g": float}}
+  ],
   "estimated_calories": int,
-  "protein_g": int,
-  "carbs_g": int,
-  "fat_g": int,
-  "fiber_g": int,
+  "protein_g": float,
+  "carbs_g": float,
+  "fat_g": float,
+  "fiber_g": float,
   "notes": "one-sentence nutritional insight"
 }}
 
 Rules:
-- Infer meal_type from the hour and content (e.g. hour<11 → breakfast, 11-14 → lunch, 14-17 → snack, 17+ → dinner)
-- Use USDA averages. Never return zero macros for real food.
-- If multiple foods, sum the macros."""
+- Infer meal_type from hour and content (hour<11→breakfast, 11-14→lunch, 14-17→snack, 17+→dinner)
+- Each item gets its own macro breakdown using USDA averages
+- estimated_calories / protein_g / carbs_g / fat_g / fiber_g must equal the sum of all items
+- Never return zero macros for real food
+- Return a single JSON object, not an array"""
 
 
 # ── Pydantic models ────────────────────────────────────────────────────────────
@@ -165,11 +169,20 @@ async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Heade
             config=config,
         )
         parsed = extract_json(response.text)
+        # Guard: Gemini occasionally returns a bare array instead of the object
+        if isinstance(parsed, list):
+            parsed = {
+                "meal_type": "snack",
+                "items": parsed,
+                "estimated_calories": 0,
+                "protein_g": 0, "carbs_g": 0, "fat_g": 0, "fiber_g": 0,
+                "notes": "",
+            }
     except Exception as e:
         logger.warning("meal_routes: Gemini parse failed", error=str(e))
         parsed = {
             "meal_type": "snack",
-            "items": [req.text],
+            "items": [{"name": req.text, "calories": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0, "fiber_g": 0}],
             "estimated_calories": 0,
             "protein_g": 0, "carbs_g": 0, "fat_g": 0, "fiber_g": 0,
             "notes": "",
@@ -178,14 +191,17 @@ async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Heade
     meal_type = parsed.get("meal_type", "snack").lower()
     parsed["meal_type"] = meal_type
 
-    # ── Conflict check (only for singular meal types) ──────────────────
-    conflict = None
-    if meal_type in _SINGULAR_TYPES:
-        existing = await _fetch_existing_meals(req.user_id, date_str, auth_token)
-        for m in existing:
-            if (m.get("type") or m.get("meal_type", "")).lower() == meal_type:
-                conflict = m
-                break
+    # ── Fetch all existing meals (needed for conflict check across any type) ──
+    existing = await _fetch_existing_meals(req.user_id, date_str, auth_token)
+
+    # Build a map: meal_type → existing meal (only for singular types)
+    existing_by_type = {}
+    for m in existing:
+        mt = (m.get("type") or m.get("meal_type", "")).lower()
+        if mt in _SINGULAR_TYPES and mt not in existing_by_type:
+            existing_by_type[mt] = m
+
+    conflict = existing_by_type.get(meal_type)
 
     logger.info("meal_routes: analyzed",
                 user_id=req.user_id, meal_type=meal_type,
@@ -196,6 +212,7 @@ async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Heade
         "meal": parsed,
         "meal_type": meal_type,
         "conflict": conflict,
+        "existing_by_type": existing_by_type,  # client uses this for selector conflict checks
     }
 
 
@@ -241,7 +258,11 @@ async def confirm_meal(req: ConfirmRequest, authorization: Optional[str] = Heade
                     calories=macros["calories"])
 
         # Build human-readable note for the chat bubble
-        items_str = ", ".join(req.meal.get("items") or [req.meal_type])
+        raw_items = req.meal.get("items") or [req.meal_type]
+        items_str = ", ".join(
+            i.get("name", str(i)) if isinstance(i, dict) else str(i)
+            for i in raw_items
+        )
         note = result.get("note") or req.meal.get("notes") or ""
         totals = result.get("daily_totals") or macros
         gaps = result.get("gaps") or {}

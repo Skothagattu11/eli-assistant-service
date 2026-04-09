@@ -11,10 +11,14 @@ SYSTEM_PROMPT = """You are a personal health coach for HolisticOS. You have the 
 
 Answer each question using the actual data available — numbers, trends, task names, times, whatever is relevant to the question. Use your judgment about what data matters for the answer.
 
-Keep answers to 2-4 sentences. If a topic warrants deeper exploration, end with a deep link on its own line:
+Length rules:
+- Simple questions (how am I doing, should I train): 2-4 sentences.
+- Data breakdown questions (meal details, macro breakdown, weekly goals): list every item with its actual numbers — do NOT summarise into sentences. Show the data as a structured list.
+
+If a topic warrants deeper exploration, end with a deep link on its own line:
 entropy://insights/{topic}
 
-No bullet points. No emoji. Write like a knowledgeable coach, not a list."""
+No emoji. Write like a knowledgeable coach."""
 
 
 def _build_context_block(ctx: UserContext) -> str:
@@ -228,6 +232,75 @@ def _build_context_block(ctx: UserContext) -> str:
             )
         if cat_lines:
             parts.append("Category progress this week: " + ", ".join(cat_lines))
+
+    # ── Adaptive signals (enhanced engine) ───────────────────────────
+    if ctx.day_classification:
+        parts.append(f"Day classification: {ctx.day_classification}")
+
+    if ctx.hr_prescription:
+        hr_line = f"HR training guidance: {ctx.hr_prescription}"
+        if ctx.hr_zone_type:
+            hr_line += f" ({ctx.hr_zone_type})"
+        if ctx.hr_zone_ceiling_bpm:
+            hr_line += f", stay under {ctx.hr_zone_ceiling_bpm}bpm"
+        parts.append(hr_line)
+        if ctx.hr_prescription_reason:
+            parts.append(f"  Reason: {ctx.hr_prescription_reason}")
+        if ctx.hr_vs_baseline_message:
+            parts.append(f"  vs baseline: {ctx.hr_vs_baseline_message}")
+
+    if ctx.fueling_score is not None:
+        fuel_line = f"Fueling today: score {ctx.fueling_score:.0f}/100, status={ctx.fueling_status}"
+        if ctx.nutrition_adjustment:
+            fuel_line += f", guidance={ctx.nutrition_adjustment}"
+        parts.append(fuel_line)
+        if ctx.nutrition_vs_baseline_message:
+            parts.append(f"  Nutrition note: {ctx.nutrition_vs_baseline_message}")
+
+    if ctx.nutrition_daily_totals:
+        t = ctx.nutrition_daily_totals
+        cal = t.get("calories") or 0
+        pro = t.get("protein_g") or 0
+        carbs = t.get("carbs_g") or 0
+        fat = t.get("fat_g") or 0
+        parts.append(f"Nutrition today: {cal:.0f} kcal, protein {pro:.0f}g, carbs {carbs:.0f}g, fat {fat:.0f}g")
+
+    if ctx.nutrition_meals:
+        parts.append("Meals logged:")
+        for m in ctx.nutrition_meals:
+            mtype = m.get("type", "")
+            mtot = m.get("totals") or {}
+            mcal = mtot.get("calories") or 0
+            mpro = mtot.get("protein_g") or 0
+            mcarb = mtot.get("carbs_g") or 0
+            mfat = mtot.get("fat_g") or 0
+            parts.append(f"  {mtype} — {mcal:.0f} kcal | {mpro:.0f}g protein | {mcarb:.0f}g carbs | {mfat:.0f}g fat")
+            items = m.get("items") or []
+            for i in items:
+                if not isinstance(i, dict):
+                    continue
+                iname = i.get("name", "")
+                ical = i.get("calories") or 0
+                ipro = i.get("protein_g") or 0
+                icarb = i.get("carbs_g") or 0
+                ifat = i.get("fat_g") or 0
+                parts.append(f"    · {iname}: {ical:.0f} kcal, {ipro:.0f}g P, {icarb:.0f}g C, {ifat:.0f}g F")
+
+    if ctx.sleep_target_hours:
+        sleep_rec = f"Sleep recommendation: {ctx.sleep_target_hours:.1f}h target"
+        if ctx.sleep_bedtime_rec:
+            sleep_rec += f", bedtime {ctx.sleep_bedtime_rec}"
+        parts.append(sleep_rec)
+        if ctx.sleep_guidance_reason:
+            parts.append(f"  Sleep reason: {ctx.sleep_guidance_reason}")
+
+    if ctx.weekly_today_decision:
+        wk_line = f"Today's workout decision: {ctx.weekly_today_decision}"
+        if ctx.weekly_trend:
+            wk_line += f" (weekly trend: {ctx.weekly_trend})"
+        parts.append(wk_line)
+        if ctx.weekly_decision_reason:
+            parts.append(f"  Decision reason: {ctx.weekly_decision_reason}")
 
     # ── Today's tasks ─────────────────────────────────────────────────
     if ctx.tasks_completed or ctx.tasks_total:
