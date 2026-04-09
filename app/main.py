@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse
 
 from app.api.activation_routes import router as activation_router
 from app.api.twilio_webhook import router as twilio_router
+from app.api.sunshine_webhook import router as sunshine_router
 from app.api.sendblue_webhook import router as sendblue_router
 from app.api.media_routes import router as media_router
 from app.api.meal_routes import router as meal_router
@@ -40,6 +41,7 @@ app.add_middleware(
 
 app.include_router(activation_router)
 app.include_router(twilio_router)
+app.include_router(sunshine_router)
 app.include_router(sendblue_router)
 app.include_router(media_router)
 app.include_router(meal_router)

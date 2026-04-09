@@ -38,6 +38,7 @@ def save_activation(
     phone_number: str,
     conversation_sid: str,
     db: Client,
+    channel: str = "twilio",   # "twilio" | "sunshine"
 ) -> Optional[dict]:
     now = datetime.now(timezone.utc).isoformat()
     record = {
@@ -45,6 +46,7 @@ def save_activation(
         "twilio_identity": phone_number,
         "phone_number": phone_number,
         "conversation_sid": conversation_sid,
+        "channel": channel,
         "active": True,
         "activated_at": now,
         "updated_at": now,
