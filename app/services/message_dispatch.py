@@ -31,6 +31,7 @@ from app.handlers.task_handler import (
 from app.handlers.meal_handler import handle_meal_log
 from app.handlers.cart_handler import handle_cart_check
 from app.handlers.qa_handler import handle_qa
+from app.handlers.rehab_handler import handle_rehab
 from app.services.context_service import ContextService
 from app.services.intent_router import IntentRouter, Intent
 
@@ -102,8 +103,9 @@ async def dispatch(
     text: str,
     conversation_id: str,
     db: Client,
-    send_fn: Callable,       # async (conversation_id: str, body: str) -> None
-    is_test: bool = False,   # if True, skip the actual send
+    send_fn: Callable,            # async (conversation_id: str, body: str) -> None
+    is_test: bool = False,        # if True, skip the actual send
+    chat_id: Optional[str] = None,
 ) -> tuple[Optional[str], str]:
     """
     Route an inbound message through intent classification and handlers.
@@ -112,7 +114,7 @@ async def dispatch(
     Calls send_fn(conversation_id, reply) unless is_test=True.
     """
     today = date.today().isoformat()
-    session = get_session(user_id, db) or {}
+    session = get_session(user_id, db, chat_id=chat_id) or {}
 
     # Flatten pending flags from last_context
     _lc = session.get("last_context") or {}
@@ -151,6 +153,13 @@ async def dispatch(
         reply = await handle_task_swap_confirm(user_id, text, session, plan, db)
     elif intent == Intent.TASK_WHY:
         reply = await handle_task_why(user_id, session, plan, db)
+    elif intent == Intent.REHAB_LOOKUP:
+        # Fetch context first (need sc_sport for sport-specific protocol)
+        user_ctx = await _context_service.fetch(user_id, today)
+        reply = await handle_rehab(user_id, text, user_ctx)
+        if not reply:
+            # No specific injury matched — fall through to QA with full context
+            reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
     elif intent == Intent.MEAL_FETCH:
         reply = await _fetch_meal_summary(user_id, today)
     elif intent == Intent.MEAL_LOG:
@@ -185,7 +194,7 @@ async def dispatch(
         elif llm_intent == Intent.CHITCHAT:
             reply = "Got it."
         else:
-            reply = await handle_qa(user_id, text, user_ctx, session, db)
+            reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
 
         intent = llm_intent  # use refined intent for return value
 

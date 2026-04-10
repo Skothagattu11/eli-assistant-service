@@ -20,6 +20,7 @@ class Intent(str, Enum):
     DEACTIVATE = "deactivate"
     QUESTION = "question"
     CART_CHECK = "cart_check"
+    REHAB_LOOKUP = "rehab_lookup" # injury/pain → fetch rehab protocol + deep link
     CHITCHAT = "chitchat"
 
 
@@ -33,6 +34,25 @@ _PATTERNS: list[tuple[re.Pattern, Intent]] = [
     (re.compile(r"\b(what (have|did) i (eat|ate|have)|my meals|show meals|food log|what i('ve)? eaten|nutrition today)\b", re.I), Intent.MEAL_FETCH),
     (re.compile(r"\b(had|ate|just had|just ate|eating)\b", re.I), Intent.MEAL_LOG),
 ]
+
+# Rehab detection — body part + symptom (both must be present), or direct rehab keywords
+_REHAB_BODY = re.compile(
+    r"\b(calf|calves|achilles|heel|plantar|arch|knee|kneecap|patella|ankle|"
+    r"elbow|tennis elbow|shin|tibial|hamstring|quad|quadricep|glute|hip flexor|"
+    r"shoulder|rotator|wrist|lower back|back)\b",
+    re.I,
+)
+_REHAB_SYMPTOM = re.compile(
+    r"\b(pain|painful|sore|soreness|ache|aching|stiff|stiffness|tight|tightness|"
+    r"hurt|hurts|hurting|strain|strained|sprain|sprained|swollen|inflammation|"
+    r"inflamed|DOMS|tender|throbbing|burning|weak|weakness)\b",
+    re.I,
+)
+_REHAB_DIRECT = re.compile(
+    r"\b(rehab|prehab|rehabilitation|injury protocol|recovery protocol|"
+    r"exercises? for (my )?\w+|sport.specific workout|pre-?hab|injury exercises?)\b",
+    re.I,
+)
 
 _RELAY_YES = re.compile(r"^(yes|yeah|yep|sure|ok|okay)$", re.I)
 _RELAY_NO = re.compile(r"^(no|nope|nah)$", re.I)
@@ -64,6 +84,12 @@ class IntentRouter:
                 if intent == Intent.MEAL_LOG and "?" in text:
                     continue
                 return intent
+
+        # Rehab/injury detection — body part + symptom, or direct rehab keyword
+        if _REHAB_DIRECT.search(text) or (
+            _REHAB_BODY.search(text) and _REHAB_SYMPTOM.search(text)
+        ):
+            return Intent.REHAB_LOOKUP
 
         return None
 

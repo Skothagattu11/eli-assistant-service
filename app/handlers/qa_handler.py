@@ -1,3 +1,4 @@
+from typing import Optional
 import structlog
 from supabase import Client
 
@@ -25,6 +26,16 @@ Response mode — pick the one that fits:
 If a topic warrants deeper exploration, end with a deep link on its own line:
 entropy://insights/{topic}
 
+Available catalog deep links — use these when relevant:
+- Injury rehab protocols: entropy://rehab/{injury_id}/phase/{phase}
+  injury_ids: calf_strain, achilles_tendinopathy, plantar_fasciitis, runners_knee, ankle_sprain, tennis_elbow
+  phases: 1=Acute, 2=Subacute, 3=Strengthening, 4=Functional, 5=Return to Sport
+- Sport micro-sessions: entropy://micro-session/{category}/{duration_minutes}
+  categories: pre_activity, post_activity, mobility, flexibility, stability  |  durations: 5, 10, 15
+- Sport catalog: entropy://catalog/sport/{sport_key}
+  sports: running, pickleball, tennis, general_fitness
+- Injury prevention: entropy://prehab/{sport}
+
 No emoji. Write like a knowledgeable coach."""
 
 
@@ -45,6 +56,15 @@ def _build_context_block(ctx: UserContext) -> str:
         parts.append(f"Goals: {', '.join(ctx.primary_goals)}")
     if ctx.blockers:
         parts.append(f"Blockers: {', '.join(ctx.blockers)}")
+    if ctx.sc_sport and ctx.sc_sport != "general_fitness":
+        parts.append(f"User's sport: {ctx.sc_sport} (training level: {ctx.sc_training_level})")
+    if ctx.sc_injuries:
+        inj_strs = [
+            f"{i.get('body_part','?')} {i.get('type','')}" if isinstance(i, dict) else str(i)
+            for i in ctx.sc_injuries
+        ]
+        parts.append(f"Known injury history: {', '.join(inj_strs)}")
+
     if ctx.active_plans:
         for ap in ctx.active_plans:
             sport = ap.get("sport", "")
@@ -366,7 +386,11 @@ async def handle_qa(
     user_ctx: UserContext,
     session: dict,
     db: Client,
+    chat_id: Optional[str] = None,
 ) -> str:
+    # Use chat_id from session if not supplied
+    effective_chat_id = chat_id or session.get("chat_id")
+
     history = session.get("history", [])
     context_block = _build_context_block(user_ctx)
 
@@ -374,15 +398,17 @@ async def handle_qa(
     session_summary = session.get("session_summary", "")
 
     logger.info("QA context", user_id=user_id, task_count=len(user_ctx.tasks),
-                protocol=user_ctx.protocol_name, has_summary=bool(session_summary))
+                protocol=user_ctx.protocol_name, has_summary=bool(session_summary),
+                chat_id=effective_chat_id)
 
     client = get_client()
     config = make_config(system_instruction=SYSTEM_PROMPT, temperature=0.4)
 
+    from app.crud.sessions import LLM_WINDOW
     chat = client.aio.chats.create(
         model=FLASH,
         config=config,
-        history=history_to_contents(history[-6:]),
+        history=history_to_contents(history[-LLM_WINDOW:]),
     )
 
     user_message = f"User context:\n{context_block}"
@@ -393,7 +419,7 @@ async def handle_qa(
     response = await chat.send_message(user_message)
     answer = response.text.strip()
 
-    # One DB write for both sides of the exchange
-    append_exchange(user_id, text, answer, db)
+    # One DB write for both sides of the exchange — scoped to correct chat
+    append_exchange(user_id, text, answer, db, chat_id=effective_chat_id)
 
     return answer

@@ -156,6 +156,11 @@ class UserContext:
     weekly_decision_reason: Optional[str] = None
     weekly_trend: Optional[str] = None            # on_track | behind | ahead
 
+    # ── Strength & Conditioning profile ──────────────────────────────
+    sc_sport: str = "general_fitness"           # running | pickleball | tennis | etc.
+    sc_training_level: str = "intermediate"     # beginner | intermediate | advanced | elite
+    sc_injuries: list = field(default_factory=list)   # [{body_part, type, notes}]
+
     # ── Weekly Performance ────────────────────────────────────────────
     week_type: str = ""                         # recovery | balanced | push
     weekly_focus: str = ""                      # e.g. "Sleep quality + HRV recovery"
@@ -230,6 +235,20 @@ class ContextService:
                             failed=snap.get("sources_failed"))
             except Exception as e:
                 logger.warning("Snapshot fetch error", user_id=user_id, error=str(e))
+
+            # SC profile — non-fatal, enriches sport/injury context
+            try:
+                sc_r = await client.get(
+                    f"{base}/api/v1/sc/profile",
+                    params={"user_id": user_id},
+                )
+                if sc_r.status_code == 200:
+                    sc = sc_r.json()
+                    ctx.sc_sport          = sc.get("sport") or "general_fitness"
+                    ctx.sc_training_level = sc.get("training_level") or "intermediate"
+                    ctx.sc_injuries       = sc.get("injuries") or []
+            except Exception:
+                pass  # SC profile is best-effort
 
         return ctx
 

@@ -50,13 +50,110 @@ async def health():
 
 @app.get("/api/history/{user_id}")
 async def get_history(user_id: str):
-    """Return the last N conversation messages for replaying in the chat UI."""
-    from app.crud.sessions import get_session  # local import to avoid circular
+    """Return the last N conversation messages for replaying in the chat UI (active session)."""
+    from app.crud.sessions import get_session, LLM_WINDOW
     db = get_supabase()
     session = get_session(user_id, db) or {}
-    history = session.get("history", [])[-20:]   # last 20 messages
+    history = session.get("history", [])[-LLM_WINDOW:]
     summary = session.get("session_summary", "")
-    return {"history": history, "session_summary": summary}
+    chat_id = session.get("chat_id")
+    return {"history": history, "session_summary": summary, "chat_id": chat_id}
+
+
+# ── Multi-chat session endpoints ───────────────────────────────────────────────
+
+@app.get("/api/sessions/{user_id}/active")
+async def get_active_session(user_id: str):
+    """Return the current active session for a user, creating one if needed."""
+    from app.crud.sessions import get_or_create_session
+    db = get_supabase()
+    session = get_or_create_session(user_id, db)
+    return {
+        "chat_id":         session.get("chat_id"),
+        "title":           session.get("title"),
+        "is_active":       session.get("is_active"),
+        "expires_at":      session.get("expires_at"),
+        "created_at":      session.get("created_at"),
+        "session_summary": session.get("session_summary", ""),
+        "message_count":   len(session.get("history") or []),
+    }
+
+
+@app.post("/api/sessions/{user_id}/new")
+async def create_new_session(user_id: str, payload: dict = {}):
+    """Create a new chat session (user clicked 'New Chat')."""
+    from app.crud.sessions import create_session, deactivate_session, get_active_session
+    db = get_supabase()
+    user_tz = payload.get("user_tz", "UTC")
+    # Deactivate current active session
+    current = get_active_session(user_id, db)
+    if current:
+        deactivate_session(current["chat_id"], db)
+    session = create_session(user_id, db, user_tz=user_tz)
+    return {
+        "chat_id":    session.get("chat_id"),
+        "is_active":  session.get("is_active"),
+        "expires_at": session.get("expires_at"),
+        "created_at": session.get("created_at"),
+    }
+
+
+@app.get("/api/sessions/{user_id}")
+async def list_sessions(user_id: str, limit: int = 20):
+    """List all sessions for a user (active + recently expired, not yet archived)."""
+    from app.crud.sessions import list_user_sessions
+    db = get_supabase()
+    sessions = list_user_sessions(user_id, db, limit=limit)
+    return {"sessions": sessions}
+
+
+@app.get("/api/sessions/{user_id}/chat/{chat_id}/messages")
+async def get_session_messages(user_id: str, chat_id: str):
+    """Full message history for a specific active session."""
+    from app.crud.sessions import get_session_by_id
+    db = get_supabase()
+    session = get_session_by_id(chat_id, db)
+    if not session or session.get("user_id") != user_id:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {
+        "chat_id":         session.get("chat_id"),
+        "title":           session.get("title"),
+        "history":         session.get("history", []),
+        "session_summary": session.get("session_summary", ""),
+        "is_active":       session.get("is_active"),
+        "expires_at":      session.get("expires_at"),
+    }
+
+
+# ── Archived history endpoints ─────────────────────────────────────────────────
+
+@app.get("/api/history/{user_id}/date/{date_str}")
+async def get_history_by_date(user_id: str, date_str: str):
+    """Archived sessions for a user on a specific date (YYYY-MM-DD)."""
+    from app.crud.chat_history import get_history_by_date as _get
+    db = get_supabase()
+    return {"date": date_str, "sessions": _get(user_id, date_str, db)}
+
+
+@app.get("/api/history/{user_id}/chat/{chat_id}")
+async def get_archived_chat(user_id: str, chat_id: str):
+    """Full transcript of a specific archived chat."""
+    from app.crud.chat_history import get_chat_transcript
+    from fastapi import HTTPException
+    db = get_supabase()
+    row = get_chat_transcript(chat_id, db)
+    if not row or row.get("user_id") != user_id:
+        raise HTTPException(status_code=404, detail="Archived chat not found")
+    return row
+
+
+@app.get("/api/history/{user_id}/all")
+async def get_all_history(user_id: str, limit: int = 20):
+    """All archived sessions for a user, newest first."""
+    from app.crud.chat_history import get_user_history
+    db = get_supabase()
+    return {"sessions": get_user_history(user_id, db, limit=limit)}
 
 
 @app.post("/api/context/{user_id}/refresh")
@@ -141,17 +238,25 @@ async def get_user_context(user_id: str, authorization: Optional[str] = Header(N
 async def chat_message(payload: dict):
     """
     Chat UI endpoint — no external messaging channel required.
-    Accepts: {"user_id": "...", "message": "..."}
-    Returns:  {"reply": "...", "intent": "..."}
+    Accepts: {"user_id": "...", "message": "...", "chat_id": "..." (optional)}
+    Returns:  {"reply": "...", "intent": "...", "chat_id": "..."}
     """
     from app.services.message_dispatch import dispatch
+    from app.crud.sessions import get_or_create_session
 
     user_id = payload.get("user_id", "")
     text = (payload.get("message") or "").strip()
+    chat_id = payload.get("chat_id") or None
+
     if not user_id or not text:
         return {"reply": "Missing user_id or message.", "intent": "error"}
 
     db = get_supabase()
+
+    # Ensure a session exists; create one if not
+    session = get_or_create_session(user_id, db)
+    if not chat_id:
+        chat_id = session.get("chat_id")
 
     reply, intent = await dispatch(
         user_id=user_id,
@@ -160,9 +265,14 @@ async def chat_message(payload: dict):
         db=db,
         send_fn=None,
         is_test=True,          # chat UI — reply returned in JSON, nothing sent externally
+        chat_id=chat_id,
     )
 
-    return {"reply": reply or "I'm not sure how to respond to that.", "intent": intent}
+    return {
+        "reply":   reply or "I'm not sure how to respond to that.",
+        "intent":  intent,
+        "chat_id": chat_id,
+    }
 
 
 @app.get("/chat", response_class=HTMLResponse)

@@ -182,8 +182,20 @@ async def _run_reminders():
             logger.error("Reminder failed for user", user_id=user_id, error=str(e))
 
 
+async def _run_archival():
+    """Called every hour. Archives expired chat sessions."""
+    from app.services.archive_service import archive_expired_sessions
+    try:
+        count = await archive_expired_sessions()
+        if count:
+            logger.info("Session archival complete", archived=count)
+    except Exception as e:
+        logger.error("Session archival failed", error=str(e))
+
+
 def start_scheduler():
     _scheduler.add_job(_run_reminders, IntervalTrigger(minutes=5), id="reminders", replace_existing=True)
+    _scheduler.add_job(_run_archival, IntervalTrigger(hours=1), id="archival", replace_existing=True)
     _scheduler.start()
     logger.info("Reminder scheduler started")
 
