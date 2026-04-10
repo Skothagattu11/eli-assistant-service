@@ -110,14 +110,22 @@ def _build_context_block(ctx: UserContext) -> str:
         sleep_parts.append(f"{ctx.sleep_duration_hours:.1f}h")
     if ctx.sleep_efficiency_pct is not None:
         sleep_parts.append(f"{ctx.sleep_efficiency_pct:.0f}% efficiency")
+    if ctx.sleep_performance_pct is not None:
+        sleep_parts.append(f"{ctx.sleep_performance_pct:.0f}% performance")
+    if ctx.sleep_consistency_pct is not None:
+        sleep_parts.append(f"{ctx.sleep_consistency_pct:.0f}% consistency")
     if ctx.sleep_debt_hours:
         sleep_parts.append(f"{ctx.sleep_debt_hours:.1f}h debt")
     if ctx.rem_pct is not None:
         sleep_parts.append(f"REM {ctx.rem_pct:.0f}%")
     if ctx.deep_pct is not None:
         sleep_parts.append(f"Deep {ctx.deep_pct:.0f}%")
+    if ctx.light_pct is not None:
+        sleep_parts.append(f"Light {ctx.light_pct:.0f}%")
     if ctx.disturbances is not None:
         sleep_parts.append(f"{ctx.disturbances} disturbances")
+    if ctx.respiratory_rate is not None:
+        sleep_parts.append(f"resp rate {ctx.respiratory_rate:.1f}/min")
     if sleep_parts:
         parts.append(f"Sleep: {', '.join(sleep_parts)}")
 

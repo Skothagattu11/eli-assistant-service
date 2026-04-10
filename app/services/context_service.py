@@ -92,9 +92,11 @@ class UserContext:
     sleep_duration_hours: Optional[float] = None
     sleep_efficiency_pct: Optional[float] = None
     sleep_performance_pct: Optional[float] = None
+    sleep_consistency_pct: Optional[float] = None
     sleep_debt_hours: Optional[float] = None
     rem_pct: Optional[float] = None
     deep_pct: Optional[float] = None
+    light_pct: Optional[float] = None
     disturbances: Optional[int] = None
     respiratory_rate: Optional[float] = None
     # Strain & workout
@@ -277,12 +279,16 @@ class ContextService:
             ctx.hrv_vs_baseline_pct  = h.get("hrv_vs_baseline_pct")
             ctx.rhr                  = h.get("rhr")
             ctx.recovery_trend       = h.get("recovery_trend")
-            ctx.sleep_duration_hours = h.get("sleep_duration_hours")
-            ctx.sleep_efficiency_pct = h.get("sleep_efficiency_pct")
-            ctx.sleep_debt_hours     = h.get("sleep_debt_hours")
-            ctx.rem_pct              = h.get("rem_pct")
-            ctx.deep_pct             = h.get("deep_pct")
-            ctx.disturbances         = h.get("disturbances")
+            ctx.sleep_duration_hours  = h.get("sleep_duration_hours")
+            ctx.sleep_efficiency_pct  = h.get("sleep_efficiency_pct")
+            ctx.sleep_performance_pct = h.get("sleep_performance_pct")
+            ctx.sleep_consistency_pct = h.get("sleep_consistency_pct")
+            ctx.sleep_debt_hours      = h.get("sleep_debt_hours")
+            ctx.rem_pct               = h.get("rem_pct")
+            ctx.deep_pct              = h.get("deep_pct")
+            ctx.light_pct             = h.get("light_pct")
+            ctx.disturbances          = h.get("disturbances")
+            ctx.respiratory_rate      = h.get("respiratory_rate")
             ctx.daily_strain         = h.get("daily_strain")
             ctx.yesterday_strain     = h.get("yesterday_strain")
             ctx.weekly_avg_strain    = h.get("weekly_avg_strain")
