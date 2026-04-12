@@ -66,21 +66,42 @@ async def sunshine_inbound(request: Request):
     db = get_supabase()
     sunshine = get_sunshine_client()
 
-    for event in events:
-        if event.get("type") != "conversation:message":
-            continue
+    # Map postback payloads to text commands for dispatch
+    _POSTBACK_MAP = {
+        "TASK_COMPLETE": "done",
+        "TASK_SKIP": "skip",
+        "TASK_SWAP": "swap",
+        "TASK_WHY": "why",
+        "WHATS_NEXT": "what's next?",
+        "CHECKIN_LOW": "2",
+        "CHECKIN_MID": "5",
+        "CHECKIN_GOOD": "8",
+        "CHECKIN_GREAT": "10",
+    }
 
+    for event in events:
+        event_type = event.get("type")
         ep = event.get("payload", {})
         conversation_id = ep.get("conversation", {}).get("id", "")
-        message = ep.get("message", {})
-        author = message.get("author", {})
-        content = message.get("content", {})
 
-        # Ignore messages sent by the business (our own outbound)
-        if author.get("type") == "business":
+        # ── Extract text from message or postback ───────────────────────
+        text = ""
+        if event_type == "conversation:message":
+            message = ep.get("message", {})
+            author = message.get("author", {})
+            # Ignore our own outbound messages
+            if author.get("type") == "business":
+                continue
+            text = (message.get("content", {}).get("text") or "").strip()
+
+        elif event_type == "conversation:postback":
+            postback = ep.get("postback", {})
+            payload = postback.get("payload", "")
+            text = _POSTBACK_MAP.get(payload, payload)
+
+        else:
             continue
 
-        text = content.get("text", "").strip()
         if not text or not conversation_id:
             continue
 
@@ -92,6 +113,10 @@ async def sunshine_inbound(request: Request):
 
         user_id = activation["user_id"]
         is_test = conversation_id.startswith("SCtest_")
+
+        # Send typing indicator while we process
+        if not is_test:
+            await sunshine.send_typing(conversation_id)
 
         async def _send(conv_id: str, body: str) -> None:
             await sunshine.send_message(conv_id, body)

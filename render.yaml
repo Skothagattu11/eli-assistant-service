@@ -27,6 +27,14 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: SUNSHINE_APP_ID
+        sync: false
+      - key: SUNSHINE_KEY_ID
+        sync: false
+      - key: SUNSHINE_KEY_SECRET
+        sync: false
+      - key: SUNSHINE_WEBHOOK_SECRET
+        sync: false
       - key: EXPERT_RELAY_ENABLED
         value: "true"
       - key: IMAGE_RELAY_ENABLED

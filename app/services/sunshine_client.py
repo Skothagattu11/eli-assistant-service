@@ -89,7 +89,36 @@ class SunshineClient:
 
     async def send_message(self, conversation_id: str, text: str) -> bool:
         """Send a text message from the business to a conversation."""
-        # Skip actual API call for test conversations
+        return await self._send(conversation_id, {"type": "text", "text": text})
+
+    async def send_rich(self, conversation_id: str, content: dict) -> bool:
+        """Send any structured message (text+actions, carousel, list, form)."""
+        return await self._send(conversation_id, content)
+
+    async def send_with_buttons(self, conversation_id: str, text: str,
+                                buttons: list[dict]) -> bool:
+        """Send text with quick-reply buttons. Falls back to plain text if empty."""
+        content = {"type": "text", "text": text}
+        if buttons:
+            content["actions"] = buttons
+        return await self._send(conversation_id, content)
+
+    async def send_typing(self, conversation_id: str) -> None:
+        """Send typing indicator before processing a response."""
+        if conversation_id.startswith("SCtest_"):
+            return
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                await client.post(
+                    f"{_BASE}/v2/apps/{self._app_id}/conversations/{conversation_id}/activity",
+                    headers=_auth_header(),
+                    json={"author": {"type": "business"}, "type": "typing:start"},
+                )
+        except Exception:
+            pass  # Non-critical
+
+    async def _send(self, conversation_id: str, content: dict) -> bool:
+        """Internal: post a message with any content type."""
         if conversation_id.startswith("SCtest_"):
             logger.info("Sunshine test mode — message not sent", conversation_id=conversation_id)
             return True
@@ -100,7 +129,7 @@ class SunshineClient:
                     headers=_auth_header(),
                     json={
                         "author": {"type": "business"},
-                        "content": {"type": "text", "text": text},
+                        "content": content,
                     },
                 )
                 if r.status_code in (200, 201):
