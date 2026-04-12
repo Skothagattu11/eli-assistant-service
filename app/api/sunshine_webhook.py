@@ -247,15 +247,6 @@ async def sunshine_inbound(request: Request):
             # Create activation so future messages are recognized
             display_name = sun_user.get("displayName", "")
             try:
-                # Ensure user_profiles row exists (FK constraint)
-                db.table("user_profiles").upsert(
-                    {"user_id": sun_user_id, "display_name": display_name or "iMessage User"},
-                    on_conflict="user_id",
-                ).execute()
-            except Exception as e:
-                logger.warning("Could not create user_profile stub", error=str(e))
-
-            try:
                 activation = save_activation(
                     user_id=sun_user_id,
                     phone_number=display_name or sun_user_id,
@@ -265,7 +256,7 @@ async def sunshine_inbound(request: Request):
                 )
             except Exception as e:
                 logger.error("Auto-registration failed", conversation_id=conversation_id, error=str(e))
-                await sunshine.send_message(conversation_id, "Welcome! Please open the Entropy app to set up your account first, then message me here.")
+                await sunshine.send_message(conversation_id, "Something went wrong registering your account. Please try again in a moment.")
                 continue
 
             logger.info("Auto-registered iMessage user",
