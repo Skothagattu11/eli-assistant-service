@@ -418,8 +418,15 @@ async def sunshine_inbound(request: Request):
 
         # ── Handle text via dispatch pipeline ───────────────────────────
         async def _send(conv_id: str, body: str) -> None:
-            """Send reply, converting entropy:// deep links to tappable buttons."""
+            """Send reply, stripping markdown and converting deep links to buttons."""
             import re
+            # Strip markdown formatting (iMessage is plain text)
+            body = re.sub(r'\*\*(.+?)\*\*', r'\1', body)  # **bold** → bold
+            body = re.sub(r'\*(.+?)\*', r'\1', body)      # *italic* → italic
+            body = re.sub(r'__(.+?)__', r'\1', body)       # __bold__ → bold
+            body = re.sub(r'_(.+?)_', r'\1', body)         # _italic_ → italic
+            body = re.sub(r'`(.+?)`', r'\1', body)         # `code` → code
+            body = re.sub(r'^#{1,6}\s+', '', body, flags=re.MULTILINE)  # ### Header → Header
             lines = body.split("\n")
             text_lines = []
             link_actions = []
