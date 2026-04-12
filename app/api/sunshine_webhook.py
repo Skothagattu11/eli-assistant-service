@@ -74,7 +74,7 @@ async def _handle_media(user_id: str, media_url: str, media_type: str,
     try:
         # Sunshine media URLs require Basic auth (same creds as API)
         from app.services.sunshine_client import _auth_header
-        async with httpx.AsyncClient(timeout=15.0) as http:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as http:
             r = await http.get(media_url, headers=_auth_header())
             if r.status_code != 200:
                 logger.warning("Media download failed", url=media_url, status=r.status_code)
