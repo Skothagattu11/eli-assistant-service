@@ -123,17 +123,24 @@ async def _handle_media(user_id: str, media_url: str, media_type: str,
     except Exception:
         pass
 
-    # Send analysis back with a "Log Meal" button
-    meal_type = (parsed.get("meal_type") or "snack").lower()
+    # Strip any entropy:// deep links from reply text (handled as buttons instead)
+    import re
+    clean_text = re.sub(r'\n*\s*entropy://\S+', '', reply_text).strip()
+
+    # Send analysis with meal type selection buttons
     cal = parsed.get("estimated_calories", 0)
     await sunshine.send_rich(conversation_id, {
         "type": "text",
-        "text": reply_text,
+        "text": clean_text,
         "actions": [
-            {"type": "reply", "text": f"Log {meal_type.capitalize()} ({cal} cal)", "payload": f"LOG_MEAL_{meal_type}"},
+            {"type": "reply", "text": "Breakfast", "payload": f"LOG_MEAL_breakfast"},
+            {"type": "reply", "text": "Lunch", "payload": f"LOG_MEAL_lunch"},
+            {"type": "reply", "text": "Dinner", "payload": f"LOG_MEAL_dinner"},
+            {"type": "reply", "text": "Snack", "payload": f"LOG_MEAL_snack"},
+            {"type": "reply", "text": "Post Workout", "payload": f"LOG_MEAL_post_workout"},
         ],
     })
-    logger.info(f"{label} analyzed via iMessage", user_id=user_id, meal_type=meal_type)
+    logger.info(f"{label} analyzed via iMessage", user_id=user_id, calories=cal)
 
 
 def _verify_signature(raw_body: bytes, signature_header: str) -> bool:
@@ -188,6 +195,11 @@ async def sunshine_inbound(request: Request):
         "CHECKIN_MID": "5",
         "CHECKIN_GOOD": "8",
         "CHECKIN_GREAT": "10",
+        "LOG_MEAL_breakfast": "log breakfast",
+        "LOG_MEAL_lunch": "log lunch",
+        "LOG_MEAL_dinner": "log dinner",
+        "LOG_MEAL_snack": "log snack",
+        "LOG_MEAL_post_workout": "log post workout meal",
     }
 
     for event in events:
