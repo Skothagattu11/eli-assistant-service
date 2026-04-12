@@ -143,11 +143,11 @@ async def _handle_media(user_id: str, media_url: str, media_type: str,
         "type": "text",
         "text": clean_text,
         "actions": [
-            {"type": "postback", "text": "Breakfast", "payload": "LOG_MEAL_breakfast"},
-            {"type": "postback", "text": "Lunch", "payload": "LOG_MEAL_lunch"},
-            {"type": "postback", "text": "Dinner", "payload": "LOG_MEAL_dinner"},
-            {"type": "postback", "text": "Snack", "payload": "LOG_MEAL_snack"},
-            {"type": "postback", "text": "Post Workout", "payload": "LOG_MEAL_post_workout"},
+            {"type": "reply", "text": "Breakfast", "payload": "LOG_MEAL_breakfast"},
+            {"type": "reply", "text": "Lunch", "payload": "LOG_MEAL_lunch"},
+            {"type": "reply", "text": "Dinner", "payload": "LOG_MEAL_dinner"},
+            {"type": "reply", "text": "Snack", "payload": "LOG_MEAL_snack"},
+            {"type": "reply", "text": "Post Workout", "payload": "LOG_MEAL_post_workout"},
         ],
     })
     logger.info(f"{label} analyzed via iMessage", user_id=user_id, calories=cal)
@@ -303,9 +303,16 @@ async def sunshine_inbound(request: Request):
         if not is_test:
             await sunshine.send_typing(conversation_id)
 
-        # ── Handle meal type confirmation (postback from photo analysis) ─
-        if text.startswith("log ") and text.split()[1] in ("breakfast", "lunch", "dinner", "snack", "post"):
-            meal_type = text.replace("log ", "").replace("post workout meal", "post_workout").strip()
+        # ── Handle meal type confirmation (postback or reply from photo analysis) ─
+        _MEAL_TYPE_MAP = {
+            "breakfast": "breakfast", "lunch": "lunch", "dinner": "dinner",
+            "snack": "snack", "post workout": "post_workout",
+            "log breakfast": "breakfast", "log lunch": "lunch",
+            "log dinner": "dinner", "log snack": "snack",
+            "log post workout meal": "post_workout",
+        }
+        meal_type = _MEAL_TYPE_MAP.get(text.lower().strip())
+        if meal_type:
             from app.crud.sessions import get_session as _get_session
             import hashlib
             from datetime import datetime as _dt, timezone as _tz
@@ -396,10 +403,12 @@ async def sunshine_inbound(request: Request):
                 except Exception as e:
                     logger.warning("Meal summary after log failed", error=str(e))
             else:
-                await sunshine.send_message(conversation_id, f"Logged as {meal_type.replace('_', ' ').capitalize()}.")
+                # No pending meal — let it fall through to dispatch
+                pass
 
-            results.append({"user_id": user_id, "intent": "meal_confirm", "replied": True})
-            continue
+            if parsed:
+                results.append({"user_id": user_id, "intent": "meal_confirm", "replied": True})
+                continue
 
         # ── Handle media (photo/voice) via Gemini ───────────────────────
         if media_url and not is_test:
