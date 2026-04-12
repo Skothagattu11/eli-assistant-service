@@ -368,6 +368,33 @@ async def sunshine_inbound(request: Request):
 
                 label = meal_type.replace("_", " ").capitalize()
                 await sunshine.send_message(conversation_id, f"Logged as {label} ({total_cal} cal).")
+
+                # Fetch and send today's full meal summary
+                try:
+                    async with httpx.AsyncClient(timeout=6.0) as http:
+                        r = await http.get(
+                            f"{settings.PERSONALIZATION_API_URL}/api/v1/checkins/{user_id}/{today}"
+                        )
+                        if r.status_code == 200:
+                            nutrition_log = r.json().get("nutrition_log") or {}
+                            meals = nutrition_log.get("meals") or []
+                            totals = nutrition_log.get("daily_totals") or {}
+                            if meals:
+                                lines = ["Today's meals:"]
+                                for m in meals:
+                                    mt = (m.get("type") or "meal").capitalize()
+                                    items_raw = m.get("items") or []
+                                    items_str = ", ".join(
+                                        i.get("name", str(i)) if isinstance(i, dict) else str(i)
+                                        for i in items_raw
+                                    )
+                                    mcal = (m.get("totals") or {}).get("calories") or 0
+                                    lines.append(f"· {mt}: {items_str} ({mcal} kcal)")
+                                if totals.get("calories"):
+                                    lines.append(f"\nTotal: {totals['calories']} kcal · {totals.get('protein_g',0)}g protein · {totals.get('carbs_g',0)}g carbs · {totals.get('fat_g',0)}g fat")
+                                await sunshine.send_message(conversation_id, "\n".join(lines))
+                except Exception as e:
+                    logger.warning("Meal summary after log failed", error=str(e))
             else:
                 await sunshine.send_message(conversation_id, f"Logged as {meal_type.replace('_', ' ').capitalize()}.")
 
