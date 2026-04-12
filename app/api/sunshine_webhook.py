@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app.core.config import settings
 from app.core.database import get_supabase
-from app.crud.activations import get_activation_by_conversation, deactivate_user
+from app.crud.activations import get_activation_by_conversation, save_activation, deactivate_user
 from app.crud.sessions import append_exchange
 from app.services.message_dispatch import dispatch
 from app.services.sunshine_client import get_sunshine_client
@@ -233,8 +233,38 @@ async def sunshine_inbound(request: Request):
         # Look up user from conversation_id stored in imessage_activations
         activation = get_activation_by_conversation(conversation_id, db)
         if not activation:
-            logger.warning("Unknown Sunshine conversation", conversation_id=conversation_id)
-            continue
+            # Auto-register first-time iMessage / AMB users
+            # Extract Sunshine userId from the event payload
+            sun_user = (
+                ep.get("message", {}).get("author", {})
+                or ep.get("postback", {}).get("user", {})
+            )
+            sun_user_id = sun_user.get("userId") or sun_user.get("externalId") or ""
+            if not sun_user_id:
+                logger.warning("Unknown conversation, no author ID", conversation_id=conversation_id)
+                continue
+
+            # Create activation so future messages are recognized
+            display_name = sun_user.get("displayName", "")
+            activation = save_activation(
+                user_id=sun_user_id,
+                phone_number=display_name or sun_user_id,
+                conversation_sid=conversation_id,
+                db=db,
+                channel="sunshine",
+            )
+            logger.info("Auto-registered iMessage user",
+                        user_id=sun_user_id, conversation_id=conversation_id)
+
+            # Send welcome message
+            await sunshine.send_rich(conversation_id, {
+                "type": "text",
+                "text": "Welcome to Entropy! I'm your health assistant.\n\nYou can ask me anything, send a food photo for nutrition analysis, or record a voice note.",
+                "actions": [
+                    {"type": "link", "text": "View Today's Plan", "uri": "entropy://plan/today"},
+                    {"type": "postback", "text": "What's first?", "payload": "WHATS_NEXT"},
+                ],
+            })
 
         user_id = activation["user_id"]
         is_test = conversation_id.startswith("SCtest_")
