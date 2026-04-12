@@ -281,6 +281,72 @@ async def chat_ui():
     return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
 
 
+@app.get("/imessage", response_class=HTMLResponse)
+async def imessage_landing():
+    html_path = Path(__file__).parent.parent / "imessage.html"
+    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+
+
+@app.get("/link-imessage", response_class=HTMLResponse)
+async def link_imessage_page():
+    html_path = Path(__file__).parent.parent / "link-imessage.html"
+    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+
+
+from pydantic import BaseModel as _BaseModel
+
+
+class _LinkSunshineRequest(_BaseModel):
+    user_id: str
+    conversation_id: str
+
+
+@app.post("/api/link-sunshine")
+async def link_sunshine(req: _LinkSunshineRequest):
+    """Link a Supabase user to their Sunshine conversation (replaces auto-registered ID)."""
+    db = get_supabase()
+    from app.crud.activations import save_activation, get_activation_by_conversation
+
+    # Delete any orphaned auto-registered activation for this conversation
+    existing = get_activation_by_conversation(req.conversation_id, db)
+    if existing and existing["user_id"] != req.user_id:
+        try:
+            db.table("imessage_activations").delete().eq(
+                "user_id", existing["user_id"]
+            ).execute()
+        except Exception:
+            pass
+
+    # Delete any old activation for this user (different conversation)
+    try:
+        db.table("imessage_activations").delete().eq(
+            "user_id", req.user_id
+        ).execute()
+    except Exception:
+        pass
+
+    # Create the linked activation
+    activation = save_activation(
+        user_id=req.user_id,
+        phone_number=req.user_id,
+        conversation_sid=req.conversation_id,
+        db=db,
+        channel="sunshine",
+    )
+    logger.info("Sunshine linked to user", user_id=req.user_id,
+                conversation_id=req.conversation_id)
+
+    # Send confirmation to iMessage
+    from app.services.sunshine_client import get_sunshine_client
+    sunshine = get_sunshine_client()
+    await sunshine.send_message(
+        req.conversation_id,
+        "Account linked! I now have access to your health data, protocols, and meal history. How can I help?",
+    )
+
+    return {"linked": True, "user_id": req.user_id, "conversation_id": req.conversation_id}
+
+
 if __name__ == "__main__":
     import uvicorn
     import os

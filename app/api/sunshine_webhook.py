@@ -257,44 +257,23 @@ async def sunshine_inbound(request: Request):
         # Look up user from conversation_id stored in imessage_activations
         activation = get_activation_by_conversation(conversation_id, db)
         if not activation:
-            # Auto-register first-time iMessage / AMB users
-            # Extract Sunshine userId from the event payload
-            sun_user = (
-                ep.get("message", {}).get("author", {})
-                or ep.get("postback", {}).get("user", {})
-            )
-            sun_user_id = sun_user.get("userId") or sun_user.get("externalId") or ""
-            if not sun_user_id:
-                logger.warning("Unknown conversation, no author ID", conversation_id=conversation_id)
-                continue
+            # First-time iMessage user — send login link so we can associate
+            # their Sunshine conversation with their real Supabase user ID.
+            import os
+            base_url = os.environ.get("RENDER_EXTERNAL_URL", "https://hos-messaging-service.onrender.com")
+            link_url = f"{base_url}/link-imessage?conversation_id={conversation_id}"
 
-            # Create activation so future messages are recognized
-            display_name = sun_user.get("displayName", "")
-            try:
-                activation = save_activation(
-                    user_id=sun_user_id,
-                    phone_number=display_name or sun_user_id,
-                    conversation_sid=conversation_id,
-                    db=db,
-                    channel="sunshine",
-                )
-            except Exception as e:
-                logger.error("Auto-registration failed", conversation_id=conversation_id, error=str(e))
-                await sunshine.send_message(conversation_id, "Something went wrong registering your account. Please try again in a moment.")
-                continue
+            logger.info("New iMessage user, sending auth link", conversation_id=conversation_id)
 
-            logger.info("Auto-registered iMessage user",
-                        user_id=sun_user_id, conversation_id=conversation_id)
-
-            # Send welcome message
             await sunshine.send_rich(conversation_id, {
                 "type": "text",
-                "text": "Welcome to Entropy! I'm your health assistant.\n\nYou can ask me anything, send a food photo for nutrition analysis, or record a voice note.",
+                "text": "Welcome to Entropy! To get started, please link your account so I can access your health data and protocols.",
                 "actions": [
-                    {"type": "link", "text": "View Today's Plan", "uri": "entropy://plan/today"},
-                    {"type": "postback", "text": "What's first?", "payload": "WHATS_NEXT"},
+                    {"type": "link", "text": "Link My Account", "uri": link_url},
                 ],
             })
+            results.append({"conversation_id": conversation_id, "intent": "auth_link_sent", "replied": True})
+            continue
 
         user_id = activation["user_id"]
         is_test = conversation_id.startswith("SCtest_")
