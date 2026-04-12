@@ -72,8 +72,10 @@ async def _handle_media(user_id: str, media_url: str, media_type: str,
     )
 
     try:
+        # Sunshine media URLs require Basic auth (same creds as API)
+        from app.services.sunshine_client import _auth_header
         async with httpx.AsyncClient(timeout=15.0) as http:
-            r = await http.get(media_url)
+            r = await http.get(media_url, headers=_auth_header())
             if r.status_code != 200:
                 logger.warning("Media download failed", url=media_url, status=r.status_code)
                 await sunshine.send_message(conversation_id, "Couldn't download the media. Try sending again.")
@@ -288,15 +290,22 @@ async def sunshine_inbound(request: Request):
         # ── Handle text via dispatch pipeline ───────────────────────────
         async def _send(conv_id: str, body: str) -> None:
             """Send reply, converting entropy:// deep links to tappable buttons."""
+            import re
             lines = body.split("\n")
             text_lines = []
             link_actions = []
             for line in lines:
                 stripped = line.strip()
-                if stripped.startswith("entropy://"):
-                    # Convert deep link to a readable button label
-                    label = _deep_link_label(stripped)
-                    link_actions.append({"type": "link", "text": label, "uri": stripped})
+                # Check if line contains an entropy:// deep link (anywhere in line)
+                match = re.search(r'(entropy://\S+)', stripped)
+                if match:
+                    uri = match.group(1)
+                    label = _deep_link_label(uri)
+                    link_actions.append({"type": "link", "text": label, "uri": uri})
+                    # Keep the text portion (before the link) if any
+                    text_part = stripped[:match.start()].strip()
+                    if text_part:
+                        text_lines.append(text_part)
                 else:
                     text_lines.append(line)
 
