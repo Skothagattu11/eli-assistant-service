@@ -137,11 +137,14 @@ def _build_context_block(ctx: UserContext) -> str:
     if ctx.sleep_debt_hours:
         sleep_parts.append(f"{ctx.sleep_debt_hours:.1f}h debt")
     if ctx.rem_pct is not None:
-        sleep_parts.append(f"REM {ctx.rem_pct:.0f}%")
+        rem_display = ctx.rem_pct * 100 if ctx.rem_pct < 1 else ctx.rem_pct
+        sleep_parts.append(f"REM {rem_display:.0f}%")
     if ctx.deep_pct is not None:
-        sleep_parts.append(f"Deep {ctx.deep_pct:.0f}%")
+        deep_display = ctx.deep_pct * 100 if ctx.deep_pct < 1 else ctx.deep_pct
+        sleep_parts.append(f"Deep {deep_display:.0f}%")
     if ctx.light_pct is not None:
-        sleep_parts.append(f"Light {ctx.light_pct:.0f}%")
+        light_display = ctx.light_pct * 100 if ctx.light_pct < 1 else ctx.light_pct
+        sleep_parts.append(f"Light {light_display:.0f}%")
     if ctx.disturbances is not None:
         sleep_parts.append(f"{ctx.disturbances} disturbances")
     if ctx.respiratory_rate is not None:
@@ -402,7 +405,7 @@ async def handle_qa(
                 chat_id=effective_chat_id)
 
     client = get_client()
-    config = make_config(system_instruction=SYSTEM_PROMPT, temperature=0.4)
+    config = make_config(system_instruction=SYSTEM_PROMPT, temperature=0.4, max_tokens=4096)
 
     from app.crud.sessions import LLM_WINDOW
     chat = client.aio.chats.create(
