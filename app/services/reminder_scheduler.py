@@ -17,7 +17,7 @@ _scheduler = AsyncIOScheduler()
 _context_service = ContextService()
 
 
-def _format_morning_brief(
+def _morning_brief_content(
     protocol_name: str,
     energy_zone: str,
     recovery_score: Optional[float],
@@ -25,7 +25,8 @@ def _format_morning_brief(
     sleep_hours: Optional[float],
     task_count: int,
     total_minutes: int,
-) -> str:
+) -> dict:
+    """Return Sunshine rich message content for morning brief."""
     metrics = []
     if recovery_score is not None:
         metrics.append(f"Recovery {recovery_score:.0f}%")
@@ -38,24 +39,51 @@ def _format_morning_brief(
     if metrics:
         lines.append(" \u00b7 ".join(metrics))
     lines.append(f"\n{protocol_name} \u00b7 {task_count} tasks \u00b7 {total_minutes} min")
-    lines.append("entropy://plan/today")
-    lines.append('\nReply "What\'s first?" to start.')
-    return "\n".join(lines)
+
+    # Sunshine API: reply actions cannot be mixed with link actions in same message.
+    # Use postback (which CAN mix with links) for "What's first?" instead of reply.
+    return {
+        "type": "text",
+        "text": "\n".join(lines),
+        "actions": [
+            {"type": "link", "text": "View Today's Plan", "uri": "entropy://plan/today"},
+            {"type": "postback", "text": "What's first?", "payload": "WHATS_NEXT"},
+        ],
+    }
 
 
-def _format_task_reminder(task: dict) -> str:
+def _task_reminder_content(task: dict) -> dict:
+    """Return Sunshine rich message content for a task reminder with quick-reply buttons."""
     name = task.get("name", "Task")
     duration = task.get("duration_minutes", "?")
     task_id = task.get("task_id", "")
-    deep_link = f"entropy://session/{task_id}"
-    return f"{task.get('scheduled_time', '')} \u00b7 {name} \u00b7 {duration} min\n{deep_link}\n\nReply: Done \u00b7 Skip \u00b7 Swap \u00b7 Why"
+
+    # Sunshine API: reply actions cannot be mixed with link actions in same message.
+    # Use postback (which CAN mix with links) for task commands.
+    return {
+        "type": "text",
+        "text": f"{task.get('scheduled_time', '')} \u00b7 {name} \u00b7 {duration} min",
+        "actions": [
+            {"type": "link", "text": "Start Session", "uri": f"entropy://session/{task_id}"},
+            {"type": "postback", "text": "Done", "payload": "TASK_COMPLETE"},
+            {"type": "postback", "text": "Skip", "payload": "TASK_SKIP"},
+            {"type": "postback", "text": "Why?", "payload": "TASK_WHY"},
+        ],
+    }
 
 
-def _format_evening_checkin(tasks_completed: int, tasks_total: int) -> str:
-    return (
-        f"End of day \u00b7 {tasks_completed}/{tasks_total} tasks complete.\n\n"
-        f"How was your energy today? (1\u201310)"
-    )
+def _evening_checkin_content(tasks_completed: int, tasks_total: int) -> dict:
+    """Return Sunshine rich message content for evening check-in with energy rating buttons."""
+    return {
+        "type": "text",
+        "text": f"End of day \u00b7 {tasks_completed}/{tasks_total} tasks complete.\n\nHow was your energy today?",
+        "actions": [
+            {"type": "reply", "text": "1-3 Low", "payload": "CHECKIN_LOW"},
+            {"type": "reply", "text": "4-6 Mid", "payload": "CHECKIN_MID"},
+            {"type": "reply", "text": "7-8 Good", "payload": "CHECKIN_GOOD"},
+            {"type": "reply", "text": "9-10 Great", "payload": "CHECKIN_GREAT"},
+        ],
+    }
 
 
 def _minutes_since_midnight(dt: datetime) -> int:
@@ -114,7 +142,7 @@ async def _run_reminders():
             # Morning brief — fires at wake_time
             wake_minutes = _parse_hhmm(ctx.wake_time)
             if wake_minutes is not None and window_start <= wake_minutes < window_end:
-                msg = _format_morning_brief(
+                content = _morning_brief_content(
                     protocol_name=ctx.protocol_name,
                     energy_zone=ctx.energy_zone,
                     recovery_score=ctx.recovery_score,
@@ -124,7 +152,7 @@ async def _run_reminders():
                     total_minutes=sum(t.get("duration_minutes", 0) for t in ctx.tasks),
                 )
                 if sunshine:
-                    await sunshine.send_message(conversation_sid, msg)
+                    await sunshine.send_rich(conversation_sid, content)
                 save_session(
                     user_id, db=db,
                     last_context={"type": "morning_brief", "date": today},
@@ -140,9 +168,9 @@ async def _run_reminders():
             if sleep_minutes is not None:
                 checkin_minutes = sleep_minutes - 30
                 if window_start <= checkin_minutes < window_end:
-                    msg = _format_evening_checkin(ctx.tasks_completed, ctx.tasks_total)
+                    content = _evening_checkin_content(ctx.tasks_completed, ctx.tasks_total)
                     if sunshine:
-                        await sunshine.send_message(conversation_sid, msg)
+                        await sunshine.send_rich(conversation_sid, content)
                     save_session(
                         user_id, db=db,
                         last_context={"type": "evening_checkin", "pending_checkin": True, "date": today},
@@ -159,9 +187,9 @@ async def _run_reminders():
                 if task_minutes is None:
                     continue
                 if window_start <= task_minutes < window_end:
-                    msg = _format_task_reminder(task)
+                    content = _task_reminder_content(task)
                     if sunshine:
-                        await sunshine.send_message(conversation_sid, msg)
+                        await sunshine.send_rich(conversation_sid, content)
                     save_session(
                         user_id, db=db,
                         last_context={

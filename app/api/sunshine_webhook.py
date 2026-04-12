@@ -4,7 +4,7 @@ Zendesk Sunshine Conversations v2 inbound webhook.
 Configure in Zendesk dashboard:
   Settings → Sunshine Conversations → Webhooks → Add webhook
   URL:    https://your-domain.com/webhooks/sunshine/inbound
-  Events: conversation:message
+  Events: conversation:message, postback
 
 Webhook verification:
   Sunshine sends x-api-key header matching your SUNSHINE_WEBHOOK_SECRET env var.
@@ -13,16 +13,125 @@ Webhook verification:
 import hashlib
 import hmac
 import structlog
+import httpx
 from fastapi import APIRouter, HTTPException, Request
 
 from app.core.config import settings
 from app.core.database import get_supabase
 from app.crud.activations import get_activation_by_conversation, deactivate_user
+from app.crud.sessions import append_exchange
 from app.services.message_dispatch import dispatch
 from app.services.sunshine_client import get_sunshine_client
 
 logger = structlog.get_logger(__name__)
 router = APIRouter()
+
+
+def _deep_link_label(uri: str) -> str:
+    """Convert an entropy:// deep link URI to a human-readable button label."""
+    # entropy://plan/today → "View Today's Plan"
+    # entropy://session/task_123 → "Start Session"
+    # entropy://insights/sleep → "Sleep Insights"
+    # entropy://rehab/runners_knee/phase/1 → "Rehab Protocol"
+    # entropy://catalog/sport/tennis → "Tennis Workouts"
+    # entropy://micro-session/mobility/15 → "15-min Mobility Session"
+    # entropy://prehab/tennis → "Tennis Prehab"
+    path = uri.replace("entropy://", "")
+    parts = path.split("/")
+    prefix = parts[0] if parts else ""
+
+    labels = {
+        "plan": "View Today's Plan",
+        "session": "Start Session",
+        "shopping": "View Cart",
+    }
+    if prefix in labels:
+        return labels[prefix]
+    if prefix == "insights" and len(parts) > 1:
+        return f"{parts[1].replace('_', ' ').title()} Insights"
+    if prefix == "rehab":
+        injury = parts[1].replace("_", " ").title() if len(parts) > 1 else "Rehab"
+        return f"{injury} Protocol"
+    if prefix == "catalog" and len(parts) > 2:
+        return f"{parts[2].replace('_', ' ').title()} Workouts"
+    if prefix == "micro-session" and len(parts) > 2:
+        return f"{parts[2]}-min {parts[1].replace('_', ' ').title()} Session"
+    if prefix == "prehab" and len(parts) > 1:
+        return f"{parts[1].replace('_', ' ').title()} Prehab"
+    # Fallback: humanize the path
+    return path.replace("/", " · ").replace("_", " ").title()
+
+
+async def _handle_media(user_id: str, media_url: str, media_type: str,
+                        conversation_id: str, sunshine, db) -> None:
+    """Download media from Sunshine and analyze via Gemini (photo-meal or voice-meal)."""
+    from google.genai import types
+    from app.services.gemini_client import get_client, make_config, extract_json, FLASH
+    from app.api.media_routes import (
+        _VOICE_MEAL_PROMPT, _PHOTO_MEAL_PROMPT, _format_nutrition_reply,
+    )
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as http:
+            r = await http.get(media_url)
+            if r.status_code != 200:
+                logger.warning("Media download failed", url=media_url, status=r.status_code)
+                await sunshine.send_message(conversation_id, "Couldn't download the media. Try sending again.")
+                return
+            media_bytes = r.content
+    except Exception as e:
+        logger.warning("Media download exception", url=media_url, error=str(e))
+        await sunshine.send_message(conversation_id, "Couldn't download the media. Try sending again.")
+        return
+
+    # Pick prompt based on media type
+    is_audio = media_type.startswith("audio/")
+    prompt = _VOICE_MEAL_PROMPT if is_audio else _PHOTO_MEAL_PROMPT
+    label = "voice meal" if is_audio else "photo meal"
+
+    client = get_client()
+    config = make_config(json_mode=True, temperature=0, max_tokens=4096)
+
+    try:
+        response = await client.aio.models.generate_content(
+            model=FLASH,
+            contents=[
+                prompt,
+                types.Part.from_bytes(data=media_bytes, mime_type=media_type),
+            ],
+            config=config,
+        )
+        parsed = extract_json(response.text)
+    except Exception as e:
+        logger.warning(f"{label} analysis failed", user_id=user_id, error=str(e))
+        await sunshine.send_message(conversation_id, f"Couldn't analyze the {label.split()[0]}. Try describing what you ate instead.")
+        return
+
+    if isinstance(parsed, list):
+        parsed = {"meal_type": "snack", "items": parsed, "estimated_calories": 0,
+                  "protein_g": 0, "carbs_g": 0, "fat_g": 0}
+
+    transcription = parsed.get("transcription") if is_audio else None
+    reply_text = _format_nutrition_reply(parsed, transcription=transcription)
+
+    # Save to conversation history
+    user_text = transcription or f"[{label}]"
+    try:
+        append_exchange(user_id, user_text, reply_text, db)
+    except Exception:
+        pass
+
+    # Send analysis back with a "Log Meal" button
+    meal_type = (parsed.get("meal_type") or "snack").lower()
+    cal = parsed.get("estimated_calories", 0)
+    await sunshine.send_rich(conversation_id, {
+        "type": "text",
+        "text": reply_text,
+        "actions": [
+            {"type": "reply", "text": f"Log {meal_type.capitalize()} ({cal} cal)", "payload": f"LOG_MEAL_{meal_type}"},
+        ],
+    })
+    logger.info(f"{label} analyzed via iMessage", user_id=user_id, meal_type=meal_type)
 
 
 def _verify_signature(raw_body: bytes, signature_header: str) -> bool:
@@ -86,23 +195,39 @@ async def sunshine_inbound(request: Request):
 
         # ── Extract text from message or postback ───────────────────────
         text = ""
+        media_url = ""
+        media_type = ""
+
         if event_type == "conversation:message":
             message = ep.get("message", {})
             author = message.get("author", {})
             # Ignore our own outbound messages
             if author.get("type") == "business":
                 continue
-            text = (message.get("content", {}).get("text") or "").strip()
+            content = message.get("content", {})
+            content_type = content.get("type", "text")
+
+            if content_type == "text":
+                text = (content.get("text") or "").strip()
+            elif content_type in ("image", "file"):
+                # User sent a photo — analyze as meal
+                media_url = content.get("mediaUrl", "")
+                media_type = content.get("mediaType", "image/jpeg")
+                text = (content.get("text") or "").strip()  # optional caption
+            # Audio messages (voice notes)
+            elif content_type == "audio":
+                media_url = content.get("mediaUrl", "")
+                media_type = content.get("mediaType", "audio/mp4")
 
         elif event_type == "conversation:postback":
             postback = ep.get("postback", {})
-            payload = postback.get("payload", "")
-            text = _POSTBACK_MAP.get(payload, payload)
+            pb_payload = postback.get("payload", "")
+            text = _POSTBACK_MAP.get(pb_payload, pb_payload)
 
         else:
             continue
 
-        if not text or not conversation_id:
+        if (not text and not media_url) or not conversation_id:
             continue
 
         # Look up user from conversation_id stored in imessage_activations
@@ -118,8 +243,36 @@ async def sunshine_inbound(request: Request):
         if not is_test:
             await sunshine.send_typing(conversation_id)
 
+        # ── Handle media (photo/voice) via Gemini ───────────────────────
+        if media_url and not is_test:
+            await _handle_media(user_id, media_url, media_type, conversation_id, sunshine, db)
+            results.append({"user_id": user_id, "intent": "media_analysis", "replied": True})
+            continue
+
+        # ── Handle text via dispatch pipeline ───────────────────────────
         async def _send(conv_id: str, body: str) -> None:
-            await sunshine.send_message(conv_id, body)
+            """Send reply, converting entropy:// deep links to tappable buttons."""
+            lines = body.split("\n")
+            text_lines = []
+            link_actions = []
+            for line in lines:
+                stripped = line.strip()
+                if stripped.startswith("entropy://"):
+                    # Convert deep link to a readable button label
+                    label = _deep_link_label(stripped)
+                    link_actions.append({"type": "link", "text": label, "uri": stripped})
+                else:
+                    text_lines.append(line)
+
+            text_body = "\n".join(text_lines).strip()
+            if link_actions:
+                await sunshine.send_rich(conv_id, {
+                    "type": "text",
+                    "text": text_body or body,
+                    "actions": link_actions[:10],  # Sunshine max 10 actions
+                })
+            else:
+                await sunshine.send_message(conv_id, body)
 
         reply, intent = await dispatch(
             user_id=user_id,
