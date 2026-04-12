@@ -46,12 +46,17 @@ def save_activation(
         "twilio_identity": phone_number,
         "phone_number": phone_number,
         "conversation_sid": conversation_sid,
-        "channel": channel,
         "active": True,
         "activated_at": now,
         "updated_at": now,
     }
-    result = db.table("imessage_activations").upsert(record).execute()
+    # channel column may not exist yet (migration 003)
+    try:
+        record["channel"] = channel
+        result = db.table("imessage_activations").upsert(record).execute()
+    except Exception:
+        record.pop("channel", None)
+        result = db.table("imessage_activations").upsert(record).execute()
     return result.data[0] if result.data else None
 
 
