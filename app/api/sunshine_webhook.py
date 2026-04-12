@@ -116,10 +116,20 @@ async def _handle_media(user_id: str, media_url: str, media_type: str,
     transcription = parsed.get("transcription") if is_audio else None
     reply_text = _format_nutrition_reply(parsed, transcription=transcription)
 
-    # Save to conversation history
+    # Save to conversation history and store parsed meal for type confirmation
     user_text = transcription or f"[{label}]"
     try:
         append_exchange(user_id, user_text, reply_text, db)
+    except Exception:
+        pass
+    # Store parsed meal data so meal-type postback can log it
+    try:
+        from app.crud.sessions import save_session
+        save_session(user_id, db=db, last_context={
+            "type": "pending_meal",
+            "parsed": parsed,
+            "raw_text": user_text,
+        })
     except Exception:
         pass
 
@@ -292,6 +302,77 @@ async def sunshine_inbound(request: Request):
         # Send typing indicator while we process
         if not is_test:
             await sunshine.send_typing(conversation_id)
+
+        # ── Handle meal type confirmation (postback from photo analysis) ─
+        if text.startswith("log ") and text.split()[1] in ("breakfast", "lunch", "dinner", "snack", "post"):
+            meal_type = text.replace("log ", "").replace("post workout meal", "post_workout").strip()
+            from app.crud.sessions import get_session as _get_session
+            import hashlib
+            from datetime import datetime as _dt, timezone as _tz
+
+            session = _get_session(user_id, db)
+            ctx = (session or {}).get("last_context") or {}
+            parsed = ctx.get("parsed") if ctx.get("type") == "pending_meal" else None
+
+            if parsed:
+                now = _dt.now(_tz.utc).isoformat()
+                today = now[:10]
+                raw_items = parsed.get("items") or []
+                checkin_items = [
+                    {
+                        "name": i.get("name", ""),
+                        "calories": i.get("calories") or i.get("estimated_calories", 0),
+                        "protein_g": i.get("protein_g", 0),
+                        "carbs_g": i.get("carbs_g", 0),
+                        "fat_g": i.get("fat_g", 0),
+                    }
+                    for i in raw_items
+                ]
+                total_cal = sum(i["calories"] for i in checkin_items)
+                meal_id = hashlib.md5(f"{user_id}:{today}:{meal_type}".encode()).hexdigest()
+                meal_payload = {
+                    "id": meal_id,
+                    "type": meal_type,
+                    "time": now[11:16],
+                    "logged_at": now,
+                    "notes": ctx.get("raw_text", ""),
+                    "items": checkin_items,
+                    "totals": {
+                        "calories": total_cal,
+                        "protein_g": sum(i["protein_g"] for i in checkin_items),
+                        "carbs_g": sum(i["carbs_g"] for i in checkin_items),
+                        "fat_g": sum(i["fat_g"] for i in checkin_items),
+                    },
+                }
+                try:
+                    async with httpx.AsyncClient(timeout=5.0) as http:
+                        r = await http.post(
+                            f"{settings.PERSONALIZATION_API_URL}/api/v1/checkins/{user_id}/{today}/nutrition/meal",
+                            json=meal_payload,
+                        )
+                        logger.info("Meal logged via iMessage", user_id=user_id, meal_type=meal_type, status=r.status_code)
+                except Exception as e:
+                    logger.warning("Meal checkin sync failed", error=str(e))
+
+                # Also save to local meal_logs
+                try:
+                    db.table("meal_logs").insert({
+                        "user_id": user_id, "date": today, "logged_at": now,
+                        "raw_text": ctx.get("raw_text", ""),
+                        "items": [i["name"] for i in checkin_items],
+                        "estimated_calories": total_cal,
+                        "protein_g": sum(i["protein_g"] for i in checkin_items),
+                    }).execute()
+                except Exception:
+                    pass
+
+                label = meal_type.replace("_", " ").capitalize()
+                await sunshine.send_message(conversation_id, f"Logged as {label} ({total_cal} cal).")
+            else:
+                await sunshine.send_message(conversation_id, f"Logged as {meal_type.replace('_', ' ').capitalize()}.")
+
+            results.append({"user_id": user_id, "intent": "meal_confirm", "replied": True})
+            continue
 
         # ── Handle media (photo/voice) via Gemini ───────────────────────
         if media_url and not is_test:
