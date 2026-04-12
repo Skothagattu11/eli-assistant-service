@@ -143,11 +143,11 @@ async def _handle_media(user_id: str, media_url: str, media_type: str,
         "type": "text",
         "text": clean_text,
         "actions": [
-            {"type": "reply", "text": "Breakfast", "payload": f"LOG_MEAL_breakfast"},
-            {"type": "reply", "text": "Lunch", "payload": f"LOG_MEAL_lunch"},
-            {"type": "reply", "text": "Dinner", "payload": f"LOG_MEAL_dinner"},
-            {"type": "reply", "text": "Snack", "payload": f"LOG_MEAL_snack"},
-            {"type": "reply", "text": "Post Workout", "payload": f"LOG_MEAL_post_workout"},
+            {"type": "postback", "text": "Breakfast", "payload": "LOG_MEAL_breakfast"},
+            {"type": "postback", "text": "Lunch", "payload": "LOG_MEAL_lunch"},
+            {"type": "postback", "text": "Dinner", "payload": "LOG_MEAL_dinner"},
+            {"type": "postback", "text": "Snack", "payload": "LOG_MEAL_snack"},
+            {"type": "postback", "text": "Post Workout", "payload": "LOG_MEAL_post_workout"},
         ],
     })
     logger.info(f"{label} analyzed via iMessage", user_id=user_id, calories=cal)
