@@ -192,7 +192,7 @@ async def dispatch(
         elif llm_intent == Intent.MEAL_LOG:
             reply = await handle_meal_log(user_id, text, db)
         elif llm_intent == Intent.CHITCHAT:
-            reply = "Got it."
+            reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
         else:
             reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
 
