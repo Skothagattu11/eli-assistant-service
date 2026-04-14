@@ -74,11 +74,20 @@ class ConfirmRequest(BaseModel):
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
-def _today() -> str:
+def _today(user_id: str = "") -> str:
+    if user_id:
+        from app.core.database import get_user_local_date
+        date_str, _ = get_user_local_date(user_id)
+        return date_str
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def _current_hour() -> int:
+def _current_hour(user_id: str = "") -> int:
+    if user_id:
+        from app.core.database import get_user_local_date
+        from zoneinfo import ZoneInfo
+        _, tz_name = get_user_local_date(user_id)
+        return datetime.now(ZoneInfo(tz_name)).hour
     return datetime.now(timezone.utc).hour
 
 
@@ -152,7 +161,7 @@ async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Heade
     - conflict=null   → "Log [meal_type]" button
     - conflict=...    → "Replace [meal_type]" + "Discard" buttons
     """
-    date_str = req.date or _today()
+    date_str = req.date or _today(req.user_id)
     auth_token = None
     if authorization and authorization.startswith("Bearer "):
         auth_token = authorization[7:]
@@ -160,7 +169,7 @@ async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Heade
     # ── Parse with Gemini ──────────────────────────────────────────────
     client = get_client()
     config = make_config(json_mode=True, temperature=0)
-    hour = _current_hour()
+    hour = _current_hour(req.user_id)
 
     try:
         response = await client.aio.models.generate_content(
@@ -225,7 +234,7 @@ async def confirm_meal(req: ConfirmRequest, authorization: Optional[str] = Heade
     action="log"      → POST to personalization API
     action="replace"  → DELETE existing + POST new to personalization API
     """
-    date_str = req.date or _today()
+    date_str = req.date or _today(req.user_id)
     auth_token = None
     if authorization and authorization.startswith("Bearer "):
         auth_token = authorization[7:]
@@ -299,7 +308,7 @@ async def get_today_meals(user_id: str, date: Optional[str] = None,
     Fetch today's logged meals from personalization API.
     Returns meals list + daily totals for display in the chat UI.
     """
-    date_str = date or _today()
+    date_str = date or _today(user_id)
     auth_token = None
     if authorization and authorization.startswith("Bearer "):
         auth_token = authorization[7:]

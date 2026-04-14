@@ -293,6 +293,7 @@ async def sunshine_inbound(request: Request):
         meal_type = _MEAL_TYPE_MAP.get(text.lower().strip())
         if meal_type:
             from app.crud.sessions import get_session as _get_session
+            from app.core.database import get_user_local_date
             import uuid
             from datetime import datetime as _dt, timezone as _tz
 
@@ -302,7 +303,7 @@ async def sunshine_inbound(request: Request):
 
             if parsed:
                 now = _dt.now(_tz.utc).isoformat()
-                today = now[:10]
+                today, _ = get_user_local_date(user_id, db)
                 raw_items = parsed.get("items") or []
                 checkin_items = [
                     {

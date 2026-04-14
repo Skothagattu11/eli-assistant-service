@@ -14,14 +14,17 @@ from google.genai import types
 
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH
 from app.api.meal_routes import _fetch_existing_meals, _SINGULAR_TYPES
-from app.core.database import get_supabase
+from app.core.database import get_supabase, get_user_local_date
 from app.crud.sessions import append_exchange
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/media")
 
 
-def _today() -> str:
+def _today(user_id: str = "") -> str:
+    if user_id:
+        date_str, _ = get_user_local_date(user_id)
+        return date_str
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
@@ -152,7 +155,7 @@ async def voice_meal_log(
     """
     audio_bytes = await audio.read()
     mime_type = audio.content_type or "audio/webm"
-    date_str = _today()
+    date_str = _today(user_id)
     auth_token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
 
     client = get_client()
@@ -220,7 +223,7 @@ async def photo_meal_log(
     """
     image_bytes = await image.read()
     mime_type = image.content_type or "image/jpeg"
-    date_str = _today()
+    date_str = _today(user_id)
     auth_token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
 
     client = get_client()

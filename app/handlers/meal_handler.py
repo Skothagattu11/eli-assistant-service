@@ -7,6 +7,7 @@ from supabase import Client
 from datetime import datetime, timezone
 
 from app.core.config import settings
+from app.core.database import get_user_local_date
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH
 
 logger = structlog.get_logger(__name__)
@@ -39,10 +40,10 @@ Use USDA data for each ingredient. Estimate a realistic serving size if not spec
 Never return zero macros for real food. Every item must have all macro fields filled."""
 
 
-def _detect_meal_type(text: str) -> str:
+def _detect_meal_type(text: str, user_tz: str = "America/New_York") -> str:
     """
     Extract meal type from message text first (most reliable).
-    Falls back to UTC hour if no explicit mention.
+    Falls back to user's local hour if no explicit mention.
 
     Handles: 'for breakfast', 'had lunch', 'ate dinner', 'as a snack',
     'pre-workout', 'post-workout', 'at breakfast', 'my lunch', etc.
@@ -61,8 +62,12 @@ def _detect_meal_type(text: str) -> str:
         return "post_workout"
     if re.search(r'\b(snack|munch|bite)\b', lower):
         return "snack"
-    # Fall back to UTC hour
-    hour = datetime.now(timezone.utc).hour
+    # Fall back to user's local hour
+    from zoneinfo import ZoneInfo
+    try:
+        hour = datetime.now(ZoneInfo(user_tz)).hour
+    except Exception:
+        hour = datetime.now(ZoneInfo("America/New_York")).hour
     if hour < 10:
         return "breakfast"
     elif hour < 13:
@@ -105,7 +110,8 @@ async def handle_meal_log(user_id: str, text: str, db: Client) -> str:
                                  "carbs_g": 0, "fat_g": 0, "fiber_g": 0}], "notes": ""}
 
     now = datetime.now(timezone.utc).isoformat()
-    today = now[:10]
+    # Use user's timezone for the date — not UTC (avoids splitting evening meals to next day)
+    today, _tz = get_user_local_date(user_id, db)
     raw_items = parsed.get("items") or []
     notes = parsed.get("notes", "")
 
@@ -127,8 +133,8 @@ async def handle_meal_log(user_id: str, text: str, db: Client) -> str:
         "date": today,
     }).execute()
 
-    # Detect meal type from message text (not just UTC clock)
-    meal_type = _detect_meal_type(text)
+    # Detect meal type from message text (falls back to user's local hour)
+    meal_type = _detect_meal_type(text, user_tz=_tz)
 
     # Per-item payload — include serving size in name (MealItem.quantity is Optional[float])
     checkin_items = [

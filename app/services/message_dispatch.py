@@ -32,6 +32,7 @@ from app.handlers.meal_handler import handle_meal_log
 from app.handlers.cart_handler import handle_cart_check
 from app.handlers.qa_handler import handle_qa
 from app.handlers.rehab_handler import handle_rehab
+from app.core.database import get_user_local_date
 from app.services.context_service import ContextService
 from app.services.intent_router import IntentRouter, Intent
 
@@ -113,7 +114,7 @@ async def dispatch(
     Returns (reply_text, intent_value_string).
     Calls send_fn(conversation_id, reply) unless is_test=True.
     """
-    today = date.today().isoformat()
+    today, _ = get_user_local_date(user_id, db)
     session = get_session(user_id, db, chat_id=chat_id) or {}
 
     # Flatten pending flags from last_context
