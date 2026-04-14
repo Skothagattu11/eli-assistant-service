@@ -293,7 +293,7 @@ async def sunshine_inbound(request: Request):
         meal_type = _MEAL_TYPE_MAP.get(text.lower().strip())
         if meal_type:
             from app.crud.sessions import get_session as _get_session
-            import hashlib
+            import uuid
             from datetime import datetime as _dt, timezone as _tz
 
             session = _get_session(user_id, db)
@@ -315,7 +315,7 @@ async def sunshine_inbound(request: Request):
                     for i in raw_items
                 ]
                 total_cal = sum(i["calories"] for i in checkin_items)
-                meal_id = hashlib.md5(f"{user_id}:{today}:{meal_type}".encode()).hexdigest()
+                meal_id = uuid.uuid4().hex
                 meal_payload = {
                     "id": meal_id,
                     "type": meal_type,

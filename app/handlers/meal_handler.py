@@ -1,5 +1,6 @@
 import hashlib
 import re
+import uuid
 import httpx
 import structlog
 from supabase import Client
@@ -88,9 +89,20 @@ async def handle_meal_log(user_id: str, text: str, db: Client) -> str:
     try:
         parsed = extract_json(response.text)
     except (ValueError, Exception) as e:
-        logger.warning("Meal parse failed", user_id=user_id, error=str(e), raw=response.text[:200])
-        parsed = {"items": [{"name": text, "calories": 0, "protein_g": 0,
-                             "carbs_g": 0, "fat_g": 0, "fiber_g": 0}], "notes": ""}
+        logger.warning("Meal parse failed, retrying with json_mode", user_id=user_id,
+                       error=str(e), raw=response.text[:300])
+        # Retry with explicit JSON mode
+        try:
+            config2 = make_config(json_mode=True, temperature=0, max_tokens=2048)
+            response2 = await client.aio.models.generate_content(
+                model=FLASH, contents=prompt, config=config2,
+            )
+            parsed = extract_json(response2.text)
+        except Exception as e2:
+            logger.error("Meal parse retry also failed", user_id=user_id,
+                         error=str(e2), raw=getattr(response2, 'text', '')[:300])
+            parsed = {"items": [{"name": text, "calories": 0, "protein_g": 0,
+                                 "carbs_g": 0, "fat_g": 0, "fiber_g": 0}], "notes": ""}
 
     now = datetime.now(timezone.utc).isoformat()
     today = now[:10]
@@ -131,8 +143,8 @@ async def handle_meal_log(user_id: str, text: str, db: Client) -> str:
         for i in raw_items
     ]
 
-    # Deterministic ID: same user + date + meal_type always overwrites (never duplicates)
-    meal_id = hashlib.md5(f"{user_id}:{today}:{meal_type}".encode()).hexdigest()
+    # Unique ID per meal — allows multiple meals of the same type per day
+    meal_id = uuid.uuid4().hex
 
     meal_payload = {
         "id": meal_id,
