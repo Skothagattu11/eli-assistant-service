@@ -1,6 +1,7 @@
 from datetime import datetime, date, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import httpx
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -9,7 +10,8 @@ from app.core.config import settings
 from app.core.database import get_supabase
 from app.crud.activations import get_active_activations, update_last_reminder_sent
 from app.crud.sessions import get_session, save_session
-from app.services.context_service import ContextService
+from app.services.context_service import ContextService, UserContext
+from app.services.gemini_client import get_client, make_config, FLASH
 from app.services.sunshine_client import get_sunshine_client
 
 logger = structlog.get_logger(__name__)
@@ -17,38 +19,212 @@ _scheduler = AsyncIOScheduler()
 _context_service = ContextService()
 
 
-def _morning_brief_content(
-    protocol_name: str,
-    energy_zone: str,
-    recovery_score: Optional[float],
-    hrv_rmssd: Optional[float],
-    sleep_hours: Optional[float],
-    task_count: int,
-    total_minutes: int,
-) -> dict:
-    """Return Sunshine rich message content for morning brief."""
+async def _fetch_yesterday_summary(user_id: str, yesterday_str: str) -> dict:
+    """
+    Fetch yesterday's checkin and return a structured summary including
+    which tasks were completed, skipped, and their categories/names.
+    Returns a dict with keys: completed, skipped, total,
+    completed_names, skipped_names, energy_rating.
+    """
+    base = settings.PERSONALIZATION_API_URL
+    result = {
+        "completed": 0, "skipped": 0, "total": 0,
+        "completed_names": [], "skipped_names": [],
+        "energy_rating": None,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{base}/api/v1/checkins/{user_id}/{yesterday_str}")
+            if r.status_code == 200:
+                data = r.json()
+                details = data.get("tasks_completed_details") or []
+                result["energy_rating"] = data.get("energy_rating")
+                for t in details:
+                    name = t.get("task_name") or t.get("name") or ""
+                    if t.get("completed") is True and not t.get("skipped"):
+                        result["completed"] += 1
+                        if name:
+                            result["completed_names"].append(name)
+                    elif t.get("skipped"):
+                        result["skipped"] += 1
+                        if name:
+                            result["skipped_names"].append(name)
+                result["total"] = len(details) if details else (data.get("tasks_total") or 0)
+    except Exception as e:
+        logger.warning("Yesterday checkin fetch failed", user_id=user_id, error=str(e))
+    return result
+
+
+async def _build_morning_message(
+    ctx: UserContext,
+    yesterday: dict,
+) -> str:
+    """
+    Use Gemini Flash to write a motivational, emotionally connecting morning brief.
+    Covers: yesterday's recap → today's biometrics → today's protocol + tasks.
+    Falls back to a plain template if Gemini fails.
+    """
+    # ── Data block for the model ──────────────────────────────────────────────
+    lines = []
+
+    # Yesterday recap — counts + specific task names + skipped
+    if yesterday.get("total"):
+        lines.append(
+            f"Yesterday: {yesterday['completed']}/{yesterday['total']} tasks completed"
+        )
+    if yesterday.get("completed_names"):
+        lines.append(f"Completed tasks: {', '.join(yesterday['completed_names'])}")
+    if yesterday.get("skipped_names"):
+        lines.append(f"Skipped tasks: {', '.join(yesterday['skipped_names'])}")
+    if yesterday.get("energy_rating") is not None:
+        lines.append(f"Yesterday's energy rating: {yesterday['energy_rating']}/10")
+    if ctx.yesterday_strain is not None:
+        lines.append(f"Yesterday strain: {ctx.yesterday_strain:.1f}")
+
+    # Today's biometrics (from last night's sleep)
+    if ctx.recovery_score is not None:
+        lines.append(f"Recovery: {ctx.recovery_score:.0f}%")
+    if ctx.hrv_rmssd is not None:
+        lines.append(f"HRV: {ctx.hrv_rmssd:.0f} ms")
+    if ctx.sleep_duration_hours is not None:
+        eff = f" ({ctx.sleep_efficiency_pct:.0f}% efficiency)" if ctx.sleep_efficiency_pct else ""
+        lines.append(f"Sleep: {ctx.sleep_duration_hours:.1f} h{eff}")
+    if ctx.rhr is not None:
+        lines.append(f"Resting HR: {ctx.rhr} bpm")
+
+    # Today's plan
+    if ctx.protocol_name:
+        lines.append(f"Today's protocol: {ctx.protocol_name} ({ctx.energy_zone} zone)")
+    if ctx.day_tagline:
+        lines.append(f"Day theme: {ctx.day_tagline}")
+    if ctx.protocol_why:
+        lines.append(f"Why this protocol: {ctx.protocol_why}")
+    if ctx.today_approach:
+        lines.append(f"Approach: {ctx.today_approach}")
+
+    # Tasks
+    task_names = [t.get("name", "") for t in ctx.tasks if t.get("name")]
+    total_min = sum(t.get("duration_minutes", 0) for t in ctx.tasks)
+    if task_names:
+        lines.append(f"Tasks today ({len(task_names)}, {total_min} min total): "
+                     f"{', '.join(task_names[:5])}")
+
+    # Weekly context
+    if ctx.weekly_focus:
+        lines.append(f"Week focus: {ctx.weekly_focus}")
+    if ctx.weekly_goals_completed and ctx.weekly_goal_count:
+        lines.append(
+            f"Weekly goals: {ctx.weekly_goals_completed}/{ctx.weekly_goal_count} done, "
+            f"{ctx.weekly_goals_on_track} on-track"
+        )
+    if ctx.primary_goals:
+        lines.append(f"User's goals: {', '.join(ctx.primary_goals[:3])}")
+
+    # Health patterns / alerts
+    if ctx.health_overall:
+        lines.append(f"Health insight: {ctx.health_overall}")
+    if ctx.health_patterns:
+        lines.append(f"Patterns: {'; '.join(ctx.health_patterns[:2])}")
+
+    data_block = "\n".join(lines)
+
+    system_prompt = (
+        "You write the daily morning message for a high-performance health app called Entropy. "
+        "The user has signed up for a specific wellness protocol (strength, sleep, recovery, etc.) "
+        "and receives a personalized daily plan of tasks each morning. "
+        "Your message should be warm, direct, and motivating — like a coach who knows them well. "
+        "Structure:\n"
+        "  (1) Brief, specific acknowledgment of yesterday: mention task names completed or skipped "
+        "and what that means (e.g. skipping strength means today is a chance to address it). "
+        "If energy rating was given yesterday, reference how they felt.\n"
+        "  (2) Today's biometrics: honestly frame recovery/HRV/sleep — if low, acknowledge it and "
+        "explain why the protocol is still right; if high, build on the momentum.\n"
+        "  (3) Today's protocol and 2-3 specific task names as concrete next actions.\n"
+        "Rules: 3-5 sentences total. No emojis. No markdown. No bullet lists — flowing sentences only. "
+        "Speak to the user directly as 'you'. Do not mention the app name. "
+        "Do not end with a question — the task list and deep links follow."
+    )
+
+    user_prompt = (
+        f"Write the morning brief for this user.\n\n"
+        f"Data:\n{data_block}\n\n"
+        f"3-5 sentences. Reference specific task names from yesterday AND today. "
+        f"If tasks were skipped yesterday, address how today connects to that. "
+        f"Be specific and motivating — not generic."
+    )
+
+    try:
+        client = get_client()
+        config = make_config(system_instruction=system_prompt, temperature=0.5, max_tokens=180)
+        resp = await client.aio.models.generate_content(
+            model=FLASH,
+            contents=user_prompt,
+            config=config,
+        )
+        message = (resp.text or "").strip()
+        if message:
+            return message
+    except Exception as e:
+        logger.warning("Gemini morning message failed", user_id=ctx.user_id, error=str(e))
+
+    # Plain fallback
     metrics = []
-    if recovery_score is not None:
-        metrics.append(f"Recovery {recovery_score:.0f}%")
-    if hrv_rmssd is not None:
-        metrics.append(f"HRV {hrv_rmssd:.0f}ms")
-    if sleep_hours is not None:
-        metrics.append(f"Sleep {sleep_hours:.1f}h")
-
-    lines = ["Good morning."]
+    if ctx.recovery_score is not None:
+        metrics.append(f"Recovery {ctx.recovery_score:.0f}%")
+    if ctx.hrv_rmssd is not None:
+        metrics.append(f"HRV {ctx.hrv_rmssd:.0f}ms")
+    if ctx.sleep_duration_hours is not None:
+        metrics.append(f"Sleep {ctx.sleep_duration_hours:.1f}h")
+    parts = ["Good morning."]
     if metrics:
-        lines.append(" \u00b7 ".join(metrics))
-    lines.append(f"\n{protocol_name} \u00b7 {task_count} tasks \u00b7 {total_minutes} min")
+        parts.append(" \u00b7 ".join(metrics))
+    if ctx.protocol_name:
+        parts.append(f"{ctx.protocol_name} \u00b7 {len(ctx.tasks)} tasks \u00b7 {total_min} min")
+    return "\n".join(parts)
 
-    # Sunshine API: reply actions cannot be mixed with link actions in same message.
-    # Use postback (which CAN mix with links) for "What's first?" instead of reply.
+
+async def _morning_brief_content(ctx: UserContext, yesterday_str: str) -> dict:
+    """Return Sunshine rich message content for morning brief.
+
+    Fetches yesterday's checkin (task names + types completed/skipped + energy rating),
+    generates a Gemini-powered motivational morning message covering yesterday's recap,
+    today's biometrics, and today's protocol + task list. Deep links into the plan and first task.
+    """
+    yesterday = await _fetch_yesterday_summary(ctx.user_id, yesterday_str)
+    message = await _build_morning_message(ctx, yesterday)
+
+    # Build the task preview list (first 3 tasks with times)
+    task_lines = []
+    for t in ctx.tasks[:3]:
+        name = t.get("name", "")
+        duration = t.get("duration_minutes")
+        time_str = t.get("scheduled_time", "")
+        parts = [time_str, name, f"{duration}m"] if time_str else [name, f"{duration}m"]
+        task_lines.append(" \u00b7 ".join(p for p in parts if p))
+    if len(ctx.tasks) > 3:
+        task_lines.append(f"+ {len(ctx.tasks) - 3} more \u2192 entropy://plan/today")
+
+    task_preview = "\n".join(task_lines)
+    full_text = f"{message}\n\n{task_preview}" if task_preview else message
+
+    # Actions — link + postback can mix (Sunshine API rule)
+    actions = [
+        {"type": "link", "text": "View Today's Plan", "uri": "entropy://plan/today"},
+    ]
+    # Deep link into the first task if available
+    first_task = ctx.tasks[0] if ctx.tasks else None
+    if first_task and first_task.get("task_id"):
+        actions.append({
+            "type": "link",
+            "text": f"Start: {first_task['name'][:20]}",
+            "uri": f"entropy://session/{first_task['task_id']}",
+        })
+    actions.append({"type": "postback", "text": "What's first?", "payload": "WHATS_NEXT"})
+
     return {
         "type": "text",
-        "text": "\n".join(lines),
-        "actions": [
-            {"type": "link", "text": "View Today's Plan", "uri": "entropy://plan/today"},
-            {"type": "postback", "text": "What's first?", "payload": "WHATS_NEXT"},
-        ],
+        "text": full_text,
+        "actions": actions,
     }
 
 
@@ -72,11 +248,130 @@ def _task_reminder_content(task: dict) -> dict:
     }
 
 
-def _evening_checkin_content(tasks_completed: int, tasks_total: int) -> dict:
-    """Return Sunshine rich message content for evening check-in with energy rating buttons."""
+async def _fetch_real_tasks_completed(user_id: str, date_str: str) -> tuple[int, int]:
+    """
+    Fetch task counts from the checkin endpoint.
+    The top-level `tasks_completed` field is often 0 (auto-submit bug); always
+    count from `tasks_completed_details` — completed=True AND skipped=False.
+    Returns (completed, total).
+    """
+    base = settings.PERSONALIZATION_API_URL
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{base}/api/v1/checkins/{user_id}/{date_str}")
+            if r.status_code == 200:
+                data = r.json()
+                details = data.get("tasks_completed_details") or []
+                completed = sum(
+                    1 for t in details
+                    if t.get("completed") is True and not t.get("skipped")
+                )
+                total = len(details) if details else (data.get("tasks_total") or 0)
+                if completed or total:
+                    return completed, total
+    except Exception as e:
+        logger.warning("Checkin fetch for task count failed", user_id=user_id, error=str(e))
+    return 0, 0
+
+
+async def _build_evening_summary(ctx: UserContext, tasks_completed: int, tasks_total: int) -> str:
+    """
+    Use Gemini Flash to generate a personalized 2-3 sentence day summary
+    using the user's full health context, task progress, and weekly goal status.
+    Falls back to a plain template if Gemini fails.
+    """
+    # Build a rich data block for the model
+    lines = []
+    if ctx.protocol_name:
+        lines.append(f"Protocol: {ctx.protocol_name} ({ctx.energy_zone} zone)")
+    lines.append(f"Tasks completed: {tasks_completed}/{tasks_total}")
+
+    if ctx.recovery_score is not None:
+        lines.append(f"Recovery: {ctx.recovery_score:.0f}%")
+    if ctx.hrv_rmssd is not None:
+        lines.append(f"HRV: {ctx.hrv_rmssd:.0f} ms")
+    if ctx.sleep_duration_hours is not None:
+        lines.append(f"Sleep: {ctx.sleep_duration_hours:.1f} h")
+    if ctx.daily_strain is not None:
+        lines.append(f"Strain: {ctx.daily_strain:.1f}")
+    if ctx.daily_steps is not None:
+        lines.append(f"Steps: {ctx.daily_steps:,}")
+    if ctx.health_overall:
+        lines.append(f"Health summary: {ctx.health_overall}")
+
+    # Weekly goal progress
+    if ctx.weekly_goals:
+        completed_goals = ctx.weekly_goals_completed
+        total_goals = ctx.weekly_goal_count
+        on_track = ctx.weekly_goals_on_track
+        behind = ctx.weekly_goals_behind
+        lines.append(
+            f"Weekly goals: {completed_goals}/{total_goals} complete, "
+            f"{on_track} on-track, {behind} behind"
+        )
+        goal_labels = [g["label"] for g in ctx.weekly_goals if g.get("label")][:3]
+        if goal_labels:
+            lines.append(f"Active goals: {', '.join(goal_labels)}")
+
+    if ctx.primary_goals:
+        lines.append(f"User goals: {', '.join(ctx.primary_goals[:3])}")
+
+    data_block = "\n".join(lines)
+
+    system_prompt = (
+        "You write concise end-of-day check-in messages for a health app. "
+        "Style: direct, warm, 2-3 sentences max. No emojis. No markdown. "
+        "Acknowledge the day specifically — tasks done, a health metric highlight, "
+        "or weekly goal progress. End with a natural transition into the energy rating ask. "
+        "Do NOT include the rating scale itself — that is shown as buttons below the message."
+    )
+
+    user_prompt = (
+        f"Write an end-of-day check-in message for this user.\n\n"
+        f"Data:\n{data_block}\n\n"
+        f"Keep it to 2-3 sentences. Mention 1-2 specific data points. "
+        f"End naturally so 'How was your energy today?' can follow as a button prompt."
+    )
+
+    try:
+        client = get_client()
+        config = make_config(system_instruction=system_prompt, temperature=0.4, max_tokens=120)
+        resp = await client.aio.models.generate_content(
+            model=FLASH,
+            contents=user_prompt,
+            config=config,
+        )
+        summary = (resp.text or "").strip()
+        if summary:
+            return summary
+    except Exception as e:
+        logger.warning("Gemini evening summary failed", user_id=ctx.user_id, error=str(e))
+
+    # Plain fallback
+    parts = [f"End of day · {tasks_completed}/{tasks_total} tasks complete."]
+    if ctx.recovery_score is not None:
+        parts.append(f"Recovery {ctx.recovery_score:.0f}%.")
+    return " ".join(parts)
+
+
+async def _evening_checkin_content(ctx: UserContext, date_str: str) -> dict:
+    """Return Sunshine rich message content for evening check-in.
+
+    Fetches the real task count from the checkin endpoint (top-level
+    `tasks_completed` is unreliable), then generates a Gemini-personalized
+    day summary before presenting the energy rating buttons.
+    """
+    tasks_completed, tasks_total = await _fetch_real_tasks_completed(ctx.user_id, date_str)
+    # Fallback to context values if checkin fetch returned nothing
+    if not tasks_total:
+        tasks_completed = ctx.tasks_completed
+        tasks_total = ctx.tasks_total or len(ctx.tasks)
+
+    summary = await _build_evening_summary(ctx, tasks_completed, tasks_total)
+
     return {
         "type": "text",
-        "text": f"End of day \u00b7 {tasks_completed}/{tasks_total} tasks complete.\n\nHow was your energy today?",
+        "text": f"{summary}\n\nHow was your energy today?",
         "actions": [
             {"type": "reply", "text": "1-3 Low", "payload": "CHECKIN_LOW"},
             {"type": "reply", "text": "4-6 Mid", "payload": "CHECKIN_MID"},
@@ -112,6 +407,8 @@ async def _run_reminders():
     db = get_supabase()
     sunshine = get_sunshine_client() if settings.SUNSHINE_APP_ID else None
     today = date.today().isoformat()
+    from datetime import timedelta
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
 
     activations = get_active_activations(db)
     if not activations:
@@ -128,6 +425,18 @@ async def _run_reminders():
         try:
             ctx = await _context_service.fetch(user_id, today)
 
+            # Determine if this is the evening check-in window so we can
+            # force-refresh the context (stale 30-min cache misses end-of-day data).
+            now_local_pre = _now_in_timezone(ctx.timezone or "UTC")
+            sleep_min_pre = _parse_hhmm(ctx.sleep_time)
+            is_evening_window = (
+                sleep_min_pre is not None
+                and _minutes_since_midnight(now_local_pre) >= sleep_min_pre - 35
+                and _minutes_since_midnight(now_local_pre) < sleep_min_pre - 25
+            )
+            if is_evening_window:
+                ctx = await _context_service.fetch(user_id, today, force_refresh=True)
+
             # Compute current time in user's local timezone
             now_local = _now_in_timezone(ctx.timezone or "UTC")
             now_minutes = _minutes_since_midnight(now_local)
@@ -142,15 +451,7 @@ async def _run_reminders():
             # Morning brief — fires at wake_time
             wake_minutes = _parse_hhmm(ctx.wake_time)
             if wake_minutes is not None and window_start <= wake_minutes < window_end:
-                content = _morning_brief_content(
-                    protocol_name=ctx.protocol_name,
-                    energy_zone=ctx.energy_zone,
-                    recovery_score=ctx.recovery_score,
-                    hrv_rmssd=ctx.hrv_rmssd,
-                    sleep_hours=ctx.sleep_duration_hours,
-                    task_count=len(ctx.tasks),
-                    total_minutes=sum(t.get("duration_minutes", 0) for t in ctx.tasks),
-                )
+                content = await _morning_brief_content(ctx, yesterday)
                 if sunshine:
                     await sunshine.send_rich(conversation_sid, content)
                 save_session(
@@ -168,7 +469,7 @@ async def _run_reminders():
             if sleep_minutes is not None:
                 checkin_minutes = sleep_minutes - 30
                 if window_start <= checkin_minutes < window_end:
-                    content = _evening_checkin_content(ctx.tasks_completed, ctx.tasks_total)
+                    content = await _evening_checkin_content(ctx, today)
                     if sunshine:
                         await sunshine.send_rich(conversation_sid, content)
                     save_session(
