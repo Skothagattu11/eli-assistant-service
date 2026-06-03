@@ -17,7 +17,7 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, Header
 from pydantic import BaseModel
 
-from app.core.config import settings
+from app.core.config import settings, get_p_headers
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH, FLASH_LITE
 
 logger = structlog.get_logger(__name__)
@@ -94,7 +94,7 @@ def _current_hour(user_id: str = "") -> int:
 async def _fetch_existing_meals(user_id: str, date_str: str, auth_token: Optional[str] = None) -> list:
     """Fetch already-logged meals from personalization API checkin."""
     base = settings.PERSONALIZATION_API_URL
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    headers = get_p_headers(user_auth_token=auth_token)
     try:
         async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
             r = await client.get(f"{base}/api/v1/checkins/{user_id}/{date_str}")
@@ -111,7 +111,7 @@ async def _post_meal_to_api(user_id: str, date_str: str, meal_payload: dict,
                              auth_token: Optional[str] = None) -> dict:
     """Forward meal to personalization API. Returns response dict or raises."""
     base = settings.PERSONALIZATION_API_URL
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    headers = get_p_headers(user_auth_token=auth_token)
     async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
         r = await client.post(
             f"{base}/api/v1/checkins/{user_id}/{date_str}/nutrition/meal",
@@ -126,7 +126,7 @@ async def _delete_meal_from_api(user_id: str, date_str: str, meal_id: str,
                                  auth_token: Optional[str] = None) -> None:
     """Delete a meal from personalization API (used for replace action)."""
     base = settings.PERSONALIZATION_API_URL
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    headers = get_p_headers(user_auth_token=auth_token)
     try:
         async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
             await client.delete(
@@ -334,7 +334,7 @@ async def get_today_meals(user_id: str, date: Optional[str] = None,
         auth_token = authorization[7:]
 
     base = settings.PERSONALIZATION_API_URL
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    headers = get_p_headers(user_auth_token=auth_token)
 
     try:
         async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:

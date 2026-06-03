@@ -1,3 +1,4 @@
+from typing import Optional
 from pydantic_settings import BaseSettings
 
 
@@ -15,6 +16,7 @@ class Settings(BaseSettings):
     SENDBLUE_API_SECRET: str = ""
 
     PERSONALIZATION_API_URL: str = "http://localhost:8002"
+    PERSONALIZATION_SERVICE_KEY: str = ""   # Must match SERVICE_API_KEY on personalization API
 
     SUPABASE_URL: str = ""
     SUPABASE_KEY: str = ""
@@ -33,3 +35,13 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def get_p_headers(user_auth_token: Optional[str] = None) -> dict:
+    """Headers for personalization API calls. Adds X-Service-Key + optional user JWT."""
+    headers: dict = {}
+    if settings.PERSONALIZATION_SERVICE_KEY:
+        headers["X-Service-Key"] = settings.PERSONALIZATION_SERVICE_KEY
+    if user_auth_token:
+        headers["Authorization"] = f"Bearer {user_auth_token}"
+    return headers

@@ -25,7 +25,7 @@ from typing import Optional
 import httpx
 import structlog
 
-from app.core.config import settings
+from app.core.config import settings, get_p_headers
 
 logger = structlog.get_logger(__name__)
 
@@ -215,7 +215,7 @@ class ContextService:
                          auth_token: Optional[str] = None) -> UserContext:
         ctx = UserContext(user_id=user_id)
         base = settings.PERSONALIZATION_API_URL
-        headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+        headers = get_p_headers(user_auth_token=auth_token)
 
         async with httpx.AsyncClient(timeout=12.0, headers=headers) as client:
             try:

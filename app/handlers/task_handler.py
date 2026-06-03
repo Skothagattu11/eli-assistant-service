@@ -2,7 +2,7 @@ from typing import Optional
 import httpx
 import structlog
 
-from app.core.config import settings
+from app.core.config import settings, get_p_headers
 from app.crud.sessions import save_session
 
 logger = structlog.get_logger(__name__)
@@ -31,7 +31,7 @@ def _next_incomplete_task(plan: dict, completed_ids: set) -> Optional[dict]:
 async def _patch_checkin(user_id: str, date: str, payload: dict) -> None:
     base = settings.PERSONALIZATION_API_URL
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=5.0, headers=get_p_headers()) as client:
             await client.patch(
                 f"{base}/api/v1/checkins/{user_id}/{date}",
                 json=payload,

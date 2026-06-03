@@ -14,6 +14,7 @@ from app.api.meal_routes import router as meal_router
 from app.services.reminder_scheduler import start_scheduler, stop_scheduler
 from app.services.context_service import ContextService
 from app.core.database import get_supabase
+from app.core.config import settings
 
 logger = structlog.get_logger(__name__)
 _context_service = ContextService()
@@ -23,6 +24,12 @@ _context_service = ContextService()
 async def lifespan(app: FastAPI):
     logger.info("Starting reminder scheduler")
     start_scheduler()
+    if not settings.PERSONALIZATION_SERVICE_KEY:
+        logger.warning(
+            "[CONFIG] PERSONALIZATION_SERVICE_KEY is not set — calls to personalization API "
+            "will send no X-Service-Key header and may receive 401 in production. "
+            "Set PERSONALIZATION_SERVICE_KEY to match SERVICE_API_KEY on hos-personalization-api."
+        )
     yield
     logger.info("Stopping reminder scheduler")
     stop_scheduler()

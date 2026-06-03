@@ -6,7 +6,7 @@ import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
-from app.core.config import settings
+from app.core.config import settings, get_p_headers
 from app.core.database import get_supabase
 from app.crud.activations import get_active_activations, update_last_reminder_sent
 from app.crud.sessions import get_session, save_session
@@ -33,7 +33,7 @@ async def _fetch_yesterday_summary(user_id: str, yesterday_str: str) -> dict:
         "energy_rating": None,
     }
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
+        async with httpx.AsyncClient(timeout=6.0, headers=get_p_headers()) as client:
             r = await client.get(f"{base}/api/v1/checkins/{user_id}/{yesterday_str}")
             if r.status_code == 200:
                 data = r.json()
@@ -257,7 +257,7 @@ async def _fetch_real_tasks_completed(user_id: str, date_str: str) -> tuple[int,
     """
     base = settings.PERSONALIZATION_API_URL
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
+        async with httpx.AsyncClient(timeout=6.0, headers=get_p_headers()) as client:
             r = await client.get(f"{base}/api/v1/checkins/{user_id}/{date_str}")
             if r.status_code == 200:
                 data = r.json()
