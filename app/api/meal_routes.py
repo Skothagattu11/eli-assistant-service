@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Optional
 import httpx
 import structlog
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, BackgroundTasks, Header
 from pydantic import BaseModel
 
 from app.core.config import settings
@@ -147,6 +147,26 @@ def _parse_macros(meal: dict) -> dict:
     }
 
 
+async def _write_meal_background(
+    user_id: str,
+    date_str: str,
+    meal_payload: dict,
+    action: str,
+    replace_id: Optional[str],
+    auth_token: Optional[str],
+) -> None:
+    """Fire-and-forget: delete old meal (if replace) then write new one."""
+    try:
+        if action == "replace" and replace_id:
+            await _delete_meal_from_api(user_id, date_str, replace_id, auth_token)
+        await _post_meal_to_api(user_id, date_str, meal_payload, auth_token)
+        logger.info("meal_routes: background write complete",
+                    user_id=user_id, action=action, meal_id=meal_payload.get("id"))
+    except Exception as e:
+        logger.error("meal_routes: background meal write failed",
+                     user_id=user_id, action=action, error=str(e))
+
+
 # ── Routes ─────────────────────────────────────────────────────────────────────
 
 @router.post("/analyze")
@@ -226,13 +246,20 @@ async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Heade
 
 
 @router.post("/confirm")
-async def confirm_meal(req: ConfirmRequest, authorization: Optional[str] = Header(None)):
+async def confirm_meal(
+    req: ConfirmRequest,
+    authorization: Optional[str] = Header(None),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
+):
     """
     Step 2: User confirms their action after seeing the analysis.
 
-    action="discard"  → no API call, return discarded status
-    action="log"      → POST to personalization API
-    action="replace"  → DELETE existing + POST new to personalization API
+    action="discard"  → return immediately, no write
+    action="log"      → return immediately, POST to personalization API in background
+    action="replace"  → return immediately, DELETE + POST in background
+
+    The client already holds all item data from step 1, so we respond with
+    local macros instantly and let the DB write happen behind the scenes.
     """
     date_str = req.date or _today(req.user_id)
     auth_token = None
@@ -242,7 +269,7 @@ async def confirm_meal(req: ConfirmRequest, authorization: Optional[str] = Heade
     if req.action == "discard":
         return {"status": "discarded", "message": "Meal not logged."}
 
-    # Build meal payload for personalization API
+    # Build meal payload from local data — no API call needed before responding
     macros = _parse_macros(req.meal)
     meal_id = req.meal.get("id") or str(uuid.uuid4())
     now_time = datetime.now(timezone.utc).strftime("%H:%M")
@@ -256,49 +283,42 @@ async def confirm_meal(req: ConfirmRequest, authorization: Optional[str] = Heade
         "notes": req.meal.get("notes") or "",
     }
 
-    # Replace: delete old meal first
-    if req.action == "replace" and req.replace_id:
-        await _delete_meal_from_api(req.user_id, date_str, req.replace_id, auth_token)
+    # Enqueue the actual DB write — runs after response is sent
+    background_tasks.add_task(
+        _write_meal_background,
+        req.user_id, date_str, meal_payload,
+        req.action, req.replace_id, auth_token,
+    )
 
-    try:
-        result = await _post_meal_to_api(req.user_id, date_str, meal_payload, auth_token)
-        logger.info("meal_routes: confirmed",
-                    user_id=req.user_id, action=req.action, meal_type=req.meal_type,
-                    calories=macros["calories"])
+    logger.info("meal_routes: confirm accepted (write enqueued)",
+                user_id=req.user_id, action=req.action,
+                meal_type=req.meal_type, calories=macros["calories"])
 
-        # Build human-readable note for the chat bubble
-        raw_items = req.meal.get("items") or [req.meal_type]
-        items_str = ", ".join(
-            i.get("name", str(i)) if isinstance(i, dict) else str(i)
-            for i in raw_items
-        )
-        note = result.get("note") or req.meal.get("notes") or ""
-        totals = result.get("daily_totals") or macros
-        gaps = result.get("gaps") or {}
+    # Build reply from local data
+    raw_items = req.meal.get("items") or [req.meal_type]
+    items_str = ", ".join(
+        i.get("name", str(i)) if isinstance(i, dict) else str(i)
+        for i in raw_items
+    )
+    note = req.meal.get("notes") or ""
+    action_label = "Replaced" if req.action == "replace" else "Logged"
+    reply = (
+        f"{action_label}: {items_str}\n"
+        f"~{macros['calories']} cal · {macros['protein_g']}g protein · "
+        f"{macros['carbs_g']}g carbs · {macros['fat_g']}g fat"
+    )
+    if note:
+        reply += f"\n{note}"
 
-        action_label = "Replaced" if req.action == "replace" else "Logged"
-        reply = f"{action_label}: {items_str}\n~{macros['calories']} cal · {macros['protein_g']}g protein · {macros['carbs_g']}g carbs · {macros['fat_g']}g fat"
-        if gaps.get("protein_g"):
-            reply += f"\n{gaps['protein_g']}g protein remaining today."
-        if note:
-            reply += f"\n{note}"
-
-        return {
-            "status": "logged",
-            "meal_id": meal_id,
-            "meal_type": req.meal_type,
-            "macros": macros,
-            "daily_totals": totals,
-            "gaps": gaps,
-            "reply": reply,
-        }
-
-    except Exception as e:
-        logger.error("meal_routes: confirm failed", user_id=req.user_id, error=str(e))
-        return {
-            "status": "error",
-            "message": "Couldn't save the meal. Try again.",
-        }
+    return {
+        "status": "logged",
+        "meal_id": meal_id,
+        "meal_type": req.meal_type,
+        "macros": macros,
+        "daily_totals": macros,   # best-effort; full totals available via GET /meal/today
+        "gaps": {},
+        "reply": reply,
+    }
 
 
 @router.get("/today/{user_id}")
