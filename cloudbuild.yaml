@@ -1,0 +1,24 @@
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-t'
+      - 'us-central1-docker.pkg.dev/your-gcp-project/holisticos/hos-messaging-service:$COMMIT_SHA'
+      - '-t'
+      - 'us-central1-docker.pkg.dev/your-gcp-project/holisticos/hos-messaging-service:latest'
+      - '.'
+  - name: 'gcr.io/cloud-builders/docker'
+    args: ['push', '--all-tags', 'us-central1-docker.pkg.dev/your-gcp-project/holisticos/hos-messaging-service']
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - hos-messaging-service
+      - '--image=us-central1-docker.pkg.dev/your-gcp-project/holisticos/hos-messaging-service:$COMMIT_SHA'
+      - '--region=us-central1'
+      - '--project=your-gcp-project'
+images:
+  - 'us-central1-docker.pkg.dev/your-gcp-project/holisticos/hos-messaging-service:latest'
+options:
+  logging: CLOUD_LOGGING_ONLY
