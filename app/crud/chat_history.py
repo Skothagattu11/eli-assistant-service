@@ -22,6 +22,18 @@ def archive_session(
     db: Client,
 ) -> dict:
     """Write a compressed session to chat_history. Called by archive_service."""
+    # Guard: chat_history.user_id FK references user_profiles.user_id.
+    # Some auth users have no profile row — skip archiving to avoid 23503 FK violations.
+    profile_check = (
+        db.table("user_profiles")
+        .select("user_id")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    if not profile_check.data:
+        return {}
+
     result = (
         db.table("chat_history")
         .insert({
