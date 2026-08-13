@@ -1,20 +1,19 @@
 """
-Gemini client using the current google-genai SDK (v1.x).
-  - FLASH      = gemini-3-flash-preview        → QA, images, voice, multimodal ($0.50/1M)
-  - FLASH_LITE = gemini-3.1-flash-lite-preview → meal text parse + intent classification ($0.25/1M)
+Gemini client using the current google-genai SDK (v1.x) via Vertex AI.
+  - FLASH      = gemini-2.5-flash      → QA, images, voice, multimodal
+  - FLASH_LITE = gemini-2.5-flash-lite → meal text parse + intent classification
 """
 import json
+import os
 import re
 import structlog
 from google import genai
 from google.genai import types
 
-from app.core.config import settings
-
 logger = structlog.get_logger(__name__)
 
-FLASH = "gemini-3-flash-preview"
-FLASH_LITE = "gemini-3.1-flash-lite-preview"
+FLASH = "gemini-2.5-flash"
+FLASH_LITE = "gemini-2.5-flash-lite"
 
 _client: genai.Client | None = None
 
@@ -22,7 +21,11 @@ _client: genai.Client | None = None
 def get_client() -> genai.Client:
     global _client
     if _client is None:
-        _client = genai.Client(api_key=settings.GEMINI_API_KEY)
+        _client = genai.Client(
+            vertexai=True,
+            project=os.getenv("GOOGLE_CLOUD_PROJECT"),
+            location=os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),
+        )
     return _client
 
 

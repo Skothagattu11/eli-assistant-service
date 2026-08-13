@@ -22,7 +22,6 @@ class Settings(BaseSettings):
     SUPABASE_KEY: str = ""
 
     ANTHROPIC_API_KEY: str = ""
-    GEMINI_API_KEY: str = ""
 
     EXPERT_RELAY_ENABLED: bool = True
     IMAGE_RELAY_ENABLED: bool = False
