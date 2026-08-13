@@ -23,6 +23,11 @@ class Settings(BaseSettings):
 
     ANTHROPIC_API_KEY: str = ""
 
+    # ── Edamam Food Database API (Vision tier) ────────────────────────────────
+    EDAMAM_APP_ID: str = ""
+    EDAMAM_APP_KEY: str = ""
+    EDAMAM_BASE_URL: str = "https://api.edamam.com/api/food-database/v2"
+
     EXPERT_RELAY_ENABLED: bool = True
     IMAGE_RELAY_ENABLED: bool = False
 
