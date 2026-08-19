@@ -119,6 +119,46 @@ Return ONLY valid JSON — no markdown:
 }"""
 
 
+_LABEL_EXTRACT_PROMPT = """You are an OCR and data-extraction step, not a nutritionist.
+Read the packaging in this photo and return ONLY what is printed on it.
+
+Return ONLY valid JSON - no markdown:
+{
+  "product_name": "string or null",
+  "brand": "string or null",
+  "barcode_digits": "the UPC/EAN digits if a barcode is legible, else null",
+  "serving_grams": number or null,
+  "serving_description": "string or null",
+  "calories": number or null,
+  "protein_g": number or null,
+  "carbs_g": number or null,
+  "fat_g": number or null,
+  "saturated_fat_g": number or null,
+  "fiber_g": number or null,
+  "sugars_g": number or null,
+  "sodium_mg": number or null,
+  "ingredients_text": "the ingredient list verbatim, or null",
+  "additives_e_numbers": ["E471", "E330"],
+  "organic": true or false,
+  "nova_group": 1-4 or null
+}
+
+Rules:
+- Transcribe, do not infer. If a value is not printed, return null. Never estimate.
+- All nutrient values are PER SERVING exactly as printed, with serving_grams as
+  the serving weight in grams. Do not convert to per-100g.
+- additives_e_numbers: only E-numbers actually printed, or the E-number for a
+  named additive you are certain of (e.g. "sodium nitrite" -> E250). Empty list
+  if none. Never guess.
+- organic: true only if a certification mark is visible (USDA Organic, EU leaf).
+- barcode_digits: digits only, no spaces or dashes. This field matters - it lets
+  the result be reused for every future scan of this product.
+- Do NOT return a rating, score, verdict, or any judgement about healthiness.
+  That is computed downstream from these numbers by a deterministic rule engine.
+  A judgement here would be unverifiable and is not wanted.
+"""
+
+
 def _format_nutrition_reply(parsed: dict, transcription: str | None = None) -> str:
     raw_items = parsed.get("items", [])
     cal = parsed.get("estimated_calories", 0) or parsed.get("calories_per_serving", 0)
@@ -339,3 +379,58 @@ async def scan_ingredients(
     background_tasks.add_task(_save_history, user_id, "[scan ingredients]", reply)
 
     return {"status": "ok", "reply": reply, "intent": "cart_check", "data": parsed}
+
+
+@router.post("/extract-label")
+async def extract_label(
+    user_id: str = Form(...),
+    image: UploadFile = File(...),
+):
+    """Extract printed facts from a product label. No judgement, no verdict.
+
+    Distinct from /scan-ingredients, which returns a conversational reply for
+    the SMS surface. This one returns strict, machine-readable extraction for
+    the app's barcode-scan fallback: the client normalises it into
+    ProductFacts and scores it with the same deterministic engine that scores
+    Open Food Facts data, so a verdict means the same thing either way.
+
+    Any rating produced here would be an unverifiable model opinion about a
+    named brand - see the closing rule in _LABEL_EXTRACT_PROMPT.
+    """
+    image_bytes = await image.read()
+    mime_type = image.content_type or "image/jpeg"
+
+    client = get_client()
+    config = make_config(json_mode=True, temperature=0, max_tokens=2048)
+
+    started = datetime.now(timezone.utc)
+    try:
+        response = await client.aio.models.generate_content(
+            model=FLASH,
+            contents=[
+                _LABEL_EXTRACT_PROMPT,
+                types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            ],
+            config=config,
+        )
+        parsed = extract_json(response.text)
+    except Exception as e:
+        logger.warning("label extraction failed", user_id=user_id, error=str(e))
+        return {"status": "error", "reason": "unreadable"}
+
+    if not isinstance(parsed, dict):
+        return {"status": "error", "reason": "unparseable"}
+
+    latency_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
+
+    # Strip any judgement the model volunteered despite instructions. Cheaper to
+    # enforce here than to trust every future prompt edit.
+    for banned in ("overall_rating", "verdict", "rating", "score", "healthiness"):
+        parsed.pop(banned, None)
+
+    return {
+        "status": "ok",
+        "facts": parsed,
+        "model": FLASH,
+        "latency_ms": latency_ms,
+    }
