@@ -404,19 +404,56 @@ async def extract_label(
     config = make_config(json_mode=True, temperature=0, max_tokens=2048)
 
     started = datetime.now(timezone.utc)
-    try:
-        response = await client.aio.models.generate_content(
-            model=FLASH,
-            contents=[
-                _LABEL_EXTRACT_PROMPT,
-                types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-            ],
-            config=config,
+    contents = [
+        _LABEL_EXTRACT_PROMPT,
+        types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+    ]
+
+    # Vertex AI returns 429 RESOURCE_EXHAUSTED under load. Measured live, this
+    # hit roughly two calls in three — a user standing in an aisle would see
+    # the label button simply fail. Retry with backoff turns a shared-capacity
+    # blip into a slightly slower answer.
+    #
+    # Delays total ~4s across three attempts, which fits inside the client's
+    # 20s timeout with room for the calls themselves. A quota increase is still
+    # the real fix; this stops the feature depending on getting lucky.
+    parsed = None
+    last_error: Exception | None = None
+    for attempt, delay in enumerate((1.0, 3.0, 0.0)):
+        try:
+            response = await client.aio.models.generate_content(
+                model=FLASH, contents=contents, config=config
+            )
+            parsed = extract_json(response.text)
+            break
+        except Exception as e:
+            last_error = e
+            # Only capacity errors are worth retrying. A malformed request or
+            # an unreadable photo will fail identically every time, and
+            # retrying it just makes the user wait longer for the same answer.
+            if "RESOURCE_EXHAUSTED" not in str(e) and "429" not in str(e):
+                break
+            if delay:
+                logger.info(
+                    "label extraction throttled, retrying",
+                    user_id=user_id, attempt=attempt + 1, delay=delay,
+                )
+                await asyncio.sleep(delay)
+
+    if parsed is None:
+        throttled = last_error is not None and (
+            "RESOURCE_EXHAUSTED" in str(last_error) or "429" in str(last_error)
         )
-        parsed = extract_json(response.text)
-    except Exception as e:
-        logger.warning("label extraction failed", user_id=user_id, error=str(e))
-        return {"status": "error", "reason": "unreadable"}
+        logger.warning(
+            "label extraction failed",
+            user_id=user_id, error=str(last_error), throttled=throttled,
+        )
+        # Distinguish the two so the app can say "busy, try again" rather than
+        # "we couldn't read that" — the second wrongly blames the user's photo.
+        return {
+            "status": "error",
+            "reason": "busy" if throttled else "unreadable",
+        }
 
     if not isinstance(parsed, dict):
         return {"status": "error", "reason": "unparseable"}
