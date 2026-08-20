@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse
 from app.api.activation_routes import router as activation_router
 from app.api.sunshine_webhook import router as sunshine_router
 from app.api.media_routes import router as media_router
+from app.api.meal_routes import router as meal_router
 from app.api.fatsecret_routes import router as fatsecret_router
 from app.services.reminder_scheduler import start_scheduler, stop_scheduler
 from app.services.context_service import ContextService
@@ -47,6 +48,7 @@ app.add_middleware(
 app.include_router(activation_router)
 app.include_router(sunshine_router)   # ready for AMB — wired up when Zendesk creds are set
 app.include_router(media_router)
+app.include_router(meal_router)
 app.include_router(fatsecret_router)
 
 
