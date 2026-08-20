@@ -10,8 +10,7 @@ from fastapi.responses import HTMLResponse
 from app.api.activation_routes import router as activation_router
 from app.api.sunshine_webhook import router as sunshine_router
 from app.api.media_routes import router as media_router
-from app.api.meal_routes import router as meal_router
-from app.api.food_routes import router as food_router
+from app.api.fatsecret_routes import router as fatsecret_router
 from app.services.reminder_scheduler import start_scheduler, stop_scheduler
 from app.services.context_service import ContextService
 from app.core.database import get_supabase
@@ -48,8 +47,7 @@ app.add_middleware(
 app.include_router(activation_router)
 app.include_router(sunshine_router)   # ready for AMB — wired up when Zendesk creds are set
 app.include_router(media_router)
-app.include_router(meal_router)
-app.include_router(food_router)
+app.include_router(fatsecret_router)
 
 
 @app.get("/health")
@@ -287,12 +285,6 @@ async def chat_message(payload: dict):
 @app.get("/chat", response_class=HTMLResponse)
 async def chat_ui():
     html_path = Path(__file__).parent.parent / "chat.html"
-    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
-
-
-@app.get("/food-lab", response_class=HTMLResponse)
-async def food_lab_ui():
-    html_path = Path(__file__).parent.parent / "food_lab.html"
     return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
 
 

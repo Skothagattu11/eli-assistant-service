@@ -28,7 +28,6 @@ from app.handlers.task_handler import (
     handle_task_complete, handle_task_skip, handle_task_swap,
     handle_task_swap_confirm, handle_task_why,
 )
-from app.handlers.meal_handler import handle_meal_log
 from app.handlers.cart_handler import handle_cart_check
 from app.handlers.qa_handler import handle_qa
 from app.handlers.rehab_handler import handle_rehab
@@ -55,36 +54,6 @@ async def _fetch_plan(user_id: str, for_date: str) -> Optional[dict]:
     except Exception as e:
         logger.warning("Plan fetch failed", user_id=user_id, error=str(e))
         return None
-
-
-async def _fetch_meal_summary(user_id: str, date_str: str) -> str:
-    base = settings.PERSONALIZATION_API_URL
-    try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            r = await client.get(f"{base}/api/v1/checkins/{user_id}/{date_str}")
-            if r.status_code == 200:
-                data = r.json()
-                nutrition_log = data.get("nutrition_log") or {}
-                meals = nutrition_log.get("meals") or []
-                totals = nutrition_log.get("daily_totals") or {}
-                if not meals:
-                    return "No meals logged yet today. Say what you ate to log it."
-                lines = ["Today's meals:"]
-                for m in meals:
-                    mtype = (m.get("type") or m.get("meal_type") or "meal").capitalize()
-                    items_raw = m.get("items") or []
-                    items = ", ".join(
-                        i.get("name", str(i)) if isinstance(i, dict) else str(i)
-                        for i in items_raw
-                    )
-                    cal = (m.get("totals") or {}).get("calories") or 0
-                    lines.append(f"· {mtype}: {items} ({cal} kcal)")
-                if totals.get("calories"):
-                    lines.append(f"\nTotal: {totals['calories']} kcal · {totals.get('protein_g',0)}g protein")
-                return "\n".join(lines)
-    except Exception as e:
-        logger.warning("Meal summary fetch failed", user_id=user_id, error=str(e))
-    return "Couldn't fetch your meals right now. Try again in a moment."
 
 
 async def _patch_checkin_rating(user_id: str, date_str: str, rating: int) -> None:
@@ -161,10 +130,6 @@ async def dispatch(
         if not reply:
             # No specific injury matched — fall through to QA with full context
             reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
-    elif intent == Intent.MEAL_FETCH:
-        reply = await _fetch_meal_summary(user_id, today)
-    elif intent == Intent.MEAL_LOG:
-        reply = await handle_meal_log(user_id, text, db)
     elif intent == Intent.CHECKIN_RATING:
         try:
             rating = int(text)
@@ -190,10 +155,6 @@ async def dispatch(
 
         if llm_intent == Intent.CART_CHECK:
             reply = await handle_cart_check(user_id, text, user_ctx, db)
-        elif llm_intent == Intent.MEAL_LOG:
-            reply = await handle_meal_log(user_id, text, db)
-        elif llm_intent == Intent.CHITCHAT:
-            reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
         else:
             reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
 
