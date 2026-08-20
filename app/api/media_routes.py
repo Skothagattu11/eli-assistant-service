@@ -127,6 +127,68 @@ def _format_nutrition_reply(parsed: dict, transcription: str | None = None) -> s
     return "\n".join(lines)
 
 
+_MEAL_PHOTO_PROMPT = """You are analyzing a photo of food to estimate its nutritional content.
+Identify every visible food item and estimate macros for the full plate/meal shown.
+Return ONLY valid JSON — no markdown:
+{
+  "items": [{"name": "string", "calories": int, "protein_g": int, "carbs_g": int, "fat_g": int}],
+  "estimated_calories": int,
+  "protein_g": int,
+  "carbs_g": int,
+  "fat_g": int,
+  "fiber_g": int,
+  "meal_type": "breakfast" | "lunch" | "dinner" | "snack",
+  "notes": "one brief coaching observation or null",
+  "ingredients_of_concern": []
+}
+
+Rules:
+- Estimate for the full serving shown in the photo, not per 100g.
+- If portion size is ambiguous, assume a typical single serving.
+- meal_type: infer from food composition (e.g. eggs + toast → breakfast).
+- Do NOT rate or judge the meal. Notes should be factual and brief.
+- If you cannot identify food in the image, return estimated_calories: 0 and items: [].
+"""
+
+
+@router.post("/photo-meal")
+async def photo_meal(
+    user_id: str = Form(...),
+    image: UploadFile = File(...),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
+):
+    """Identifies food in a meal photo and estimates calories/macros."""
+    image_bytes = await image.read()
+    mime_type = image.content_type or "image/jpeg"
+
+    client = get_client()
+    config = make_config(json_mode=True, temperature=0, max_tokens=2048)
+
+    try:
+        response = await client.aio.models.generate_content(
+            model=FLASH,
+            contents=[
+                _MEAL_PHOTO_PROMPT,
+                types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            ],
+            config=config,
+        )
+        parsed = extract_json(response.text)
+    except Exception as e:
+        logger.warning("photo_meal: analysis failed", user_id=user_id, error=str(e))
+        background_tasks.add_task(_save_history, user_id, "[photo meal]", "[analysis failed]")
+        return {"status": "error", "reply": "Couldn't identify the meal. Try a clearer photo."}
+
+    if not isinstance(parsed, dict) or not parsed.get("estimated_calories"):
+        background_tasks.add_task(_save_history, user_id, "[photo meal]", "[no food detected]")
+        return {"status": "error", "reply": "No food detected. Try a photo with better lighting."}
+
+    reply = _format_nutrition_reply(parsed)
+    background_tasks.add_task(_save_history, user_id, "[photo meal]", reply)
+
+    return {"status": "ok", "reply": reply, "intent": "meal_log", "data": parsed}
+
+
 @router.post("/scan-ingredients")
 async def scan_ingredients(
     user_id: str = Form(...),
