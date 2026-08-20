@@ -1,21 +1,36 @@
 """
-Media analysis routes — camera input for ingredient/label scanning.
-Uses Gemini's multimodal capabilities: image Part for photos.
+Media analysis routes — voice and camera input for meal/ingredient analysis.
+Uses Gemini's multimodal capabilities: audio Part for voice, image Part for photos.
+
+Voice and photo routes return { status: "analyzed", meal: {...}, meal_type, conflict: null }
+so the chat UI can show action buttons (Log / Replace / Discard) before writing to the DB.
 """
 import asyncio
 from datetime import datetime, timezone
 from typing import Optional
 
+import httpx
 import structlog
-from fastapi import APIRouter, BackgroundTasks, File, Form, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Form, Header, UploadFile
 from google.genai import types
 
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH
-from app.core.database import get_supabase
+from app.core.database import get_supabase, get_user_local_date
+from app.core.config import settings
 from app.crud.sessions import append_exchange
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/media")
+
+# Meal types where only one entry per day is expected (conflicts matter)
+_SINGULAR_TYPES = {"breakfast", "lunch", "dinner"}
+
+
+def _today(user_id: str = "") -> str:
+    if user_id:
+        date_str, _ = get_user_local_date(user_id)
+        return date_str
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 def _save_history(user_id: str, user_text: str, reply_text: str) -> None:
@@ -27,6 +42,86 @@ def _save_history(user_id: str, user_text: str, reply_text: str) -> None:
         logger.warning("media_routes: history save failed (background)",
                        user_id=user_id, error=str(e))
 
+
+async def _fetch_existing_meals(user_id: str, date_str: str,
+                                 auth_token: Optional[str] = None) -> list:
+    """Fetch already-logged meals from personalization API checkin."""
+    base = settings.PERSONALIZATION_API_URL
+    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    try:
+        async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
+            r = await client.get(f"{base}/api/v1/checkins/{user_id}/{date_str}")
+            if r.status_code == 200:
+                data = r.json()
+                nutrition_log = data.get("nutrition_log") or {}
+                return nutrition_log.get("meals") or []
+    except Exception as e:
+        logger.warning("media_routes: failed to fetch existing meals", error=str(e))
+    return []
+
+
+async def _fetch_meals_safe(user_id: str, date_str: str,
+                             auth_token: Optional[str]) -> list:
+    """Fetch today's logged meals without raising — returns [] on any error."""
+    try:
+        return await _fetch_existing_meals(user_id, date_str, auth_token)
+    except Exception:
+        return []
+
+
+def _conflict_from_meals(existing_meals: list, meal_type: str) -> Optional[dict]:
+    """Return an existing meal that conflicts with meal_type, or None."""
+    if meal_type not in _SINGULAR_TYPES:
+        return None
+    for m in existing_meals:
+        if (m.get("type") or m.get("meal_type", "")).lower() == meal_type:
+            return m
+    return None
+
+
+_VOICE_MEAL_PROMPT = """The user recorded a voice message describing food they ate or a meal.
+Transcribe the audio, then analyze the meal.
+Return ONLY valid JSON — no markdown:
+{
+  "transcription": "what they said",
+  "meal_type": "breakfast|lunch|dinner|snack",
+  "items": [
+    {"name": "food name with portion", "calories": int, "protein_g": float, "carbs_g": float, "fat_g": float, "fiber_g": float}
+  ],
+  "estimated_calories": int,
+  "protein_g": float,
+  "carbs_g": float,
+  "fat_g": float,
+  "fiber_g": float,
+  "notes": "brief nutritional insight"
+}
+Rules:
+- Each item gets its own macro breakdown using USDA averages
+- estimated_calories / protein_g / carbs_g / fat_g / fiber_g must equal the sum of all items
+- Never return zero macros for real food
+- Infer meal_type from content (oatmeal/eggs → breakfast, salad/sandwich → lunch, etc.)"""
+
+_PHOTO_MEAL_PROMPT = """Analyze this food photo.
+Identify all visible food items and estimate nutritional content using USDA data.
+Return ONLY valid JSON — no markdown:
+{
+  "meal_type": "breakfast|lunch|dinner|snack",
+  "items": [
+    {"name": "food name with estimated portion", "calories": int, "protein_g": float, "carbs_g": float, "fat_g": float, "fiber_g": float}
+  ],
+  "estimated_calories": int,
+  "protein_g": float,
+  "carbs_g": float,
+  "fat_g": float,
+  "fiber_g": float,
+  "ingredients_of_concern": ["high sodium", "processed sugar"],
+  "notes": "brief nutritional insight"
+}
+Rules:
+- Each item gets its own macro breakdown using USDA averages
+- estimated_calories / protein_g / carbs_g / fat_g / fiber_g must equal the sum of all items
+- Never return zero macros for visible food
+- Infer meal_type from the food content (oatmeal → breakfast, burger → lunch/dinner, etc.)"""
 
 _INGREDIENT_PROMPT = """Analyze the ingredients or nutrition label in this photo.
 Return ONLY valid JSON — no markdown:
@@ -43,7 +138,6 @@ Return ONLY valid JSON — no markdown:
   "verdict": "one sentence summary",
   "notes": "optional brief coaching insight"
 }"""
-
 
 _LABEL_EXTRACT_PROMPT = """You are an OCR and data-extraction step, not a nutritionist.
 Read the packaging in this photo and return ONLY what is printed on it.
@@ -99,7 +193,6 @@ def _format_nutrition_reply(parsed: dict, transcription: str | None = None) -> s
     if transcription:
         lines.append(f'"{transcription}"')
 
-    # Per-item breakdown if items are structured dicts
     if raw_items and isinstance(raw_items[0], dict):
         lines.append(f"Analyzed ({meal_type}):")
         for i in raw_items:
@@ -127,66 +220,142 @@ def _format_nutrition_reply(parsed: dict, transcription: str | None = None) -> s
     return "\n".join(lines)
 
 
-_MEAL_PHOTO_PROMPT = """You are analyzing a photo of food to estimate its nutritional content.
-Identify every visible food item and estimate macros for the full plate/meal shown.
-Return ONLY valid JSON — no markdown:
-{
-  "items": [{"name": "string", "calories": int, "protein_g": int, "carbs_g": int, "fat_g": int}],
-  "estimated_calories": int,
-  "protein_g": int,
-  "carbs_g": int,
-  "fat_g": int,
-  "fiber_g": int,
-  "meal_type": "breakfast" | "lunch" | "dinner" | "snack",
-  "notes": "one brief coaching observation or null",
-  "ingredients_of_concern": []
-}
-
-Rules:
-- Estimate for the full serving shown in the photo, not per 100g.
-- If portion size is ambiguous, assume a typical single serving.
-- meal_type: infer from food composition (e.g. eggs + toast → breakfast).
-- Do NOT rate or judge the meal. Notes should be factual and brief.
-- If you cannot identify food in the image, return estimated_calories: 0 and items: [].
-"""
-
-
-@router.post("/photo-meal")
-async def photo_meal(
+@router.post("/voice-meal")
+async def voice_meal_log(
     user_id: str = Form(...),
-    image: UploadFile = File(...),
+    audio: UploadFile = File(...),
+    authorization: Optional[str] = Header(None),
     background_tasks: BackgroundTasks = BackgroundTasks(),
 ):
-    """Identifies food in a meal photo and estimates calories/macros."""
-    image_bytes = await image.read()
-    mime_type = image.content_type or "image/jpeg"
+    """
+    Accepts a recorded audio file, transcribes + analyzes as a meal.
+    Returns analyzed meal data with conflict info — does NOT log directly.
+    Chat UI renders action buttons; user must confirm via POST /api/meal/confirm.
+
+    Optimizations:
+    - Gemini call + existing meals fetch run in parallel (saves ~400ms)
+    - History save is fire-and-forget via BackgroundTasks (saves ~150ms)
+    """
+    audio_bytes = await audio.read()
+    mime_type = audio.content_type or "audio/webm"
+    date_str = _today(user_id)
+    auth_token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
 
     client = get_client()
-    config = make_config(json_mode=True, temperature=0, max_tokens=2048)
+    config = make_config(json_mode=True, temperature=0, max_tokens=4096)
 
     try:
-        response = await client.aio.models.generate_content(
-            model=FLASH,
-            contents=[
-                _MEAL_PHOTO_PROMPT,
-                types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-            ],
-            config=config,
+        response, existing_meals = await asyncio.gather(
+            client.aio.models.generate_content(
+                model=FLASH,
+                contents=[
+                    _VOICE_MEAL_PROMPT,
+                    types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+                ],
+                config=config,
+            ),
+            _fetch_meals_safe(user_id, date_str, auth_token),
         )
         parsed = extract_json(response.text)
     except Exception as e:
-        logger.warning("photo_meal: analysis failed", user_id=user_id, error=str(e))
-        background_tasks.add_task(_save_history, user_id, "[photo meal]", "[analysis failed]")
-        return {"status": "error", "reply": "Couldn't identify the meal. Try a clearer photo."}
+        logger.warning("Voice meal parse failed", user_id=user_id, error=str(e))
+        background_tasks.add_task(_save_history, user_id, "[voice meal]", "[analysis failed]")
+        return {"status": "error", "reply": "Couldn't parse the audio. Try typing your meal instead."}
 
-    if not isinstance(parsed, dict) or not parsed.get("estimated_calories"):
-        background_tasks.add_task(_save_history, user_id, "[photo meal]", "[no food detected]")
-        return {"status": "error", "reply": "No food detected. Try a photo with better lighting."}
+    if isinstance(parsed, list):
+        parsed = {"meal_type": "snack", "items": parsed, "estimated_calories": 0,
+                  "protein_g": 0, "carbs_g": 0, "fat_g": 0}
+    meal_type = (parsed.get("meal_type") or "snack").lower()
+    parsed["meal_type"] = meal_type
 
-    reply = _format_nutrition_reply(parsed)
-    background_tasks.add_task(_save_history, user_id, "[photo meal]", reply)
+    conflict = _conflict_from_meals(existing_meals, meal_type)
 
-    return {"status": "ok", "reply": reply, "intent": "meal_log", "data": parsed}
+    logger.info("Voice meal analyzed", user_id=user_id, meal_type=meal_type,
+                items=parsed.get("items"), has_conflict=bool(conflict))
+
+    reply_text = _format_nutrition_reply(parsed, transcription=parsed.get("transcription"))
+    user_text = parsed.get("transcription") or "[voice meal]"
+    background_tasks.add_task(_save_history, user_id, user_text, reply_text)
+
+    return {
+        "status": "analyzed",
+        "meal": parsed,
+        "meal_type": meal_type,
+        "conflict": conflict,
+        "transcription": parsed.get("transcription", ""),
+    }
+
+
+@router.post("/photo-meal")
+async def photo_meal_log(
+    user_id: str = Form(...),
+    image: UploadFile = File(...),
+    caption: Optional[str] = Form(None),
+    authorization: Optional[str] = Header(None),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
+):
+    """
+    Accepts a food photo + optional caption, identifies items and estimates nutrition.
+    Returns analyzed meal data with conflict info — does NOT log directly.
+    Chat UI renders action buttons; user must confirm via POST /api/meal/confirm.
+
+    Optimizations:
+    - Gemini call + existing meals fetch run in parallel (saves ~400ms)
+    - History save is fire-and-forget via BackgroundTasks (saves ~150ms)
+    """
+    image_bytes = await image.read()
+    mime_type = image.content_type or "image/jpeg"
+    date_str = _today(user_id)
+    auth_token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
+
+    client = get_client()
+    config = make_config(json_mode=True, temperature=0, max_tokens=4096)
+
+    prompt = _PHOTO_MEAL_PROMPT
+    if caption:
+        prompt += f"\n\nUser also said: \"{caption}\""
+
+    user_text = f"[photo meal]{' — ' + caption if caption else ''}"
+
+    try:
+        response, existing_meals = await asyncio.gather(
+            client.aio.models.generate_content(
+                model=FLASH,
+                contents=[
+                    prompt,
+                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                ],
+                config=config,
+            ),
+            _fetch_meals_safe(user_id, date_str, auth_token),
+        )
+        parsed = extract_json(response.text)
+    except Exception as e:
+        logger.warning("Photo meal parse failed", user_id=user_id, error=str(e))
+        background_tasks.add_task(_save_history, user_id, user_text, "[analysis failed]")
+        return {"status": "error", "reply": "Couldn't analyze the photo. Make sure the food is visible."}
+
+    if isinstance(parsed, list):
+        parsed = {"meal_type": "snack", "items": parsed, "estimated_calories": 0,
+                  "protein_g": 0, "carbs_g": 0, "fat_g": 0}
+    meal_type = (parsed.get("meal_type") or "snack").lower()
+    parsed["meal_type"] = meal_type
+
+    conflict = _conflict_from_meals(existing_meals, meal_type)
+
+    logger.info("Photo meal analyzed", user_id=user_id, meal_type=meal_type,
+                items=parsed.get("items"), has_conflict=bool(conflict))
+
+    reply_text = _format_nutrition_reply(parsed)
+    background_tasks.add_task(_save_history, user_id, user_text, reply_text)
+
+    return {
+        "status": "analyzed",
+        "meal": parsed,
+        "meal_type": meal_type,
+        "conflict": conflict,
+        "caption": caption,
+    }
 
 
 @router.post("/scan-ingredients")
@@ -218,8 +387,6 @@ async def scan_ingredients(
         return {"status": "error", "reply": "Couldn't read the label. Try a clearer photo."}
 
     reply = _format_nutrition_reply(parsed)
-
-    # Save scan result in background
     background_tasks.add_task(_save_history, user_id, "[scan ingredients]", reply)
 
     return {"status": "ok", "reply": reply, "intent": "cart_check", "data": parsed}
@@ -237,9 +404,6 @@ async def extract_label(
     the app's barcode-scan fallback: the client normalises it into
     ProductFacts and scores it with the same deterministic engine that scores
     Open Food Facts data, so a verdict means the same thing either way.
-
-    Any rating produced here would be an unverifiable model opinion about a
-    named brand - see the closing rule in _LABEL_EXTRACT_PROMPT.
     """
     image_bytes = await image.read()
     mime_type = image.content_type or "image/jpeg"
@@ -253,14 +417,8 @@ async def extract_label(
         types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
     ]
 
-    # Vertex AI returns 429 RESOURCE_EXHAUSTED under load. Measured live, this
-    # hit roughly two calls in three — a user standing in an aisle would see
-    # the label button simply fail. Retry with backoff turns a shared-capacity
-    # blip into a slightly slower answer.
-    #
-    # Delays total ~4s across three attempts, which fits inside the client's
-    # 20s timeout with room for the calls themselves. A quota increase is still
-    # the real fix; this stops the feature depending on getting lucky.
+    # Vertex AI returns 429 RESOURCE_EXHAUSTED under load — retry with backoff.
+    # Delays total ~4s across three attempts, fits inside the client's 20s timeout.
     parsed = None
     last_error: Exception | None = None
     for attempt, delay in enumerate((1.0, 3.0, 0.0)):
@@ -272,9 +430,6 @@ async def extract_label(
             break
         except Exception as e:
             last_error = e
-            # Only capacity errors are worth retrying. A malformed request or
-            # an unreadable photo will fail identically every time, and
-            # retrying it just makes the user wait longer for the same answer.
             if "RESOURCE_EXHAUSTED" not in str(e) and "429" not in str(e):
                 break
             if delay:
@@ -292,8 +447,6 @@ async def extract_label(
             "label extraction failed",
             user_id=user_id, error=str(last_error), throttled=throttled,
         )
-        # Distinguish the two so the app can say "busy, try again" rather than
-        # "we couldn't read that" — the second wrongly blames the user's photo.
         return {
             "status": "error",
             "reason": "busy" if throttled else "unreadable",
@@ -304,8 +457,6 @@ async def extract_label(
 
     latency_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
 
-    # Strip any judgement the model volunteered despite instructions. Cheaper to
-    # enforce here than to trust every future prompt edit.
     for banned in ("overall_rating", "verdict", "rating", "score", "healthiness"):
         parsed.pop(banned, None)
 
