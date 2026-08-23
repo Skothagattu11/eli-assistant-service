@@ -179,6 +179,54 @@ Rules:
 """
 
 
+_ITEM_ESTIMATE_PROMPT = """You are a food identification and reference-nutrition step.
+
+The item in this photo has NO nutrition label — it is loose produce, a butcher
+or fish counter item, a bulk bin, or an unpackaged whole food. Identify it and
+report standard reference nutrition for it.
+
+Return ONLY valid JSON - no markdown:
+{
+  "is_food": true or false,
+  "product_name": "the specific food, e.g. 'raw shrimp', 'hass avocado'",
+  "brand": null,
+  "barcode_digits": null,
+  "serving_grams": 100,
+  "calories": number or null,
+  "protein_g": number or null,
+  "carbs_g": number or null,
+  "fat_g": number or null,
+  "saturated_fat_g": number or null,
+  "fiber_g": number or null,
+  "sugars_g": number or null,
+  "sodium_mg": number or null,
+  "ingredients_text": null,
+  "additives_e_numbers": [],
+  "organic": true or false,
+  "nova_group": 1-4 or null,
+  "confidence": 0.0-1.0
+}
+
+Rules:
+- ALL nutrient values are PER 100 GRAMS of the food as shown. serving_grams is
+  always 100. This differs from the label reader, which transcribes per serving.
+- Use standard published composition data for the food (USDA-style reference
+  values). This is recall of known values for a known food, not invention: if
+  you cannot identify the food specifically enough to know its composition,
+  set is_food accordingly and return nulls rather than guessing.
+- confidence: how sure you are of the identification. Below 0.6 the result is
+  discarded downstream, so be honest rather than generous.
+- nova_group: 1 for unprocessed or minimally processed whole foods (raw, fresh,
+  frozen, plain-cooked). 3 if cured, smoked, canned in brine, or bread-like.
+  4 if it is a manufactured composite. null if unsure.
+- ingredients_text stays null: a whole food has no ingredient list. Do not
+  synthesise one.
+- Do NOT return a rating, score, verdict, or any judgement about healthiness.
+  That is computed downstream from these numbers by a deterministic rule
+  engine. A judgement here would be unverifiable and is not wanted.
+"""
+
+
 def _format_nutrition_reply(parsed: dict, transcription: str | None = None) -> str:
     raw_items = parsed.get("items", [])
     cal = parsed.get("estimated_calories", 0) or parsed.get("calories_per_serving", 0)
@@ -463,6 +511,94 @@ async def extract_label(
     return {
         "status": "ok",
         "facts": parsed,
+        "model": FLASH,
+        "latency_ms": latency_ms,
+    }
+
+
+@router.post("/estimate-item")
+async def estimate_item(
+    user_id: str = Form(...),
+    image: UploadFile = File(...),
+):
+    """Identify an unlabelled food and return reference nutrition for it.
+
+    The last tier of the shopping-assistant chain. /extract-label handles
+    packaged goods by transcribing the printed panel; FatSecret handles items
+    it has a curated generic entry for. This covers everything else — loose
+    produce, the fish counter, bulk bins — where there is no label to read and
+    no branded product to match.
+
+    Returns the same facts shape as /extract-label so the client normalises it
+    with the same parser, but values are per 100g and the client tags the
+    result as an estimate so it is never presented with the authority of a
+    label that was actually read.
+    """
+    image_bytes = await image.read()
+    mime_type = image.content_type or "image/jpeg"
+
+    client = get_client()
+    config = make_config(json_mode=True, temperature=0, max_tokens=2048)
+
+    started = datetime.now(timezone.utc)
+    contents = [
+        _ITEM_ESTIMATE_PROMPT,
+        types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+    ]
+
+    # Same throttle handling as extract_label above — Vertex returns 429
+    # RESOURCE_EXHAUSTED under load and a single attempt loses the capture.
+    parsed = None
+    last_error: Exception | None = None
+    for attempt, delay in enumerate((1.0, 3.0, 0.0)):
+        try:
+            response = await client.aio.models.generate_content(
+                model=FLASH, contents=contents, config=config
+            )
+            parsed = extract_json(response.text)
+            break
+        except Exception as e:
+            last_error = e
+            if "RESOURCE_EXHAUSTED" not in str(e) and "429" not in str(e):
+                break
+            if delay:
+                logger.info(
+                    "item estimate throttled, retrying",
+                    user_id=user_id, attempt=attempt + 1, delay=delay,
+                )
+                await asyncio.sleep(delay)
+
+    if parsed is None or not isinstance(parsed, dict):
+        throttled = last_error is not None and (
+            "RESOURCE_EXHAUSTED" in str(last_error) or "429" in str(last_error)
+        )
+        logger.warning(
+            "item estimate failed",
+            user_id=user_id, error=str(last_error), throttled=throttled,
+        )
+        return {
+            "status": "error",
+            "reason": "busy" if throttled else "unreadable",
+        }
+
+    if parsed.get("is_food") is False:
+        return {"status": "error", "reason": "not_food"}
+
+    # An unsure identification produces confident-looking numbers for the wrong
+    # food, which is worse than admitting we could not tell.
+    confidence = parsed.get("confidence")
+    if isinstance(confidence, (int, float)) and confidence < 0.6:
+        return {"status": "error", "reason": "low_confidence"}
+
+    latency_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
+
+    for banned in ("overall_rating", "verdict", "rating", "score", "healthiness"):
+        parsed.pop(banned, None)
+
+    return {
+        "status": "ok",
+        "facts": parsed,
+        "estimated": True,
         "model": FLASH,
         "latency_ms": latency_ms,
     }
