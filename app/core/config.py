@@ -23,6 +23,16 @@ class Settings(BaseSettings):
 
     ANTHROPIC_API_KEY: str = ""
 
+    # ── Local scan diagnostics ────────────────────────────────────────────────
+    # When set to a directory path, /extract-label and /estimate-item write the
+    # received image plus the model's parsed response to that directory, named
+    # by outcome, so a failing capture can actually be looked at.
+    #
+    # Intentionally empty by default and NOT set on Cloud Run: user photos are
+    # processed in memory and discarded in production. This exists to answer
+    # "what failed and where" on a developer machine only.
+    SCAN_DEBUG_DIR: str = ""
+
     # ── FatSecret Platform API ─────────────────────────────────────────────────
     # Credentials stay server-side only — never ship in the mobile app bundle.
     # Register this service's egress IP under Manage API Keys → IP Restrictions

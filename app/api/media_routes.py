@@ -6,6 +6,8 @@ Voice and photo routes return { status: "analyzed", meal: {...}, meal_type, conf
 so the chat UI can show action buttons (Log / Replace / Discard) before writing to the DB.
 """
 import asyncio
+import json as _json
+import os
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -188,6 +190,7 @@ report standard reference nutrition for it.
 Return ONLY valid JSON - no markdown:
 {
   "is_food": true or false,
+  "item_kind": "whole_food" | "prepared_dish" | "packaged_product",
   "product_name": "the specific food, e.g. 'raw shrimp', 'hass avocado'",
   "brand": null,
   "barcode_digits": null,
@@ -210,10 +213,23 @@ Return ONLY valid JSON - no markdown:
 Rules:
 - ALL nutrient values are PER 100 GRAMS of the food as shown. serving_grams is
   always 100. This differs from the label reader, which transcribes per serving.
-- Use standard published composition data for the food (USDA-style reference
-  values). This is recall of known values for a known food, not invention: if
-  you cannot identify the food specifically enough to know its composition,
-  set is_food accordingly and return nulls rather than guessing.
+- is_food is about EDIBILITY ONLY. A cooked curry, a plated meal and a bowl
+  of soup are all food. Set is_food false only when the photo contains no
+  edible food at all - furniture, a person, a landscape, a blurred surface.
+  Never set it false merely because you cannot produce reference values; that
+  is what item_kind is for.
+- item_kind routes the result, so it matters as much as the numbers:
+    "whole_food"       a single unprocessed or minimally processed ingredient
+                       - raw shrimp, an avocado, loose spinach, a plain fillet
+    "prepared_dish"    anything cooked, composed, sauced or plated - a curry
+                       in a pan, a stir fry, a sandwich, a bowl of stew
+    "packaged_product" a manufactured item that would normally carry a label
+- Return nutrient values ONLY when item_kind is "whole_food". A prepared dish
+  has no standard published composition - portion, oil and sauce dominate it -
+  so return nulls there and let the meal pipeline estimate it instead.
+  Guessing numbers for a dish would be invention, not recall.
+- Use standard published composition data (USDA-style reference values) for
+  whole foods. That is recall of known values for a known food.
 - confidence: how sure you are of the identification. Below 0.6 the result is
   discarded downstream, so be honest rather than generous.
 - nova_group: 1 for unprocessed or minimally processed whole foods (raw, fresh,
@@ -225,6 +241,45 @@ Rules:
   That is computed downstream from these numbers by a deterministic rule
   engine. A judgement here would be unverifiable and is not wanted.
 """
+
+
+def _finish_reason(response) -> str | None:
+    """Why the model stopped. MAX_TOKENS here means the JSON was cut off."""
+    try:
+        return str(response.candidates[0].finish_reason)
+    except Exception:
+        return None
+
+
+def _hit_token_ceiling(response) -> bool:
+    return "MAX_TOKENS" in (_finish_reason(response) or "")
+
+
+def _debug_dump(kind: str, outcome: str, image_bytes: bytes, payload: dict) -> None:
+    """Write a capture and its parsed response to disk, for local debugging.
+
+    No-op unless SCAN_DEBUG_DIR is set, which it is not on Cloud Run: in
+    production these photos are processed in memory and discarded. This exists
+    so that on a developer machine a failing capture can be looked at rather
+    than guessed about - the filename carries the outcome, so the failures
+    sort themselves to the eye.
+
+    Never raises. A diagnostic that can break the request it is diagnosing is
+    worse than no diagnostic.
+    """
+    directory = getattr(settings, "SCAN_DEBUG_DIR", "") or ""
+    if not directory:
+        return
+    try:
+        os.makedirs(directory, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+        base = os.path.join(directory, f"{stamp}_{kind}_{outcome}")
+        with open(f"{base}.jpg", "wb") as fh:
+            fh.write(image_bytes)
+        with open(f"{base}.json", "w") as fh:
+            _json.dump(payload, fh, indent=2, default=str)
+    except Exception as e:  # diagnostics must never break the request
+        logger.debug("scan debug dump failed", error=str(e))
 
 
 def _format_nutrition_reply(parsed: dict, transcription: str | None = None) -> str:
@@ -457,7 +512,12 @@ async def extract_label(
     mime_type = image.content_type or "image/jpeg"
 
     client = get_client()
-    config = make_config(json_mode=True, temperature=0, max_tokens=2048)
+    # thinking_budget=0: these are strict-JSON extractions, and thinking
+    # tokens come out of max_output_tokens - a photo that provoked a long
+    # deliberation truncated the JSON mid-object and the parse failed.
+    config = make_config(
+        json_mode=True, temperature=0, max_tokens=4096, thinking_budget=0
+    )
 
     started = datetime.now(timezone.utc)
     contents = [
@@ -538,7 +598,12 @@ async def estimate_item(
     mime_type = image.content_type or "image/jpeg"
 
     client = get_client()
-    config = make_config(json_mode=True, temperature=0, max_tokens=2048)
+    # thinking_budget=0: these are strict-JSON extractions, and thinking
+    # tokens come out of max_output_tokens - a photo that provoked a long
+    # deliberation truncated the JSON mid-object and the parse failed.
+    config = make_config(
+        json_mode=True, temperature=0, max_tokens=4096, thinking_budget=0
+    )
 
     started = datetime.now(timezone.utc)
     contents = [
@@ -550,11 +615,13 @@ async def estimate_item(
     # RESOURCE_EXHAUSTED under load and a single attempt loses the capture.
     parsed = None
     last_error: Exception | None = None
+    last_response = None
     for attempt, delay in enumerate((1.0, 3.0, 0.0)):
         try:
             response = await client.aio.models.generate_content(
                 model=FLASH, contents=contents, config=config
             )
+            last_response = response
             parsed = extract_json(response.text)
             break
         except Exception as e:
@@ -572,28 +639,67 @@ async def estimate_item(
         throttled = last_error is not None and (
             "RESOURCE_EXHAUSTED" in str(last_error) or "429" in str(last_error)
         )
+        # Distinguish "the model ran out of room" from "the photo was
+        # unreadable". Both used to surface as a parse error, which sent us
+        # looking at the image when the real fault was the token budget.
+        truncated = _hit_token_ceiling(last_response)
         logger.warning(
             "item estimate failed",
-            user_id=user_id, error=str(last_error), throttled=throttled,
+            user_id=user_id,
+            outcome="truncated" if truncated else ("busy" if throttled else "unreadable"),
+            finish_reason=_finish_reason(last_response),
+            error=str(last_error)[:300],
+            throttled=throttled,
         )
+        _debug_dump("estimate", "truncated" if truncated else "unreadable",
+                    image_bytes, {"error": str(last_error)})
         return {
             "status": "error",
             "reason": "busy" if throttled else "unreadable",
         }
 
     if parsed.get("is_food") is False:
+        logger.info("item estimate rejected", user_id=user_id, outcome="not_food")
+        _debug_dump("estimate", "not_food", image_bytes, parsed)
         return {"status": "error", "reason": "not_food"}
+
+    # A prepared dish is food, but not a shoppable product: portion, oil and
+    # sauce dominate its composition, so there is nothing to look up and a
+    # verdict card would be meaningless. Hand it to the meal pipeline, which
+    # estimates dishes properly and lets the user log it.
+    if parsed.get("item_kind") == "prepared_dish":
+        logger.info(
+            "item estimate routed to meal", user_id=user_id,
+            outcome="prepared_dish", name=parsed.get("product_name"),
+        )
+        _debug_dump("estimate", "prepared_dish", image_bytes, parsed)
+        return {"status": "error", "reason": "prepared_dish"}
 
     # An unsure identification produces confident-looking numbers for the wrong
     # food, which is worse than admitting we could not tell.
     confidence = parsed.get("confidence")
     if isinstance(confidence, (int, float)) and confidence < 0.6:
+        logger.info(
+            "item estimate rejected", user_id=user_id, outcome="low_confidence",
+            name=parsed.get("product_name"), confidence=confidence,
+        )
+        _debug_dump("estimate", "low_confidence", image_bytes, parsed)
         return {"status": "error", "reason": "low_confidence"}
 
     latency_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
 
     for banned in ("overall_rating", "verdict", "rating", "score", "healthiness"):
         parsed.pop(banned, None)
+
+    logger.info(
+        "item estimate ok",
+        user_id=user_id, outcome="ok",
+        name=parsed.get("product_name"),
+        nova_group=parsed.get("nova_group"),
+        confidence=parsed.get("confidence"),
+        latency_ms=latency_ms,
+    )
+    _debug_dump("estimate", "ok", image_bytes, parsed)
 
     return {
         "status": "ok",

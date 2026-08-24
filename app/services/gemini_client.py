@@ -34,12 +34,27 @@ def make_config(
     json_mode: bool = False,
     temperature: float = 0.3,
     max_tokens: int = 1024,
+    thinking_budget: int | None = None,
 ) -> types.GenerateContentConfig:
+    """Build a generation config.
+
+    thinking_budget: pass 0 to disable thinking. This matters for strict-JSON
+    extraction. gemini-2.5-flash thinks by default and those tokens are drawn
+    from max_output_tokens, so a photo that provokes a long deliberation can
+    exhaust the budget mid-object and emit truncated JSON that no parser can
+    recover. Structured extraction gains nothing from thinking anyway - the
+    schema is fixed and the work is transcription, not reasoning.
+    """
     return types.GenerateContentConfig(
         system_instruction=system_instruction,
         temperature=temperature,
         max_output_tokens=max_tokens,
         **({"response_mime_type": "application/json"} if json_mode else {}),
+        **(
+            {"thinking_config": types.ThinkingConfig(thinking_budget=thinking_budget)}
+            if thinking_budget is not None
+            else {}
+        ),
     )
 
 
