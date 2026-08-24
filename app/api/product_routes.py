@@ -182,8 +182,10 @@ async def lookup_product(barcode: str, goal: str = None):
     raw_score = max(0, min(100, base_score + ga["delta"]))
 
     nutrients = {
-        "protein": round(n.get("proteins_100g") or 0, 1),
         "calories": round(n.get("energy-kcal_100g") or (n.get("energy_100g", 0) / 4.184)),
+        "protein": round(n.get("proteins_100g") or 0, 1),
+        "carbs": round(n.get("carbohydrates_100g") or 0, 1),
+        "fat": round(n.get("fat_100g") or 0, 1),
         "fiber": round(n.get("fiber_100g") or 0, 1),
         "sugar": round(n.get("sugars_100g") or 0, 1),
         "satFat": round(n.get("saturated-fat_100g") or 0, 1),
@@ -204,3 +206,59 @@ async def lookup_product(barcode: str, goal: str = None):
         "positives": ga["positives"],
         "baseNegatives": [],
     }
+
+
+@router.post("/api/food-log")
+async def log_food(payload: dict):
+    """Log a scanned food item to meal_logs. user_id is optional for demo use."""
+    from datetime import datetime, timezone
+    from app.core.database import get_supabase
+
+    user_id = payload.get("user_id")
+    meal_type = payload.get("meal_type", "snack")
+    product_name = payload.get("product_name", "Unknown")
+    brand = payload.get("brand", "")
+    serving_g = payload.get("serving_g", 100)
+    nut = payload.get("nutrients", {})
+    factor = serving_g / 100
+
+    kcal = round((nut.get("calories") or 0) * factor)
+    protein_g = round((nut.get("protein") or 0) * factor, 1)
+    carbs_g = round((nut.get("carbs") or 0) * factor, 1)
+    fat_g = round((nut.get("fat") or 0) * factor, 1)
+    fiber_g = round((nut.get("fiber") or 0) * factor, 1)
+
+    now = datetime.now(timezone.utc)
+    today = now.strftime("%Y-%m-%d")
+    raw_text = f"{serving_g}g {product_name}" + (f" ({brand})" if brand else "")
+
+    if not user_id:
+        # Demo mode — no DB write, just echo back computed macros
+        return {
+            "logged": True,
+            "demo": True,
+            "meal_type": meal_type,
+            "product_name": product_name,
+            "serving_g": serving_g,
+            "kcal": kcal,
+            "protein_g": protein_g,
+            "carbs_g": carbs_g,
+            "fat_g": fat_g,
+            "fiber_g": fiber_g,
+        }
+
+    try:
+        db = get_supabase()
+        db.table("meal_logs").insert({
+            "user_id": user_id,
+            "date": today,
+            "logged_at": now.isoformat(),
+            "raw_text": raw_text,
+            "meal_type": meal_type,
+            "items": [product_name],
+            "estimated_calories": kcal,
+            "protein_g": protein_g,
+        }).execute()
+        return {"logged": True, "meal_type": meal_type, "kcal": kcal, "protein_g": protein_g}
+    except Exception as e:
+        return {"logged": False, "error": str(e)}
