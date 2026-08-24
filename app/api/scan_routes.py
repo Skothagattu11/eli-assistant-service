@@ -1,0 +1,96 @@
+"""Scan analytics endpoint — receives scan events from the Flutter app
+and writes them to BigQuery.
+
+Rate limit: 60 events per user per hour enforced in-process.
+Tracking consent is enforced server-side: when tracking_consented=false,
+personal fields are nulled regardless of what the client sends.
+"""
+from __future__ import annotations
+
+import time
+from collections import defaultdict
+from typing import Optional
+
+import structlog
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from app.services import bq_client
+
+logger = structlog.get_logger(__name__)
+router = APIRouter(prefix="/api/scan", tags=["scan"])
+
+# ── In-process rate limiter ────────────────────────────────────────────────
+# Resets on service restart; good enough for abuse throttling without Redis.
+_RATE_WINDOW = 3600       # 1 hour in seconds
+_RATE_MAX    = 60         # max events per user per window
+
+_rate_counts: dict[str, list[float]] = defaultdict(list)  # user_id -> [timestamps]
+
+
+def _is_rate_limited(user_id: str) -> bool:
+    now = time.time()
+    window_start = now - _RATE_WINDOW
+    timestamps = _rate_counts[user_id]
+    # Evict old timestamps
+    timestamps[:] = [t for t in timestamps if t > window_start]
+    if len(timestamps) >= _RATE_MAX:
+        return True
+    timestamps.append(now)
+    return False
+
+
+# ── Request model ──────────────────────────────────────────────────────────
+
+class ScanEventRequest(BaseModel):
+    user_id: str                    = Field(..., min_length=1, max_length=64)
+    scan_method: str                = Field(..., pattern="^(barcode|image_label|image_food)$")
+    scan_purpose: str               = Field(..., pattern="^(log|shop)$")
+    session_scan_index: int         = Field(..., ge=1)
+    tracking_consented: bool        = True
+
+    barcode: Optional[str]          = Field(None, max_length=32)
+    food_name: Optional[str]        = Field(None, max_length=200)
+    brand_name: Optional[str]       = Field(None, max_length=100)
+    result_source: Optional[str]    = Field(None, max_length=32)
+    verdict: Optional[str]          = Field(None, pattern="^(GO|CAUTION|STOP|unknown|not_found)$")
+    personalized_score: Optional[float] = Field(None, ge=0.0, le=1.0)
+    action_taken: Optional[str]     = Field(None, pattern="^(logged|added_to_list|dismissed|snap_label)$")
+    app_version: Optional[str]      = Field(None, max_length=20)
+
+
+# ── Endpoint ───────────────────────────────────────────────────────────────
+
+@router.post("/event", status_code=202)
+async def record_scan_event(body: ScanEventRequest):
+    """Accepts a scan event, checks rate limit, writes to BigQuery.
+
+    Returns 202 Accepted immediately — BQ write is best-effort and the
+    mobile client never waits for it.
+    """
+    if _is_rate_limited(body.user_id):
+        logger.warning("scan_rate_limited", user_id=body.user_id)
+        raise HTTPException(status_code=429, detail="Too many scan events")
+
+    ok = bq_client.insert_scan_event(
+        user_id=body.user_id,
+        scan_method=body.scan_method,
+        scan_purpose=body.scan_purpose,
+        session_scan_index=body.session_scan_index,
+        tracking_consented=body.tracking_consented,
+        barcode=body.barcode,
+        food_name=body.food_name,
+        brand_name=body.brand_name,
+        result_source=body.result_source,
+        verdict=body.verdict,
+        personalized_score=body.personalized_score,
+        action_taken=body.action_taken,
+        app_version=body.app_version,
+    )
+
+    if not ok:
+        # Still return 202 — the insert is analytics-only; a BQ blip must
+        # never surface as an error to the mobile user.
+        logger.warning("scan_event_bq_write_failed", user_id=body.user_id)
+
+    return {"accepted": True}

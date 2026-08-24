@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     FATSECRET_CLIENT_ID: str = ""
     FATSECRET_CLIENT_SECRET: str = ""
 
+    # ── BigQuery scan analytics ────────────────────────────────────────────────
+    # No credentials needed on Cloud Run — uses the attached service account.
+    GCP_PROJECT: str = "your-gcp-project"
+    BQ_DATASET: str = "hos_analytics"
+    BQ_TABLE: str = "scan_events"
+
     EXPERT_RELAY_ENABLED: bool = True
     IMAGE_RELAY_ENABLED: bool = False
 
