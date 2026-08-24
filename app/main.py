@@ -12,6 +12,7 @@ from app.api.sunshine_webhook import router as sunshine_router
 from app.api.media_routes import router as media_router
 from app.api.meal_routes import router as meal_router
 from app.api.fatsecret_routes import router as fatsecret_router
+from app.api.product_routes import router as product_router
 from app.services.reminder_scheduler import start_scheduler, stop_scheduler
 from app.services.context_service import ContextService
 from app.core.database import get_supabase
@@ -50,6 +51,7 @@ app.include_router(sunshine_router)   # ready for AMB — wired up when Zendesk 
 app.include_router(media_router)
 app.include_router(meal_router)
 app.include_router(fatsecret_router)
+app.include_router(product_router)
 
 
 @app.get("/health")
@@ -287,6 +289,12 @@ async def chat_message(payload: dict):
 @app.get("/chat", response_class=HTMLResponse)
 async def chat_ui():
     html_path = Path(__file__).parent.parent / "chat.html"
+    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+
+
+@app.get("/shopping", response_class=HTMLResponse)
+async def shopping_assistant():
+    html_path = Path(__file__).parent.parent / "shopping-assistant-demo.html"
     return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
 
 
