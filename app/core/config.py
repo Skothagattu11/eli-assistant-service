@@ -3,13 +3,19 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    # ── Zendesk Sunshine Conversations (Apple Messages for Business) ───────
-    # Create API keys in: Zendesk dashboard → Sunshine Conversations → API Keys
+    # ── Zendesk Sunshine Conversations (kept for reference, not active channel) ─
     SUNSHINE_APP_ID: str = ""
     SUNSHINE_KEY_ID: str = ""
     SUNSHINE_KEY_SECRET: str = ""
-    # Set when creating the webhook in Sunshine dashboard (shared secret / API key)
     SUNSHINE_WEBHOOK_SECRET: str = ""
+
+    # ── Sinch Conversation API (active Apple Messages for Business channel) ───
+    # Sign up at sinch.com → Conversation API → create app with APPLEBC channel
+    SINCH_PROJECT_ID: str = ""
+    SINCH_KEY_ID: str = ""
+    SINCH_KEY_SECRET: str = ""
+    SINCH_APP_ID: str = ""
+    SINCH_WEBHOOK_SECRET: str = ""
 
     # ── SendBlue (expert relay) ────────────────────────────────────────────
     SENDBLUE_API_KEY: str = ""

@@ -12,7 +12,7 @@ from app.crud.activations import get_active_activations, update_last_reminder_se
 from app.crud.sessions import get_session, save_session
 from app.services.context_service import ContextService, UserContext
 from app.services.gemini_client import get_client, make_config, FLASH
-from app.services.sunshine_client import get_sunshine_client
+from app.services.sinch_client import get_sinch_client
 
 logger = structlog.get_logger(__name__)
 _scheduler = AsyncIOScheduler()
@@ -405,7 +405,7 @@ def _parse_hhmm(time_str: str) -> Optional[int]:
 async def _run_reminders():
     """Called every 5 minutes. Sends due task reminders and morning briefs."""
     db = get_supabase()
-    sunshine = get_sunshine_client() if settings.SUNSHINE_APP_ID else None
+    sunshine = get_sinch_client() if settings.SINCH_APP_ID else None
     today = date.today().isoformat()
     from datetime import timedelta
     yesterday = (date.today() - timedelta(days=1)).isoformat()

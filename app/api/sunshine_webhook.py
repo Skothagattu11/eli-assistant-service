@@ -153,37 +153,50 @@ async def _handle_media(user_id: str, media_url: str, media_type: str,
     logger.info(f"{label} analyzed via iMessage", user_id=user_id, calories=cal)
 
 
-def _verify_signature(raw_body: bytes, signature_header: str) -> bool:
+def _verify_signature(raw_body: bytes, signature_header: str,
+                       zd_sig: str = "", zd_ts: str = "") -> bool:
     """
-    Sunshine sends X-Api-Key matching the webhook secret,
-    OR an HMAC-SHA256 signature in X-Smooch-Webhooks-Signature.
-    We support both — whichever is configured.
+    Supports three Zendesk/Sunshine webhook signature formats:
+    1. x-api-key: simple match against secret (old Smooch)
+    2. x-smooch-webhooks-signature: "sha256=<hex>" HMAC (Sunshine v2)
+    3. x-zendesk-webhook-signature: base64(HMAC-SHA256(timestamp+body)) (Conversations API)
     """
+    import base64
     secret = settings.SUNSHINE_WEBHOOK_SECRET
     if not secret:
-        return True  # No secret configured — skip verification (dev only)
+        return True  # dev only
 
-    # Simple API key check
-    if signature_header == secret:
+    if signature_header and signature_header == secret:
         return True
 
-    # HMAC-SHA256 check (Sunshine v2 signature format)
-    mac = hmac.new(secret.encode(), raw_body, hashlib.sha256)
-    expected = "sha256=" + mac.hexdigest()
-    return hmac.compare_digest(expected, signature_header)
+    if signature_header:
+        mac = hmac.new(secret.encode(), raw_body, hashlib.sha256)
+        expected = "sha256=" + mac.hexdigest()
+        if hmac.compare_digest(expected, signature_header):
+            return True
+
+    if zd_sig and zd_ts:
+        mac2 = hmac.new(secret.encode(), (zd_ts + raw_body.decode("utf-8", errors="replace")).encode(), hashlib.sha256)
+        expected2 = base64.b64encode(mac2.digest()).decode()
+        if hmac.compare_digest(expected2, zd_sig):
+            return True
+
+    return False
 
 
 @router.post("/webhooks/sunshine/inbound")
 async def sunshine_inbound(request: Request):
     raw_body = await request.body()
 
-    # Verify webhook authenticity
+    # Verify webhook authenticity — support old Smooch headers and new Conversations API header
     sig = (
         request.headers.get("x-api-key")
         or request.headers.get("x-smooch-webhooks-signature")
         or ""
     )
-    if not _verify_signature(raw_body, sig):
+    zd_sig = request.headers.get("x-zendesk-webhook-signature", "")
+    zd_ts = request.headers.get("x-zendesk-webhook-signature-timestamp", "")
+    if not _verify_signature(raw_body, sig, zd_sig=zd_sig, zd_ts=zd_ts):
         logger.warning("Sunshine webhook signature mismatch")
         raise HTTPException(status_code=401, detail="Invalid signature")
 
