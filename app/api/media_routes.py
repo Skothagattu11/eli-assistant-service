@@ -348,18 +348,25 @@ async def voice_meal_log(
     config = make_config(json_mode=True, temperature=0, max_tokens=4096)
 
     try:
-        response, existing_meals = await asyncio.gather(
-            client.aio.models.generate_content(
-                model=FLASH,
-                contents=[
-                    _VOICE_MEAL_PROMPT,
-                    types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
-                ],
-                config=config,
+        response, existing_meals = await asyncio.wait_for(
+            asyncio.gather(
+                client.aio.models.generate_content(
+                    model=FLASH,
+                    contents=[
+                        _VOICE_MEAL_PROMPT,
+                        types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+                    ],
+                    config=config,
+                ),
+                _fetch_meals_safe(user_id, date_str, auth_token),
             ),
-            _fetch_meals_safe(user_id, date_str, auth_token),
+            timeout=25.0,
         )
         parsed = extract_json(response.text)
+    except asyncio.TimeoutError:
+        logger.warning("Voice meal timeout", user_id=user_id)
+        background_tasks.add_task(_save_history, user_id, "[voice meal]", "[analysis timed out]")
+        return {"status": "error", "reply": "Audio analysis took too long — try again in a moment."}
     except Exception as e:
         logger.warning("Voice meal parse failed", user_id=user_id, error=str(e))
         background_tasks.add_task(_save_history, user_id, "[voice meal]", "[analysis failed]")
@@ -421,18 +428,25 @@ async def photo_meal_log(
     user_text = f"[photo meal]{' — ' + caption if caption else ''}"
 
     try:
-        response, existing_meals = await asyncio.gather(
-            client.aio.models.generate_content(
-                model=FLASH,
-                contents=[
-                    prompt,
-                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-                ],
-                config=config,
+        response, existing_meals = await asyncio.wait_for(
+            asyncio.gather(
+                client.aio.models.generate_content(
+                    model=FLASH,
+                    contents=[
+                        prompt,
+                        types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                    ],
+                    config=config,
+                ),
+                _fetch_meals_safe(user_id, date_str, auth_token),
             ),
-            _fetch_meals_safe(user_id, date_str, auth_token),
+            timeout=20.0,
         )
         parsed = extract_json(response.text)
+    except asyncio.TimeoutError:
+        logger.warning("Photo meal timeout", user_id=user_id)
+        background_tasks.add_task(_save_history, user_id, user_text, "[analysis timed out]")
+        return {"status": "error", "reply": "Analysis took too long — try again in a moment."}
     except Exception as e:
         logger.warning("Photo meal parse failed", user_id=user_id, error=str(e))
         background_tasks.add_task(_save_history, user_id, user_text, "[analysis failed]")
@@ -515,8 +529,10 @@ async def extract_label(
     # thinking_budget=0: these are strict-JSON extractions, and thinking
     # tokens come out of max_output_tokens - a photo that provoked a long
     # deliberation truncated the JSON mid-object and the parse failed.
+    # max_tokens=512: the label JSON is ~200-300 tokens; 4096 reserved headroom
+    # that Vertex held open and never used.
     config = make_config(
-        json_mode=True, temperature=0, max_tokens=4096, thinking_budget=0
+        json_mode=True, temperature=0, max_tokens=512, thinking_budget=0
     )
 
     started = datetime.now(timezone.utc)
@@ -601,8 +617,10 @@ async def estimate_item(
     # thinking_budget=0: these are strict-JSON extractions, and thinking
     # tokens come out of max_output_tokens - a photo that provoked a long
     # deliberation truncated the JSON mid-object and the parse failed.
+    # max_tokens=512: the item-estimate JSON is ~200-300 tokens; tighter budget
+    # avoids Vertex holding 4096-token headroom open.
     config = make_config(
-        json_mode=True, temperature=0, max_tokens=4096, thinking_budget=0
+        json_mode=True, temperature=0, max_tokens=512, thinking_budget=0
     )
 
     started = datetime.now(timezone.utc)
