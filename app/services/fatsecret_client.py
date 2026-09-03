@@ -36,13 +36,15 @@ from app.core.config import settings
 
 logger = structlog.get_logger(__name__)
 
-TOKEN_URL        = "https://oauth.fatsecret.com/connect/token"
-BARCODE_URL      = "https://platform.fatsecret.com/rest/food/barcode/find-by-id/v2"
-SEARCH_URL       = "https://platform.fatsecret.com/rest/foods/search/v5"
-AUTOCOMPLETE_URL = "https://platform.fatsecret.com/rest/food/autocomplete/v2"
-CATEGORIES_URL   = "https://platform.fatsecret.com/rest/food-categories/v2"
+TOKEN_URL         = "https://oauth.fatsecret.com/connect/token"
+BARCODE_URL       = "https://platform.fatsecret.com/rest/food/barcode/find-by-id/v2"
+SEARCH_URL        = "https://platform.fatsecret.com/rest/foods/search/v5"
+AUTOCOMPLETE_URL  = "https://platform.fatsecret.com/rest/food/autocomplete/v2"
+CATEGORIES_URL    = "https://platform.fatsecret.com/rest/food-categories/v2"
 SUBCATEGORIES_URL = "https://platform.fatsecret.com/rest/food-sub-categories/v2"
-BRANDS_URL       = "https://platform.fatsecret.com/rest/brands/v2"
+BRANDS_URL        = "https://platform.fatsecret.com/rest/brands/v2"
+RECIPE_SEARCH_URL = "https://platform.fatsecret.com/rest/recipes/search/v3"
+RECIPE_URL        = "https://platform.fatsecret.com/rest/recipe/get/v2"
 
 # Single combined scope covers all available endpoints.
 _SCOPE = "premier barcode"
@@ -267,6 +269,57 @@ async def get_subcategories(food_category_id: int, region: str = "US") -> list[s
         subs = [subs]
     _cache_set(key, subs)
     return subs
+
+
+async def search_recipes(
+    query: str,
+    *,
+    page: int = 0,
+    max_results: int = 20,
+) -> dict[str, Any]:
+    """Recipe search via recipes.search.v3 — returns the recipes payload.
+
+    Recipes are always generic (no branded entries), so no region filter is applied.
+    Response shape: {"recipe": [...], "page_number": "0", "total_results": "..."}
+    Each recipe includes recipe_id, recipe_name, recipe_nutrition (calories/protein/
+    carbohydrate/fat), number_of_servings, grams_per_portion, and recipe_image.
+    """
+    async with httpx.AsyncClient() as client:
+        token = await _get_token(client)
+        resp = await client.get(
+            RECIPE_SEARCH_URL,
+            params={
+                "search_expression": query,
+                "page_number": page,
+                "max_results": min(max_results, 50),
+                "format": "json",
+            },
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10.0,
+        )
+        payload = resp.json()
+
+    _check_error(payload)
+    return payload.get("recipes") or {}
+
+
+async def get_recipe(recipe_id: str) -> Optional[dict[str, Any]]:
+    """Full recipe detail via recipe.get.v2 — includes ingredients + nutrition."""
+    async with httpx.AsyncClient() as client:
+        token = await _get_token(client)
+        resp = await client.get(
+            RECIPE_URL,
+            params={"recipe_id": recipe_id, "format": "json"},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10.0,
+        )
+        payload = resp.json()
+
+    if isinstance(payload.get("error"), dict) and payload["error"].get("code") == 211:
+        return None
+    _check_error(payload)
+    recipe = payload.get("recipe")
+    return recipe if isinstance(recipe, dict) else None
 
 
 async def get_brands(

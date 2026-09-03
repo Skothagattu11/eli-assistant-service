@@ -121,6 +121,42 @@ async def get_subcategories(category_id: int, region: str = Query("US")):
         raise HTTPException(status_code=500, detail="Subcategories fetch failed")
 
 
+@router.get("/recipes/search")
+async def search_recipes(
+    q: str = Query(..., min_length=2),
+    page: int = Query(0, ge=0),
+    max_results: int = Query(20, ge=1, le=50),
+):
+    if not fs.is_configured():
+        raise _unavailable()
+    try:
+        result = await fs.search_recipes(q, page=page, max_results=max_results)
+        return {"status": "ok", "result": result}
+    except fs.FatSecretUnavailable as e:
+        logger.error("fatsecret recipe search unavailable", q=q, error=str(e))
+        raise HTTPException(status_code=502, detail=str(e))
+    except Exception as e:
+        logger.error("fatsecret recipe search error", q=q, error=str(e))
+        raise HTTPException(status_code=500, detail="Recipe search failed")
+
+
+@router.get("/recipe/{recipe_id}")
+async def get_recipe(recipe_id: str):
+    if not fs.is_configured():
+        raise _unavailable()
+    try:
+        recipe = await fs.get_recipe(recipe_id)
+        if recipe is None:
+            return {"found": False}
+        return {"found": True, "recipe": recipe}
+    except fs.FatSecretUnavailable as e:
+        logger.error("fatsecret recipe unavailable", recipe_id=recipe_id, error=str(e))
+        raise HTTPException(status_code=502, detail=str(e))
+    except Exception as e:
+        logger.error("fatsecret recipe error", recipe_id=recipe_id, error=str(e))
+        raise HTTPException(status_code=500, detail="Recipe fetch failed")
+
+
 @router.get("/brands")
 async def get_brands(
     starts_with: str = Query(..., min_length=1, max_length=1),
