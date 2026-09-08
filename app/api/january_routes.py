@@ -36,6 +36,39 @@ class GlucoseEstimateRequest(BaseModel):
     foods: list[dict]  # [{food_id, serving_id, quantity}]
 
 
+_HEIGHT_UNITS = {"ft/in": "in", "in": "in", "cm": "cm"}
+_WEIGHT_UNITS = {"lbs": "lb", "lb": "lb", "kg": "kg"}
+
+
+def _profile_from_onboarding(data: Optional[dict]) -> Optional[dict]:
+    """user_profiles.onboarding_data → January profile, or None.
+
+    Onboarding stores height as total inches when height_unit is "ft/in".
+    January accepts in/cm and lb/kg natively, so units pass through unconverted.
+    """
+    if not data:
+        return None
+    sex = (data.get("gender") or "").lower()
+    height_unit = _HEIGHT_UNITS.get((data.get("height_unit") or "").lower())
+    weight_unit = _WEIGHT_UNITS.get((data.get("weight_unit") or "").lower())
+    try:
+        age = int(data.get("age"))
+        height = float(data.get("height"))
+        weight = float(data.get("weight"))
+    except (TypeError, ValueError):
+        return None
+    if not age or sex not in ("male", "female") or not height or not weight \
+            or not height_unit or not weight_unit:
+        return None
+    return {
+        "age": age,
+        "sex": sex,
+        "height": {"value": height, "unit": height_unit},
+        "weight": {"value": weight, "unit": weight_unit},
+        "activity_level": "moderately_active",
+    }
+
+
 def _build_profile(row: Optional[dict]) -> Optional[dict]:
     """user_nutrition_goals row → January GlucoseUserProfile, or None."""
     if not row:
@@ -65,7 +98,15 @@ def _fetch_profile(user_id: str) -> Optional[dict]:
                  .eq("user_id", user_id)
                  .order("updated_at", desc=True)
                  .limit(1).execute())
-        return _build_profile(res.data[0] if res.data else None)
+        profile = _build_profile(res.data[0] if res.data else None)
+        if profile:
+            return profile
+        ob = (db.table("user_profiles")
+                .select("onboarding_data")
+                .eq("user_id", user_id)
+                .limit(1).execute())
+        data = ob.data[0].get("onboarding_data") if ob.data else None
+        return _profile_from_onboarding(data)
     except Exception as e:
         logger.warning("glucose: profile fetch failed", user_id=user_id,
                        error=str(e))

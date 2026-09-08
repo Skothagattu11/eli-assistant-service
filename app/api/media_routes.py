@@ -448,6 +448,7 @@ async def photo_meal_log(
     # January AI first when configured — it returns catalog food ids that
     # enable glucose prediction. Any failure (credits, timeout, 5xx) falls
     # through to the Gemini path below, which is byte-for-byte the old code.
+    # Budget: 10s January + 30s Gemini fallback fits the app's 40s receive timeout.
     if jan.is_configured():
         try:
             analysis, existing_meals = await asyncio.wait_for(
@@ -455,7 +456,7 @@ async def photo_meal_log(
                     jan.analyze_image(image_bytes, mime_type),
                     _fetch_meals_safe(user_id, date_str, auth_token),
                 ),
-                timeout=20.0,
+                timeout=10.0,
             )
             if analysis.get("detections"):
                 parsed = jan.analysis_to_meal(
