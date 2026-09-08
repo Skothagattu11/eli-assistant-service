@@ -17,6 +17,7 @@ from fastapi import APIRouter, BackgroundTasks, File, Form, Header, UploadFile
 from google.genai import types
 
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH
+from app.services import january_client as jan
 from app.core.database import get_supabase, get_user_local_date
 from app.core.config import settings
 from app.crud.sessions import append_exchange
@@ -33,6 +34,23 @@ def _today(user_id: str = "") -> str:
         date_str, _ = get_user_local_date(user_id)
         return date_str
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _meal_type_from_hour(user_id: str) -> str:
+    """January analysis has no meal_type; infer from user-local hour."""
+    try:
+        from zoneinfo import ZoneInfo
+        _, tz_name = get_user_local_date(user_id)
+        hour = datetime.now(ZoneInfo(tz_name)).hour
+    except Exception:
+        hour = datetime.now(timezone.utc).hour
+    if hour < 11:
+        return "breakfast"
+    if hour < 14:
+        return "lunch"
+    if hour < 17:
+        return "snack"
+    return "dinner"
 
 
 def _save_history(user_id: str, user_text: str, reply_text: str) -> None:
@@ -427,6 +445,46 @@ async def photo_meal_log(
 
     user_text = f"[photo meal]{' — ' + caption if caption else ''}"
 
+    # January AI first when configured — it returns catalog food ids that
+    # enable glucose prediction. Any failure (credits, timeout, 5xx) falls
+    # through to the Gemini path below, which is byte-for-byte the old code.
+    if jan.is_configured():
+        try:
+            analysis, existing_meals = await asyncio.wait_for(
+                asyncio.gather(
+                    jan.analyze_image(image_bytes, mime_type),
+                    _fetch_meals_safe(user_id, date_str, auth_token),
+                ),
+                timeout=20.0,
+            )
+            if analysis.get("detections"):
+                parsed = jan.analysis_to_meal(
+                    analysis, meal_type=_meal_type_from_hour(user_id))
+                meal_type = parsed["meal_type"]
+                conflict = _conflict_from_meals(existing_meals, meal_type)
+                logger.info("Photo meal analyzed (january)", user_id=user_id,
+                            meal_type=meal_type, items=len(parsed["items"]),
+                            has_conflict=bool(conflict))
+                reply_text = _format_nutrition_reply(parsed)
+                background_tasks.add_task(_save_history, user_id, user_text,
+                                          reply_text)
+                return {
+                    "status": "analyzed",
+                    "meal": parsed,
+                    "meal_type": meal_type,
+                    "conflict": conflict,
+                    "caption": caption,
+                    "source": "january_ai",
+                }
+            logger.info("january returned no detections — falling back to gemini",
+                        user_id=user_id)
+        except (jan.JanuaryUnavailable, asyncio.TimeoutError) as e:
+            logger.warning("january photo analysis unavailable, using gemini",
+                           user_id=user_id, error=str(e))
+        except Exception as e:
+            logger.warning("january photo analysis failed, using gemini",
+                           user_id=user_id, error=str(e))
+
     try:
         response, existing_meals = await asyncio.wait_for(
             asyncio.gather(
@@ -472,6 +530,7 @@ async def photo_meal_log(
         "meal_type": meal_type,
         "conflict": conflict,
         "caption": caption,
+        "source": "gemini",
     }
 
 
