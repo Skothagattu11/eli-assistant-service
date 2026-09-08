@@ -440,7 +440,7 @@ async def photo_meal_log(
                 ),
                 _fetch_meals_safe(user_id, date_str, auth_token),
             ),
-            timeout=20.0,
+            timeout=30.0,
         )
         parsed = extract_json(response.text)
     except asyncio.TimeoutError:
