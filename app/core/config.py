@@ -26,6 +26,7 @@ class Settings(BaseSettings):
 
     SUPABASE_URL: str = ""
     SUPABASE_KEY: str = ""
+    SUPABASE_SERVICE_KEY: str = ""   # service-role key; preferred by get_supabase() when set
 
     ANTHROPIC_API_KEY: str = ""
 

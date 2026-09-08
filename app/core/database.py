@@ -9,7 +9,11 @@ _client: Client | None = None
 def get_supabase() -> Client:
     global _client
     if _client is None:
-        _client = create_client(settings.SUPABASE_URL, settings.SUPABASE_KEY)
+        # Server-side service: prefer the service-role key so RLS-protected
+        # tables (e.g. user_nutrition_goals) are readable. Falls back to the
+        # anon key when no service key is configured.
+        key = settings.SUPABASE_SERVICE_KEY or settings.SUPABASE_KEY
+        _client = create_client(settings.SUPABASE_URL, key)
     return _client
 
 
