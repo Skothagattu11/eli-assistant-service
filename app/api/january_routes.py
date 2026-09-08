@@ -5,6 +5,7 @@ one January credit per tap. Prediction needs a user profile (age, sex,
 height, weight) which lives in user_nutrition_goals; users without one
 get {"status": "unavailable"} and the app hides the button.
 """
+import asyncio
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -74,10 +75,12 @@ def _fetch_profile(user_id: str) -> Optional[dict]:
 async def _predict(user_id: str, foods: list) -> dict:
     if not jan.is_configured():
         return {"status": "unavailable", "reason": "not_configured"}
-    profile = _fetch_profile(user_id)
+    profile, (_, tz_name) = await asyncio.gather(
+        asyncio.to_thread(_fetch_profile, user_id),
+        asyncio.to_thread(get_user_local_date, user_id),
+    )
     if profile is None:
         return {"status": "unavailable", "reason": "profile_incomplete"}
-    _, tz_name = get_user_local_date(user_id)
     start = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         pred = await jan.predict_glucose(profile, foods, start, tz_name)
