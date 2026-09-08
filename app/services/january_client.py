@@ -105,3 +105,71 @@ def analysis_to_meal(result: dict, meal_type: str) -> dict:
         "notes": result.get("meal_name") or "",
         "january_foods": january_foods,
     }
+
+
+# ── HTTP calls ───────────────────────────────────────────────────────────────
+
+def _raise_if_refused(resp: httpx.Response) -> None:
+    if resp.status_code in (401, 403, 429):
+        try:
+            code = resp.json().get("code", "")
+        except Exception:
+            code = ""
+        raise JanuaryUnavailable(f"January refused ({resp.status_code} {code})")
+    resp.raise_for_status()
+
+
+async def _request(method: str, path: str, *,
+                   client: Optional[httpx.AsyncClient] = None,
+                   timeout: float = 10.0, **kwargs) -> httpx.Response:
+    if client is not None:
+        return await client.request(method, path, **kwargs)
+    async with httpx.AsyncClient(
+        base_url=BASE, headers=_headers(), timeout=timeout
+    ) as c:
+        return await c.request(method, path, **kwargs)
+
+
+async def analyze_image(image_bytes: bytes, mime_type: str,
+                        client: Optional[httpx.AsyncClient] = None) -> dict:
+    """POST a food photo; returns the raw FoodAnalysisResult."""
+    b64 = base64.b64encode(image_bytes).decode()
+    resp = await _request(
+        "POST", "/v1.2/food-analysis/image",
+        json={"image": f"data:{mime_type};base64,{b64}"},
+        client=client, timeout=15.0,
+        headers=_headers() if client is not None else None,
+    )
+    _raise_if_refused(resp)
+    return resp.json()
+
+
+async def search_foods(query: str, limit: int = 15,
+                       client: Optional[httpx.AsyncClient] = None) -> list:
+    resp = await _request(
+        "GET", "/v1.2/foods",
+        params={"query": query, "limit": limit},
+        client=client,
+        headers=_headers() if client is not None else None,
+    )
+    _raise_if_refused(resp)
+    return resp.json().get("items") or []
+
+
+async def predict_glucose(user_profile: dict, foods: list, start_time: str,
+                          timezone_name: str,
+                          client: Optional[httpx.AsyncClient] = None) -> dict:
+    """Predict the 2-hour glucose curve for a meal of catalog foods."""
+    resp = await _request(
+        "POST", "/v1.2/glucose/predictions",
+        json={
+            "user_profile": user_profile,
+            "foods": foods,
+            "start_time": start_time,
+            "timezone": timezone_name,
+        },
+        client=client, timeout=20.0,
+        headers=_headers() if client is not None else None,
+    )
+    _raise_if_refused(resp)
+    return resp.json()

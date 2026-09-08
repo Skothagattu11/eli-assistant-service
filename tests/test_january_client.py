@@ -1,4 +1,13 @@
-from app.services.january_client import nutrients_to_macros, analysis_to_meal
+import json
+
+import httpx
+import pytest
+
+from app.services import january_client
+from app.services.january_client import (
+    JanuaryUnavailable, analyze_image, predict_glucose, search_foods,
+    nutrients_to_macros, analysis_to_meal,
+)
 
 
 def test_nutrients_to_macros_maps_january_vocabulary():
@@ -75,3 +84,91 @@ def test_analysis_to_meal_builds_meal_dict_and_january_foods():
     assert meal["january_foods"] == [
         {"food_id": "70379835", "serving_id": "34237662", "quantity": 1}
     ]
+
+
+# ── HTTP tests ───────────────────────────────────────────────────────────────
+
+
+def _mock_client(handler):
+    return httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url=january_client.BASE,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _fake_key(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.january_client.settings.JANUARY_API_KEY", "sk-test"
+    )
+
+
+@pytest.mark.asyncio
+async def test_analyze_image_posts_base64_data_uri():
+    captured = {}
+
+    def handler(request):
+        captured["path"] = request.url.path
+        captured["body"] = json.loads(request.content)
+        captured["auth"] = request.headers.get("authorization")
+        return httpx.Response(200, json={
+            "meal_name": "Lunch", "total_nutrients": {}, "detections": []})
+
+    async with _mock_client(handler) as c:
+        result = await analyze_image(b"\xff\xd8fake", "image/jpeg", client=c)
+
+    assert captured["path"] == "/v1.2/food-analysis/image"
+    assert captured["body"]["image"].startswith("data:image/jpeg;base64,")
+    assert captured["auth"] == "Bearer sk-test"
+    assert result["meal_name"] == "Lunch"
+
+
+@pytest.mark.asyncio
+async def test_analyze_image_raises_on_credit_exhaustion():
+    def handler(request):
+        return httpx.Response(429, json={
+            "code": "credit_limit_exceeded", "message": "spent"})
+
+    async with _mock_client(handler) as c:
+        with pytest.raises(JanuaryUnavailable):
+            await analyze_image(b"x", "image/jpeg", client=c)
+
+
+@pytest.mark.asyncio
+async def test_search_foods_returns_items():
+    def handler(request):
+        assert request.url.path == "/v1.2/foods"
+        assert request.url.params["query"] == "banana"
+        return httpx.Response(200, json={"items": [
+            {"id": "1", "name": "Banana", "glycemic_index": 51}]})
+
+    async with _mock_client(handler) as c:
+        items = await search_foods("banana", client=c)
+    assert items[0]["glycemic_index"] == 51
+
+
+@pytest.mark.asyncio
+async def test_predict_glucose_sends_full_request():
+    captured = {}
+
+    def handler(request):
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "points": [{"minutes": 0, "value": 95}],
+            "impact_score": "low",
+            "chart": {"min": 70, "max": 140}})
+
+    profile = {"age": 42, "sex": "female",
+               "height": {"value": 168, "unit": "cm"},
+               "weight": {"value": 68, "unit": "kg"},
+               "activity_level": "moderately_active"}
+    foods = [{"food_id": "1", "serving_id": "2", "quantity": 1}]
+
+    async with _mock_client(handler) as c:
+        pred = await predict_glucose(
+            profile, foods, "2026-09-08T12:00:00Z", "America/New_York", client=c)
+
+    assert captured["body"]["user_profile"]["age"] == 42
+    assert captured["body"]["timezone"] == "America/New_York"
+    assert captured["body"]["foods"] == foods
+    assert pred["impact_score"] == "low"
