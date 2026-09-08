@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     FATSECRET_CLIENT_ID: str = ""
     FATSECRET_CLIENT_SECRET: str = ""
 
+    # ── January AI Nutrition Intelligence API ─────────────────────────────────
+    # sk- partner API key, backend-only (never ships in the app bundle).
+    # Empty = January disabled everywhere; photo-meal uses pure Gemini.
+    JANUARY_API_KEY: str = ""
+
     # ── BigQuery scan analytics ────────────────────────────────────────────────
     # No credentials needed on Cloud Run — uses the attached service account.
     GCP_PROJECT: str = "your-gcp-project"
