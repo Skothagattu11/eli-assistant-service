@@ -445,11 +445,16 @@ async def photo_meal_log(
 
     user_text = f"[photo meal]{' — ' + caption if caption else ''}"
 
-    # January AI first when configured — it returns catalog food ids that
-    # enable glucose prediction. Any failure (credits, timeout, 5xx) falls
-    # through to the Gemini path below, which is byte-for-byte the old code.
-    # Budget: 10s January + 30s Gemini fallback fits the app's 40s receive timeout.
-    if jan.is_configured():
+    # January AI first when the photo path is enabled — it returns catalog food
+    # ids that enable glucose prediction. Any failure (credits, timeout, 5xx)
+    # falls through to the Gemini path below, which is byte-for-byte the old
+    # code. Budget: 10s January + 30s Gemini fallback fits the app's 40s
+    # receive timeout.
+    #
+    # photo_enabled(), not is_configured(): this is the one January call that
+    # sends user images, so it waits on JANUARY_PHOTO_ENABLED rather than
+    # riding along with the key that turns on text search.
+    if jan.photo_enabled():
         try:
             analysis, existing_meals = await asyncio.wait_for(
                 asyncio.gather(

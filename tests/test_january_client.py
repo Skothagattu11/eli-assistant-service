@@ -172,3 +172,34 @@ async def test_predict_glucose_sends_full_request():
     assert captured["body"]["timezone"] == "America/New_York"
     assert captured["body"]["foods"] == foods
     assert pred["impact_score"] == "low"
+
+
+# ── Photo gating ─────────────────────────────────────────────────────────────
+#
+# The key alone used to enable every January call including the image upload,
+# so switching on food search silently started sending user meal photos to a
+# third party. These pin the two switches apart.
+
+def test_search_is_enabled_by_the_key_alone(monkeypatch):
+    monkeypatch.setattr(january_client.settings, "JANUARY_API_KEY", "sk-test")
+    monkeypatch.setattr(january_client.settings, "JANUARY_PHOTO_ENABLED", False)
+    assert january_client.is_configured() is True
+
+
+def test_photo_stays_off_when_only_the_key_is_set(monkeypatch):
+    monkeypatch.setattr(january_client.settings, "JANUARY_API_KEY", "sk-test")
+    monkeypatch.setattr(january_client.settings, "JANUARY_PHOTO_ENABLED", False)
+    assert january_client.photo_enabled() is False
+
+
+def test_photo_needs_both_the_key_and_the_flag(monkeypatch):
+    monkeypatch.setattr(january_client.settings, "JANUARY_API_KEY", "sk-test")
+    monkeypatch.setattr(january_client.settings, "JANUARY_PHOTO_ENABLED", True)
+    assert january_client.photo_enabled() is True
+
+
+def test_photo_flag_alone_does_nothing_without_a_key(monkeypatch):
+    monkeypatch.setattr(january_client.settings, "JANUARY_API_KEY", "")
+    monkeypatch.setattr(january_client.settings, "JANUARY_PHOTO_ENABLED", True)
+    assert january_client.photo_enabled() is False
+    assert january_client.is_configured() is False

@@ -32,7 +32,19 @@ class JanuaryUnavailable(Exception):
 
 
 def is_configured() -> bool:
+    """Whether January can be called at all — search, glucose estimate."""
     return bool(settings.JANUARY_API_KEY)
+
+
+def photo_enabled() -> bool:
+    """Whether a user's meal photo may be sent to January.
+
+    Deliberately stricter than [is_configured]. The key alone used to gate the
+    image path too, so enabling food search silently started uploading photos
+    to a third party — a decision that belongs to whoever verified the
+    retention terms, not to whoever wanted search.
+    """
+    return is_configured() and settings.JANUARY_PHOTO_ENABLED
 
 
 def _headers() -> dict:

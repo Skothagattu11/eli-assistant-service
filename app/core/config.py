@@ -53,6 +53,18 @@ class Settings(BaseSettings):
     # Empty = January disabled everywhere; photo-meal uses pure Gemini.
     JANUARY_API_KEY: str = ""
 
+    # Photo analysis is gated separately from search and glucose estimate.
+    #
+    # A single key switched on all three, including uploading a user's meal
+    # photo to January — so turning on food search meant shipping images to a
+    # third party as a side effect. The retention terms for our tier are the
+    # open question, and they only concern images, so the image path is the
+    # only thing that needs to wait on them.
+    #
+    # Off by default: the safe state is the one you get by forgetting to set
+    # something. Set to true only once retention is confirmed.
+    JANUARY_PHOTO_ENABLED: bool = False
+
     # ── BigQuery scan analytics ────────────────────────────────────────────────
     # No credentials needed on Cloud Run — uses the attached service account.
     GCP_PROJECT: str = "your-gcp-project"
