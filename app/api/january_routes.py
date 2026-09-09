@@ -35,6 +35,35 @@ class GlucoseEstimateRequest(BaseModel):
     user_id: str
     foods: list[dict]  # [{food_id, serving_id, quantity}]
 
+    # A one-off "what if" profile, used for this prediction and not stored.
+    #
+    # The app lets someone adjust weight or add a condition on the curve itself
+    # to see what changes, and those edits are deliberately temporary — they
+    # only become the saved profile when the user asks for that explicitly. So
+    # the override has to travel with the request; there is nowhere else for it
+    # to live.
+    #
+    # Merged over the stored profile rather than replacing it, so the client
+    # sends only what it changed and cannot accidentally drop a field January
+    # requires.
+    profile_override: Optional[dict] = None
+
+
+# January validates this set strictly — anything else is a hard 400, not a
+# silently ignored field. Verified against the API: type_2_diabetes raises a
+# banana's predicted peak from 105.6 to 124.6 mg/dL, so these genuinely change
+# the curve rather than being decoration.
+_ALLOWED_CONDITIONS = {"type_2_diabetes", "prediabetes"}
+
+
+def _clean_conditions(raw) -> list:
+    """Keep only conditions January accepts, so a stale or hand-edited profile
+    cannot turn every prediction into a 400."""
+    if not isinstance(raw, list):
+        return []
+    return [c for c in raw
+            if isinstance(c, str) and c.lower() in _ALLOWED_CONDITIONS]
+
 
 _HEIGHT_UNITS = {"ft/in": "in", "in": "in", "cm": "cm"}
 _WEIGHT_UNITS = {"lbs": "lb", "lb": "lb", "kg": "kg"}
@@ -60,12 +89,14 @@ def _profile_from_onboarding(data: Optional[dict]) -> Optional[dict]:
     if not age or sex not in ("male", "female") or not height or not weight \
             or not height_unit or not weight_unit:
         return None
+    conditions = _clean_conditions(data.get("health_conditions"))
     return {
         "age": age,
         "sex": sex,
         "height": {"value": height, "unit": height_unit},
         "weight": {"value": weight, "unit": weight_unit},
         "activity_level": "moderately_active",
+        **({"health_conditions": conditions} if conditions else {}),
     }
 
 
@@ -88,6 +119,19 @@ def _build_profile(row: Optional[dict]) -> Optional[dict]:
             (row.get("activity_level") or "").lower(), "moderately_active"
         ),
     }
+
+
+def _is_complete(profile: dict) -> bool:
+    """Whether January will accept this profile — the same bar the two
+    builders enforce, applied to a merged one they did not produce."""
+    return bool(
+        profile.get("age")
+        and profile.get("sex") in ("male", "female")
+        and isinstance(profile.get("height"), dict)
+        and profile["height"].get("value")
+        and isinstance(profile.get("weight"), dict)
+        and profile["weight"].get("value")
+    )
 
 
 def _fetch_profile(user_id: str) -> Optional[dict]:
@@ -113,13 +157,28 @@ def _fetch_profile(user_id: str) -> Optional[dict]:
         return None
 
 
-async def _predict(user_id: str, foods: list) -> dict:
+async def _predict(user_id: str, foods: list,
+                   override: Optional[dict] = None) -> dict:
     if not jan.is_configured():
         return {"status": "unavailable", "reason": "not_configured"}
     profile, (_, tz_name) = await asyncio.gather(
         asyncio.to_thread(_fetch_profile, user_id),
         asyncio.to_thread(get_user_local_date, user_id),
     )
+    if override:
+        # An override can complete an otherwise unusable profile — someone
+        # whose stored gender is missing can still get a prediction by
+        # answering on the sheet — so this merges before the completeness
+        # check rather than after.
+        merged = dict(profile or {})
+        merged.update({k: v for k, v in override.items() if v is not None})
+        if "health_conditions" in merged:
+            cleaned = _clean_conditions(merged["health_conditions"])
+            if cleaned:
+                merged["health_conditions"] = cleaned
+            else:
+                merged.pop("health_conditions")
+        profile = merged if _is_complete(merged) else None
     if profile is None:
         return {"status": "unavailable", "reason": "profile_incomplete"}
     start = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -144,7 +203,7 @@ async def glucose_estimate(req: GlucoseEstimateRequest):
     """Glucose curve for January catalog foods (from photo analysis or search)."""
     if not req.foods:
         return {"status": "unavailable", "reason": "no_foods"}
-    return await _predict(req.user_id, req.foods)
+    return await _predict(req.user_id, req.foods, req.profile_override)
 
 
 @router.get("/api/food/january/search")
