@@ -78,12 +78,46 @@ def test_analysis_to_meal_builds_meal_dict_and_january_foods():
     assert len(meal["items"]) == 2
     assert meal["items"][0] == {"name": "Oatmeal", "calories": 300,
                                 "protein_g": 10.0, "carbs_g": 50.0,
-                                "fat_g": 5.0, "fiber_g": 6.0}
+                                "fat_g": 5.0, "fiber_g": 6.0,
+                                "serving_description": "cup"}
     assert meal["notes"] == "Breakfast Bowl"
     # only detections with both food id AND serving id are predictable
     assert meal["january_foods"] == [
         {"food_id": "70379835", "serving_id": "34237662", "quantity": 1}
     ]
+
+
+def test_analysis_to_meal_carries_serving_description_and_grams():
+    """The item the app renders now gets what the serving object already
+    told us — previously discarded, so the UI had only a bare x1 multiplier
+    with nothing to say what "1" actually was."""
+    result = {
+        "total_nutrients": {},
+        "detections": [
+            {
+                "food": {
+                    "id": "1", "name": "Grilled Chicken",
+                    "nutrients": {"calories": {"value": 280, "unit": "kcal"}},
+                    "servings": [
+                        {"id": "s1", "quantity": 2, "unit": "oz",
+                         "weight_grams": 170},
+                    ],
+                },
+            },
+            {  # no unit at all — no serving_description, not "None"
+                "food": {
+                    "id": "2", "name": "Mystery Item",
+                    "nutrients": {"calories": {"value": 100, "unit": "kcal"}},
+                    "servings": [{"id": "s2", "quantity": 1}],
+                },
+            },
+        ],
+    }
+    meal = analysis_to_meal(result, meal_type="lunch")
+    assert meal["items"][0]["serving_description"] == "2 oz"
+    assert meal["items"][0]["serving_grams"] == 170
+    assert "serving_description" not in meal["items"][1]
+    assert "serving_grams" not in meal["items"][1]
 
 
 # ── HTTP tests ───────────────────────────────────────────────────────────────

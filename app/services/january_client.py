@@ -95,9 +95,24 @@ def analysis_to_meal(result: dict, meal_type: str) -> dict:
     for det in result.get("detections") or []:
         food = det.get("food") or {}
         macros = nutrients_to_macros(food.get("nutrients") or {})
-        items.append({"name": food.get("name") or "Unknown item", **macros})
         servings = food.get("servings") or []
         serving = servings[0] if servings else {}
+        # January already tells us the serving size here (it's what
+        # `serving_id`/`quantity` below are keyed off) — it just never made it
+        # into the item the app renders, so "1 cup (240g)" only ever existed
+        # server-side and the UI had nothing but a bare x1/x1.5 multiplier
+        # to show.
+        item = {"name": food.get("name") or "Unknown item", **macros}
+        quantity = serving.get("quantity") or 1
+        unit = serving.get("unit")
+        grams = serving.get("weight_grams")
+        if unit:
+            item["serving_description"] = (
+                f"{quantity} {unit}" if quantity != 1 else str(unit)
+            )
+        if isinstance(grams, (int, float)) and grams > 0:
+            item["serving_grams"] = grams
+        items.append(item)
         if food.get("id") and serving.get("id"):
             january_foods.append({
                 "food_id": food["id"],

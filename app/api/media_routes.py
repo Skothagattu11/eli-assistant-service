@@ -127,7 +127,7 @@ Return ONLY valid JSON — no markdown:
 {
   "meal_type": "breakfast|lunch|dinner|snack",
   "items": [
-    {"name": "food name with estimated portion", "calories": int, "protein_g": float, "carbs_g": float, "fat_g": float, "fiber_g": float}
+    {"name": "food name, no portion or quantity words", "serving_description": "estimated portion, e.g. '1 cup (240g)' or '6 oz'", "calories": int, "protein_g": float, "carbs_g": float, "fat_g": float, "fiber_g": float}
   ],
   "estimated_calories": int,
   "protein_g": float,
@@ -141,6 +141,8 @@ Rules:
 - Each item gets its own macro breakdown using USDA averages
 - estimated_calories / protein_g / carbs_g / fat_g / fiber_g must equal the sum of all items
 - Never return zero macros for visible food
+- serving_description carries the portion size — a gram weight if you can estimate
+  one, otherwise a household measure (cup, slice, piece). name never repeats it.
 - Infer meal_type from the food content (oatmeal → breakfast, burger → lunch/dinner, etc.)"""
 
 _INGREDIENT_PROMPT = """Analyze the ingredients or nutrition label in this photo.
