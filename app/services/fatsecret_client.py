@@ -39,6 +39,7 @@ logger = structlog.get_logger(__name__)
 TOKEN_URL         = "https://oauth.fatsecret.com/connect/token"
 BARCODE_URL       = "https://platform.fatsecret.com/rest/food/barcode/find-by-id/v2"
 SEARCH_URL        = "https://platform.fatsecret.com/rest/foods/search/v5"
+FOOD_URL          = "https://platform.fatsecret.com/rest/food/v4"
 AUTOCOMPLETE_URL  = "https://platform.fatsecret.com/rest/food/autocomplete/v2"
 CATEGORIES_URL    = "https://platform.fatsecret.com/rest/food-categories/v2"
 SUBCATEGORIES_URL = "https://platform.fatsecret.com/rest/food-sub-categories/v2"
@@ -192,6 +193,93 @@ async def search_foods(
 
     _check_error(payload)
     return payload.get("foods_search") or payload.get("foods") or {}
+
+
+# ── Full nutrient detail ─────────────────────────────────────────────────────
+#
+# foods.search only returns one text description per food (its default
+# serving, no fiber field). Evaluating a logged meal against a protocol's
+# fiber/calorie target needs the real per-serving nutrient panel and every
+# serving FatSecret lists for that food — food.get.v4 is the only call that
+# has both.
+
+def _num(serving: dict, key: str) -> Optional[float]:
+    raw = serving.get(key)
+    if raw in (None, ""):
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalise_servings(raw_servings: Any) -> list[dict[str, Any]]:
+    if isinstance(raw_servings, dict):
+        raw_servings = [raw_servings]
+    if not isinstance(raw_servings, list):
+        return []
+
+    parsed = [
+        {
+            "serving_id": s.get("serving_id"),
+            "serving_description": s.get("serving_description"),
+            "is_default": str(s.get("is_default", "0")) == "1",
+            "calories": _num(s, "calories"),
+            "protein_g": _num(s, "protein"),
+            "carbs_g": _num(s, "carbohydrate"),
+            "fat_g": _num(s, "fat"),
+            "fiber_g": _num(s, "fiber"),
+            "sugar_g": _num(s, "sugar"),
+            "sodium_mg": _num(s, "sodium"),
+        }
+        for s in raw_servings
+        if isinstance(s, dict)
+    ]
+
+    default = next((s for s in parsed if s["is_default"]), parsed[0] if parsed else None)
+    base_calories = (default or {}).get("calories")
+    for s in parsed:
+        s["multiplier"] = (
+            round(s["calories"] / base_calories, 3)
+            if s.get("calories") and base_calories
+            else (1.0 if s is default else None)
+        )
+    return parsed
+
+
+async def get_food_detail(food_id: str) -> Optional[dict[str, Any]]:
+    """Full nutrient panel + every listed serving for one food, via food.get.v4.
+
+    Returns None for an unknown food_id (error 106). Nutrition values here
+    are per-serving already — no scaling math needed by the caller beyond
+    picking a serving or applying a multiplier.
+    """
+    async with httpx.AsyncClient() as client:
+        token = await _get_token(client)
+        resp = await client.get(
+            FOOD_URL,
+            params={"food_id": food_id, "format": "json", "flag_default_serving": "true"},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10.0,
+        )
+        payload = resp.json()
+
+    if isinstance(payload.get("error"), dict) and payload["error"].get("code") == 106:
+        return None
+    _check_error(payload)
+
+    food = payload.get("food")
+    if not isinstance(food, dict):
+        return None
+
+    servings = _normalise_servings((food.get("servings") or {}).get("serving"))
+    return {
+        "food_id": food.get("food_id"),
+        "food_name": food.get("food_name"),
+        "food_type": food.get("food_type"),
+        "brand_name": food.get("brand_name"),
+        "servings": servings,
+    }
 
 
 # ── Autocomplete ─────────────────────────────────────────────────────────────

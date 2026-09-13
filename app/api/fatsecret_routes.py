@@ -8,6 +8,7 @@ never touches FatSecret directly.
 Routes:
   GET /api/food/fatsecret/barcode/{barcode}
   GET /api/food/fatsecret/search
+  GET /api/food/fatsecret/food/{food_id}
   GET /api/food/fatsecret/autocomplete
   GET /api/food/fatsecret/categories
   GET /api/food/fatsecret/subcategories/{category_id}
@@ -76,6 +77,25 @@ async def search_foods(
     except Exception as e:
         logger.error("fatsecret search error", q=q, error=str(e))
         raise HTTPException(status_code=500, detail="Search failed")
+
+
+@router.get("/food/{food_id}")
+async def food_detail(food_id: str):
+    """Full nutrient panel (fiber included) and every listed serving for one
+    food — the step between a search result and logging a real quantity."""
+    if not fs.is_configured():
+        raise _unavailable()
+    try:
+        food = await fs.get_food_detail(food_id)
+        if food is None:
+            return {"found": False}
+        return {"found": True, "food": food}
+    except fs.FatSecretUnavailable as e:
+        logger.error("fatsecret food detail unavailable", food_id=food_id, error=str(e))
+        raise HTTPException(status_code=502, detail=str(e))
+    except Exception as e:
+        logger.error("fatsecret food detail error", food_id=food_id, error=str(e))
+        raise HTTPException(status_code=500, detail="Food detail lookup failed")
 
 
 @router.get("/autocomplete")
