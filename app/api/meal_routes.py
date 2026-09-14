@@ -311,7 +311,17 @@ async def ingredient_concerns(
         return {"ingredients_of_concern": [], "sodium_mg": 0, "saturated_fat_g": 0, "sugar_g": 0}
 
     client = get_client()
-    config = make_config(json_mode=True, temperature=0)
+    # thinking_budget=0: gemini-2.5-flash thinks by default, and those tokens
+    # draw from the SAME max_output_tokens budget as the visible JSON — a
+    # short 2-3 ingredient list stayed under budget, but longer recipes
+    # (15-20+ ingredients) silently burned through it on thinking and came
+    # back truncated/empty, which is why this endpoint started returning
+    # empty concerns and null nutrients for anything but the smallest
+    # recipes right after the FLASH_LITE -> FLASH switch. This task is
+    # estimation against a fixed schema, not reasoning that benefits from
+    # thinking. max_tokens raised from the 1024 default since even the
+    # visible JSON for a 20-ingredient recipe can run long.
+    config = make_config(json_mode=True, temperature=0, thinking_budget=0, max_tokens=2048)
     ingredients_text = "\n".join(f"- {i}" for i in req.ingredients)
 
     def _num(v) -> float:
