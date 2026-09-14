@@ -208,27 +208,64 @@ async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Heade
             "conflict": conflict, "existing_by_type": existing_by_type}
 
 
-_CONCERNS_PROMPT = """Review this recipe's ingredient list for items a health-conscious
-eater should know about — high sodium, added/refined sugar, trans fat or
-partially hydrogenated oils, ultra-processed ingredients, excessive
-saturated fat, artificial colors/preservatives, and similar.
+_ALLOWED_CONCERN_PHRASES = {
+    "high sodium",
+    "added sugar",
+    "saturated fat",
+    "trans fat",
+    "refined carbohydrate",
+    "processed ingredient",
+    "artificial color",
+    "artificial preservative",
+}
+
+_CONCERNS_PROMPT = """Review this recipe's ingredient list and flag which of the
+following EXACT categories apply. This is a closed set — do not invent new
+phrases and do not output an ingredient's own name.
+
+ALLOWED PHRASES (use these exact strings, nothing else):
+- "high sodium"
+- "added sugar"
+- "saturated fat"
+- "trans fat"
+- "refined carbohydrate"
+- "processed ingredient"
+- "artificial color"
+- "artificial preservative"
 
 Recipe: {recipe_name}
 Ingredients:
 {ingredients}
 
 Return ONLY valid JSON — no markdown:
-{{"ingredients_of_concern": ["short phrase", ...]}}
+{{"ingredients_of_concern": ["high sodium", ...]}}
 
 Rules:
+- Every entry must be copied verbatim from the ALLOWED PHRASES list above.
+  Never output an ingredient's name (e.g. "feta cheese", "fried eggs") —
+  map it to the category it falls under instead ("saturated fat"), or omit
+  it if none of the categories genuinely apply.
+- A phrase may appear more than once if it's worth attributing to more than
+  one ingredient — that's fine, duplicates are not deduplicated here.
 - Only flag genuine concerns backed by what's actually in the list — never
   invent problems. An empty list is a valid, common answer for a clean recipe.
-- Phrase each entry the way a nutrition label warning would ("high sodium",
-  "added sugar", "saturated fat", "processed ingredient") — 2-4 words, not a
-  sentence.
 - Judge each ingredient by what it typically is, at typical recipe
-  quantities — e.g. "1 cup heavy cream" is high saturated fat; "1 tsp
-  cinnamon" is not."""
+  quantities.
+
+WORKED EXAMPLE
+Ingredients:
+- 1 cup heavy cream
+- 2 chicken breasts
+- 1 tsp cinnamon
+- 1/4 cup soy sauce
+- 1 tbsp brown sugar
+Correct output: {{"ingredients_of_concern": ["saturated fat", "high sodium", "added sugar"]}}
+(heavy cream -> saturated fat; soy sauce -> high sodium; brown sugar -> added
+sugar; chicken breast and cinnamon are not flagged — nothing here maps to a
+category for them.)
+INCORRECT output: {{"ingredients_of_concern": ["heavy cream", "soy sauce", "brown sugar"]}}
+(these are ingredient names, not categories from the allowed list — never do
+this.)"""
 
 
 @router.post("/ingredient-concerns")
@@ -262,7 +299,12 @@ async def ingredient_concerns(
         )
         parsed = extract_json(response.text)
         concerns = parsed.get("ingredients_of_concern", []) if isinstance(parsed, dict) else []
-        concerns = [str(c).strip() for c in concerns if str(c).strip()]
+        # Belt-and-suspenders: drop anything not in the allowed set rather
+        # than trust prompt adherence alone — Flash Lite occasionally still
+        # returns an ingredient's own name instead of mapping it to a
+        # category, and a raw ingredient name here silently fails to move
+        # the client's verdict (MealScoreService matches on these phrases).
+        concerns = [str(c).strip() for c in concerns if str(c).strip() in _ALLOWED_CONCERN_PHRASES]
     except Exception as e:
         logger.warning("meal_routes: ingredient_concerns failed", error=str(e))
         concerns = []
