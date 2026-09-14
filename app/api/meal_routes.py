@@ -219,11 +219,15 @@ _ALLOWED_CONCERN_PHRASES = {
     "artificial preservative",
 }
 
-_CONCERNS_PROMPT = """Review this recipe's ingredient list and flag which of the
-following EXACT categories apply. This is a closed set — do not invent new
-phrases and do not output an ingredient's own name.
+_CONCERNS_PROMPT = """Review this recipe's ingredient list two ways: (1) flag
+which of a closed set of concern categories apply, and (2) estimate the
+TOTAL sodium, saturated fat, and sugar across the whole list given, using
+USDA-average nutrition knowledge for each ingredient at the quantity shown.
 
-ALLOWED PHRASES (use these exact strings, nothing else):
+The quantities given are already scaled to ONE SERVING — estimate totals for
+exactly the list as given, not a larger batch.
+
+ALLOWED CONCERN PHRASES (use these exact strings, nothing else):
 - "high sodium"
 - "added sugar"
 - "saturated fat"
@@ -234,38 +238,56 @@ ALLOWED PHRASES (use these exact strings, nothing else):
 - "artificial preservative"
 
 Recipe: {recipe_name}
-Ingredients:
+Ingredients (per serving):
 {ingredients}
 
 Return ONLY valid JSON — no markdown:
-{{"ingredients_of_concern": ["high sodium", ...]}}
+{{
+  "ingredients_of_concern": ["high sodium", ...],
+  "sodium_mg": number,
+  "saturated_fat_g": number,
+  "sugar_g": number
+}}
 
-Rules:
+Rules for ingredients_of_concern:
 - Every entry must be copied verbatim from the ALLOWED PHRASES list above.
   Never output an ingredient's name (e.g. "feta cheese", "fried eggs") —
   map it to the category it falls under instead ("saturated fat"), or omit
   it if none of the categories genuinely apply.
-- A phrase may appear more than once if it's worth attributing to more than
-  one ingredient — that's fine, duplicates are not deduplicated here.
+- List each applicable category ONCE, even if several ingredients contribute
+  to it — this is a set of concerns for the recipe, not a per-ingredient tally.
 - Only flag genuine concerns backed by what's actually in the list — never
   invent problems. An empty list is a valid, common answer for a clean recipe.
 - Judge each ingredient by what it typically is, at typical recipe
   quantities.
 
+Rules for the numeric estimates:
+- sodium_mg, saturated_fat_g, sugar_g are TOTALS for the whole ingredient
+  list given (one serving), not per-ingredient breakdowns.
+- Use realistic USDA-average values per ingredient at the stated quantity —
+  e.g. 1 tbsp soy sauce ≈ 900mg sodium, 1 tsp salt ≈ 2300mg sodium, 20g
+  cheddar ≈ 4g saturated fat, 1 tbsp honey ≈ 17g sugar.
+- If an ingredient has no meaningful sodium/sat-fat/sugar contribution
+  (herbs, spices, water), treat its contribution as 0 for that nutrient.
+- Round to the nearest whole number for sodium_mg, nearest 0.1 for the
+  gram values. Never omit these fields or return null — estimate your best
+  number even for a clean recipe (small nonzero values are fine and expected).
+
 WORKED EXAMPLE
-Ingredients:
-- 1 cup heavy cream
-- 2 chicken breasts
+Ingredients (per serving):
+- 0.5 cup heavy cream
+- 1 chicken breast
 - 1 tsp cinnamon
-- 1/4 cup soy sauce
-- 1 tbsp brown sugar
-Correct output: {{"ingredients_of_concern": ["saturated fat", "high sodium", "added sugar"]}}
+- 2 tbsp soy sauce
+- 0.5 tbsp brown sugar
+Correct output: {{"ingredients_of_concern": ["saturated fat", "high sodium", "added sugar"], "sodium_mg": 1160, "saturated_fat_g": 11.4, "sugar_g": 6.5}}
 (heavy cream -> saturated fat; soy sauce -> high sodium; brown sugar -> added
 sugar; chicken breast and cinnamon are not flagged — nothing here maps to a
-category for them.)
-INCORRECT output: {{"ingredients_of_concern": ["heavy cream", "soy sauce", "brown sugar"]}}
-(these are ingredient names, not categories from the allowed list — never do
-this.)"""
+category for them. Each concern category appears once even though multiple
+ingredients could touch it.)
+INCORRECT output: {{"ingredients_of_concern": ["heavy cream", "soy sauce", "brown sugar", "saturated fat", "saturated fat"], "sodium_mg": null, ...}}
+(ingredient names instead of categories, duplicate categories, and a missing
+numeric estimate — never do any of this.)"""
 
 
 @router.post("/ingredient-concerns")
@@ -275,18 +297,28 @@ async def ingredient_concerns(
 ):
     """
     Reviews a recipe's ingredient list (no photo, no macro estimation — the
-    caller already has those) and flags anything a health-conscious eater
-    should know about, in the same ingredients_of_concern shape
-    _PHOTO_MEAL_PROMPT already produces — so MealScoreService.score() on the
-    Flutter side consumes this identically to a photographed meal's concerns,
-    no client-side scoring logic duplicated for recipes.
+    caller already has those) and returns both a category-flag list AND real
+    per-serving sodium/saturated-fat/sugar estimates.
+
+    The category list alone used to drive the Flutter verdict by raw string
+    count, which meant any recipe with 2+ flagged ingredients (extremely
+    common — a slice of cheese plus a spoon of mayo both map to "processed
+    ingredient") always landed on "avoid" regardless of actual severity. The
+    numeric fields let the client score against real per-portion thresholds
+    (UK FSA-style bands) instead of a category tally.
     """
     if not req.ingredients:
-        return {"ingredients_of_concern": []}
+        return {"ingredients_of_concern": [], "sodium_mg": 0, "saturated_fat_g": 0, "sugar_g": 0}
 
     client = get_client()
     config = make_config(json_mode=True, temperature=0)
     ingredients_text = "\n".join(f"- {i}" for i in req.ingredients)
+
+    def _num(v) -> float:
+        try:
+            return round(float(v), 2)
+        except (TypeError, ValueError):
+            return 0.0
 
     try:
         response = await client.aio.models.generate_content(
@@ -298,18 +330,37 @@ async def ingredient_concerns(
             config=config,
         )
         parsed = extract_json(response.text)
-        concerns = parsed.get("ingredients_of_concern", []) if isinstance(parsed, dict) else []
+        parsed = parsed if isinstance(parsed, dict) else {}
+        concerns = parsed.get("ingredients_of_concern", [])
         # Belt-and-suspenders: drop anything not in the allowed set rather
         # than trust prompt adherence alone — Flash Lite occasionally still
         # returns an ingredient's own name instead of mapping it to a
         # category, and a raw ingredient name here silently fails to move
-        # the client's verdict (MealScoreService matches on these phrases).
-        concerns = [str(c).strip() for c in concerns if str(c).strip() in _ALLOWED_CONCERN_PHRASES]
+        # the client's verdict (RecipeService matches on these phrases).
+        # Deduped and order-preserved — each category should describe the
+        # recipe once, not once per ingredient that touches it.
+        seen = set()
+        clean_concerns = []
+        for c in concerns:
+            c = str(c).strip()
+            if c in _ALLOWED_CONCERN_PHRASES and c not in seen:
+                seen.add(c)
+                clean_concerns.append(c)
+        concerns = clean_concerns
+        sodium_mg = _num(parsed.get("sodium_mg"))
+        saturated_fat_g = _num(parsed.get("saturated_fat_g"))
+        sugar_g = _num(parsed.get("sugar_g"))
     except Exception as e:
         logger.warning("meal_routes: ingredient_concerns failed", error=str(e))
         concerns = []
+        sodium_mg = saturated_fat_g = sugar_g = None
 
-    return {"ingredients_of_concern": concerns}
+    return {
+        "ingredients_of_concern": concerns,
+        "sodium_mg": sodium_mg,
+        "saturated_fat_g": saturated_fat_g,
+        "sugar_g": sugar_g,
+    }
 
 
 @router.post("/confirm")
