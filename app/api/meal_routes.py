@@ -321,8 +321,19 @@ async def ingredient_concerns(
             return 0.0
 
     try:
+        # FLASH, not FLASH_LITE: this call does real quantitative reasoning
+        # (estimating sodium/sat-fat/sugar mg/g from ingredient quantities),
+        # not just classification. Flash Lite was producing implausibly high,
+        # suspiciously clustered sodium estimates (2500-2800mg for very
+        # different dishes) — a production spot-check found it invented a
+        # large absolute number even for ingredients with no stated quantity
+        # ("Salt" with nothing to anchor to), and was still off even when
+        # given real quantities (0.25 tsp salt read as ~2500mg vs a realistic
+        # ~800-1500mg). Flash's stronger reasoning is worth the small
+        # cost/latency increase for a number that directly drives the
+        # AVOID/CAUTION verdict split.
         response = await client.aio.models.generate_content(
-            model=FLASH_LITE,
+            model=FLASH,
             contents=_CONCERNS_PROMPT.format(
                 recipe_name=req.recipe_name or "Recipe",
                 ingredients=ingredients_text,
