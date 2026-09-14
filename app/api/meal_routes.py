@@ -58,6 +58,11 @@ class AnalyzeRequest(BaseModel):
     date: Optional[str] = None
 
 
+class IngredientConcernsRequest(BaseModel):
+    ingredients: list[str]
+    recipe_name: Optional[str] = None
+
+
 class ConfirmRequest(BaseModel):
     user_id: str
     date: Optional[str] = None
@@ -201,6 +206,68 @@ async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Heade
 
     return {"status": "analyzed", "meal": parsed, "meal_type": meal_type,
             "conflict": conflict, "existing_by_type": existing_by_type}
+
+
+_CONCERNS_PROMPT = """Review this recipe's ingredient list for items a health-conscious
+eater should know about — high sodium, added/refined sugar, trans fat or
+partially hydrogenated oils, ultra-processed ingredients, excessive
+saturated fat, artificial colors/preservatives, and similar.
+
+Recipe: {recipe_name}
+Ingredients:
+{ingredients}
+
+Return ONLY valid JSON — no markdown:
+{{"ingredients_of_concern": ["short phrase", ...]}}
+
+Rules:
+- Only flag genuine concerns backed by what's actually in the list — never
+  invent problems. An empty list is a valid, common answer for a clean recipe.
+- Phrase each entry the way a nutrition label warning would ("high sodium",
+  "added sugar", "saturated fat", "processed ingredient") — 2-4 words, not a
+  sentence.
+- Judge each ingredient by what it typically is, at typical recipe
+  quantities — e.g. "1 cup heavy cream" is high saturated fat; "1 tsp
+  cinnamon" is not."""
+
+
+@router.post("/ingredient-concerns")
+async def ingredient_concerns(
+    req: IngredientConcernsRequest,
+    authorization: Optional[str] = Header(None),
+):
+    """
+    Reviews a recipe's ingredient list (no photo, no macro estimation — the
+    caller already has those) and flags anything a health-conscious eater
+    should know about, in the same ingredients_of_concern shape
+    _PHOTO_MEAL_PROMPT already produces — so MealScoreService.score() on the
+    Flutter side consumes this identically to a photographed meal's concerns,
+    no client-side scoring logic duplicated for recipes.
+    """
+    if not req.ingredients:
+        return {"ingredients_of_concern": []}
+
+    client = get_client()
+    config = make_config(json_mode=True, temperature=0)
+    ingredients_text = "\n".join(f"- {i}" for i in req.ingredients)
+
+    try:
+        response = await client.aio.models.generate_content(
+            model=FLASH_LITE,
+            contents=_CONCERNS_PROMPT.format(
+                recipe_name=req.recipe_name or "Recipe",
+                ingredients=ingredients_text,
+            ),
+            config=config,
+        )
+        parsed = extract_json(response.text)
+        concerns = parsed.get("ingredients_of_concern", []) if isinstance(parsed, dict) else []
+        concerns = [str(c).strip() for c in concerns if str(c).strip()]
+    except Exception as e:
+        logger.warning("meal_routes: ingredient_concerns failed", error=str(e))
+        concerns = []
+
+    return {"ingredients_of_concern": concerns}
 
 
 @router.post("/confirm")
