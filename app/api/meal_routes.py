@@ -411,6 +411,10 @@ async def confirm_meal(
         "items": req.meal.get("items") or [],
         "totals": macros,
         "notes": req.meal.get("notes") or "",
+        # Carried through so a photographed meal comes back with its name and
+        # picture; both are optional and absent for text-logged meals.
+        "title": req.meal.get("title") or None,
+        "image_path": req.meal.get("image_path") or None,
     }
 
     background_tasks.add_task(

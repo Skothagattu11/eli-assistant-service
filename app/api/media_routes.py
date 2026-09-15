@@ -125,6 +125,7 @@ _PHOTO_MEAL_PROMPT = """Analyze this food photo.
 Identify all visible food items and estimate nutritional content using USDA data.
 Return ONLY valid JSON — no markdown:
 {
+  "title": "short name for the whole plate, 2-6 words",
   "meal_type": "breakfast|lunch|dinner|snack",
   "items": [
     {"name": "food name, no portion or quantity words", "serving_description": "estimated portion, e.g. '1 cup (240g)' or '6 oz'", "calories": int, "protein_g": float, "carbs_g": float, "fat_g": float, "fiber_g": float}
@@ -143,7 +144,8 @@ Rules:
 - Never return zero macros for visible food
 - serving_description carries the portion size — a gram weight if you can estimate
   one, otherwise a household measure (cup, slice, piece). name never repeats it.
-- Infer meal_type from the food content (oatmeal → breakfast, burger → lunch/dinner, etc.)"""
+- Infer meal_type from the food content (oatmeal → breakfast, burger → lunch/dinner, etc.)
+- title names the dish as a person would ("Grilled chicken bowl with quinoa"), not a list of items"""
 
 _INGREDIENT_PROMPT = """Analyze the ingredients or nutrition label in this photo.
 Return ONLY valid JSON — no markdown:
