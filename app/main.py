@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse
 from app.api.activation_routes import router as activation_router
 from app.api.sunshine_webhook import router as sunshine_router
 from app.api.sinch_webhook import router as sinch_router
+from app.api.sendblue_webhook import router as sendblue_router
 from app.api.media_routes import router as media_router
 from app.api.meal_routes import router as meal_router
 from app.api.fatsecret_routes import router as fatsecret_router
@@ -52,6 +53,7 @@ app.add_middleware(
 app.include_router(activation_router)
 app.include_router(sunshine_router)   # kept for reference; Sinch is the active AMB channel
 app.include_router(sinch_router)
+app.include_router(sendblue_router)  # proactive channel; can open a conversation, unlike AMB
 app.include_router(media_router)
 app.include_router(meal_router)
 app.include_router(fatsecret_router)

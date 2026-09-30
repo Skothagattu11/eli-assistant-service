@@ -17,9 +17,21 @@ class Settings(BaseSettings):
     SINCH_APP_ID: str = ""
     SINCH_WEBHOOK_SECRET: str = ""
 
-    # ── SendBlue (expert relay) ────────────────────────────────────────────
+    # ── SendBlue (proactive channel + expert relay) ────────────────────────
+    # Unlike Sinch/Sunshine (Apple Messages for Business), Sendblue can OPEN a
+    # conversation. That is why it exists here: every nudge in the messaging
+    # action layer is proactive, and AMB is inbound-initiated by design.
+    #
+    # SENDBLUE_ENABLED is the kill switch. Sendblue is unofficial relative to
+    # Apple's terms; if the number is suspended or deliverability degrades, this
+    # flips to false and the scheduler falls back to the AMB clients without a
+    # deploy.
     SENDBLUE_API_KEY: str = ""
     SENDBLUE_API_SECRET: str = ""
+    SENDBLUE_ENABLED: bool = False
+    SENDBLUE_FROM_NUMBER: str = ""        # E.164, e.g. +16175551234
+    SENDBLUE_WEBHOOK_SECRET: str = ""     # shared secret on the inbound webhook
+    SENDBLUE_STATUS_CALLBACK: str = ""    # absolute URL for delivery receipts
 
     PERSONALIZATION_API_URL: str = "http://localhost:8002"
     PERSONALIZATION_SERVICE_KEY: str = ""   # Must match SERVICE_API_KEY on personalization API
