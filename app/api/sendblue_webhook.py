@@ -85,6 +85,24 @@ def _get_activation_by_phone(phone: str, db) -> dict | None:
         return None
 
 
+@router.get("/webhooks/sendblue/inbound")
+@router.head("/webhooks/sendblue/inbound")
+async def sendblue_inbound_probe():
+    """Liveness probe for the webhook URL.
+
+    Sendblue's dashboard validates a webhook by fetching it before it will save
+    the URL, and a POST-only route answers that with 405 — which surfaces in
+    their UI as a 400 on the save call, with nothing to say the URL itself was
+    the problem.
+
+    Deliberately returns no data and does no work. Anyone may call this; it
+    reveals only that a webhook lives here, which is already implied by the URL
+    being configured. Inbound messages still arrive by POST and are still
+    rejected without the shared secret.
+    """
+    return {"status": "ok", "channel": "sendblue"}
+
+
 @router.post("/webhooks/sendblue/inbound")
 async def sendblue_inbound(request: Request):
     if not _verify(request):
