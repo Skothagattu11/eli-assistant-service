@@ -1,9 +1,70 @@
 # Messaging Action Layer — implementation plan
 
 **Date:** 2026-09-30
-**Status:** plan only — nothing below is built yet
+**Status:** phases 1–3 shipped and verified in production on 2026-09-30. See section 0.
 **Owner service:** `hos-messaging-service`
 **Spans:** `hos-messaging-service`, `hos-personalization-api`, `entropy/website`, `hos-deep-link`, `hos-notification-system`, `hos-energy-app`
+
+---
+
+## 0. What shipped — 2026-09-30
+
+The outbound loop works end to end in production. Verified with a real iMessage
+to a real phone: **42 seconds from send to a logged class.**
+
+### Proven in production
+
+| Step | Evidence |
+|---|---|
+| Mint | `POST /api/v1/actions/mint` with the service key |
+| Resolve | returns action + params, **no member identity** |
+| Auth | `401` with no session, `401` with a junk bearer |
+| Universal Link | `/a/*` in AASA; `app.entropylifestyle.com/a/<token>` → web page |
+| Perform | `fn_log_class` ran as the member; **new `club_class_logs` row** |
+| Token spent | `used_at` set at the same instant |
+| Sendblue send | `202 QUEUED`, delivered as **blue iMessage** |
+| Idempotency | a token for an already-logged class wrote nothing |
+
+### Shipped
+
+- `action_tokens` + `messaging_consent` + `link_phone` migrations (applied)
+- `action_routes.py` — mint / resolve / perform / pair
+- `sendblue_client.py` + `sendblue_webhook.py` (behind `SENDBLUE_ENABLED`)
+- `/a` web landing; `/a/*` routing on the deep-link site
+- Connect sheet + Messages icon: marketing nav, both hamburgers, club top bar
+
+### Known gaps — pick up here
+
+1. **The app does not handle `/a/` links.** `deep_link_service.dart` knows
+   `invite`, `post`, `profile`, `club/join`, `challenge` — there is no `action`
+   case. With the app installed and `/a/*` in the AASA, iOS hands the link to
+   the app, which falls through to a default screen. Web users get the full
+   experience; **app users get dropped**. This is the largest remaining gap and
+   affects the majority path.
+
+2. **The Sendblue webhook is not registered.** Their dashboard returns 400 on
+   `POST /api/v3/companies/webhook` with an **empty `Authorization: Bearer`
+   header** — a bug on their side, unchanged by re-login or hard refresh.
+   Request id `00000000-0000-4000-8000-00000000a004` for support. Until it is
+   fixed there are **no inbound replies**: no "Going", no "16 oz", and STOP is
+   honoured by the carrier but never recorded by us. Outbound is unaffected.
+
+3. **One number was paired by hand** to test outbound while the webhook is
+   blocked (`messaging_consent_source = 'manual_pilot'`, deliberately not
+   labelled as an inbound text). The pairing UI mints codes correctly; the
+   inbound half has never run.
+
+4. **`SERVICE_API_KEY` is `hos_sub_api`** — a guessable string that is the only
+   thing between the public internet and minting a token for *any* user id.
+   Rotate before this carries real traffic.
+
+5. **Credentials in plain env vars.** The Sendblue key, secret and webhook
+   secret were pasted in a working session and are set with `--update-env-vars`.
+   Rotate and move to Secret Manager.
+
+6. **Push delivery is still broken** (section 2, "Known-broken"). 7 delivered
+   out of 5,452 attempts. Unrelated to this layer but it is the other half of
+   how members get nudged.
 
 ---
 
