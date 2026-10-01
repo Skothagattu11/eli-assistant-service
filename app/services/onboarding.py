@@ -1,17 +1,36 @@
 """
-Inbound onboarding: a number we do not know, texting us for the first time.
+Inbound onboarding: a visitor we invited, texting us for the first time.
 
-Until now an unrecognised number was dropped without a reply. That is a safe
-default — anyone can text a published number — but it means someone who starts
-on the website and texts in gets silence, which reads as the product being
-broken rather than as a security boundary.
+An unrecognised number used to be dropped without a reply. That is the right
+default for a published number — anyone can text it — but it meant someone who
+started on the website got silence, which reads as a broken product rather than
+as a boundary.
+
+THE CONVERSATION STARTS BECAUSE WE STARTED IT
+
+The member never types the first message. They tap the iMessage button on the
+website, which prefills a short code, and they hit send. So the first inbound is
+a string WE chose, and its arrival is the website handing the conversation over.
+
+That is what makes the gate possible. A number texting with a valid, unspent
+start code was invited and gets onboarding. A number texting without one is a
+wrong number and still gets nothing — the pre-onboarding behaviour, kept for
+everyone except the people we asked to text us. Without this, every misdial
+would cost five messages of Gemini budget.
+
+A signed-in member's code is a `link_phone` action token, which names their
+account and binds the handset immediately. A logged-out visitor's is a
+`messaging_start_codes` row, which names only the visit — and the conversation
+below is what turns a visit into an account.
 
 THE FLOW
 
-    unknown number texts
-      -> ask for their email
-      -> email arrives: send a 6-digit code TO THAT ADDRESS
-      -> code arrives: verify, bind the handset, send the welcome
+    website button -> Messages opens prefilled with "Start ABC123"
+      -> they send; the code is claimed and spent
+      -> what should I call you?
+      -> name -> what is your email?
+      -> email -> a 6-digit code is sent TO THAT ADDRESS
+      -> code -> verified, handset bound, welcome sent
       -> from then on, normal dispatch
 
 WHY EMAIL, WHEN WE ALREADY HAVE THE PHONE
@@ -310,6 +329,68 @@ def _first_name(user_id: str) -> Optional[str]:
     return None
 
 
+# ── the start code ────────────────────────────────────────────────────────────
+
+# Same alphabet and length as the pairing code, which is what the website
+# prefills for a signed-in member. Upper-cased because that is how it is shown.
+_START_RE = re.compile(r"\b([2-9A-HJ-NP-Za-km-z]{6})\b")
+
+
+def claim_start_code(phone: str, text: str) -> Tuple[bool, Optional[str]]:
+    """Consume a start code from the first inbound.
+
+    Returns (claimed, club_slug).
+
+    This is what separates a visitor from a wrong number. The member never
+    types it: the website prefills "Start ABC123" and they hit send, so the
+    code's arrival IS the website handing the conversation over. A number that
+    texts without one was not invited, and gets nothing — which is the
+    behaviour that existed before onboarding and is worth keeping for everyone
+    except the people we asked to text us.
+    """
+    m = _START_RE.search(text or "")
+    if not m:
+        return False, None
+    code = m.group(1).upper()
+    db = get_supabase()
+    try:
+        rows = (
+            db.table("messaging_start_codes")
+            .select("code, slug, used_at, expires_at")
+            .eq("code", code)
+            .limit(1)
+            .execute()
+        ).data or []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("onboarding.start_lookup_failed", error=str(exc)[:160])
+        return False, None
+
+    if not rows:
+        return False, None
+    row = rows[0]
+    if row.get("used_at"):
+        # Already spent. A code left in a draft and sent twice should not open
+        # a second conversation.
+        return False, None
+    try:
+        exp = row.get("expires_at")
+        if exp and datetime.fromisoformat(str(exp).replace("Z", "+00:00")) <= datetime.now(timezone.utc):
+            return False, None
+    except ValueError:
+        return False, None
+
+    try:
+        db.table("messaging_start_codes").update(
+            {"used_at": _now(), "used_by_phone": phone}
+        ).eq("code", code).is_("used_at", "null").execute()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("onboarding.start_spend_failed", error=str(exc)[:160])
+        return False, None
+
+    logger.info("onboarding.start_claimed", slug=row.get("slug"))
+    return True, row.get("slug")
+
+
 # ── the machine ───────────────────────────────────────────────────────────────
 
 def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
@@ -323,6 +404,18 @@ def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
     row = _get(phone) or {}
     stage = row.get("stage") or "new"
     count = int(row.get("message_count") or 0)
+
+    # A number with no row has not been invited. The website prefills a start
+    # code and the member hits send, so the code arriving IS the handover — and
+    # a number that texts without one is a wrong number, which gets the silence
+    # it got before onboarding existed.
+    if not row:
+        claimed, slug = claim_start_code(phone, text)
+        if not claimed:
+            logger.info("onboarding.uninvited")
+            return [], None
+        _save(phone, {"stage": "awaiting_name", "message_count": 1, "club_slug": slug})
+        return [ASK_NAME], None
 
     if stage == "blocked":
         # One explanation was already sent. Repeating it on every message turns
