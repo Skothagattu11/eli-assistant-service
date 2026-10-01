@@ -397,15 +397,18 @@ async def _mint(user_id: str, action: str, params: Dict[str, Any], ttl: int = 24
 
 
 def _short_url(code: str, metric: Optional[str], q: list[str]) -> str:
-    """entropylifestyle.com/m/<code>[/<metric>][?d=…]
+    """entropylifestyle.com/m[?d=…]#<code>[/<metric>]
 
     The website stores the code for the tab and forwards to /v, so the code is
     in the address bar for one redirect and never in a link the page builds. A
     bare URL with nothing after it reads as a link in a text, not as noise —
     and it is what iMessage turns into a preview card.
     """
-    url = f"{VITALS_BASE}/m/{code}" + (f"/{metric}" if metric else "")
-    return url + (f"?{'&'.join(q)}" if q else "")
+    # The code goes in the fragment: the site serves /m as a single static page
+    # (/m/<code> 404'd in production), and a fragment never reaches a server
+    # log or a Referer. The query, if any, must come before it.
+    return (f"{VITALS_BASE}/m" + (f"?{'&'.join(q)}" if q else "")
+            + f"#{code}" + (f"/{metric}" if metric else ""))
 
 
 async def revoke_vitals_links(user_id: str) -> None:

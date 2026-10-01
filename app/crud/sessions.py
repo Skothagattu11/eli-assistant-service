@@ -26,6 +26,7 @@ _TOKEN_RES = (
     re.compile(r"([?&]t=)[A-Za-z0-9._~\-]+"),
     re.compile(r"(entropylifestyle\.com/a/)[A-Za-z0-9_\-]+"),
     re.compile(r"(entropylifestyle\.com/m/)[A-Za-z0-9]+"),
+    re.compile(r"(entropylifestyle\.com/m(?:\?[^\s#]*)?#)[A-Za-z0-9]+"),
 )
 
 

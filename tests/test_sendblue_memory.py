@@ -255,9 +255,19 @@ from app.services import assistant_tools  # noqa: E402
 
 def test_short_url_shapes():
     assert assistant_tools._short_url("k3Pq9aZ2mN", None, []) == \
-        "https://entropylifestyle.com/m/k3Pq9aZ2mN"
+        "https://entropylifestyle.com/m#k3Pq9aZ2mN"
     assert assistant_tools._short_url("k3Pq9aZ2mN", "sleep", ["d=2026-09-30"]) == \
-        "https://entropylifestyle.com/m/k3Pq9aZ2mN/sleep?d=2026-09-30"
+        "https://entropylifestyle.com/m?d=2026-09-30#k3Pq9aZ2mN/sleep"
+
+
+def test_redact_fragment_link():
+    out = redact_tokens("Sleep: https://entropylifestyle.com/m?d=2026-09-30#k3Pq9aZ2mN/sleep")
+    assert "k3Pq9aZ2mN" not in out and "#[redacted]/sleep" in out
+
+
+def test_split_links_keeps_the_fragment():
+    u = "https://entropylifestyle.com/m#k3Pq9aZ2mN"
+    assert sendblue_webhook.split_links(f"Your day: {u}") == ["Your day", u]
 
 
 def test_redact_short_link():
