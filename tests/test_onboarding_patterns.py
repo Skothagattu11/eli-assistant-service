@@ -3,10 +3,9 @@ Guards for onboarding's regexes and its restart path.
 
 WHY A TEST FOR SOMETHING AS DULL AS A REGEX
 
-`_START_RE` once compiled to `'\x08([2-9A-HJ-NP-Za-km-z]{6})\x08'` — a literal
-BACKSPACE where `\b` was meant, because an escape collapsed on the way into the
-file. It matched nothing, so every invited visitor was treated as a wrong number
-and dropped in silence.
+A pattern here once compiled to `'\x08(...)\x08'` — a literal BACKSPACE where
+`\b` was meant, because an escape collapsed on the way into the file. It matched
+nothing, and the only symptom was silence.
 
 Nothing raised. Silence is also the correct behaviour for the branch next to it,
 so the output looked plausible. The only way to see it was to print the compiled
@@ -26,7 +25,6 @@ from app.services import onboarding
 
 
 ALL_PATTERNS = {
-    "_START_RE": onboarding._START_RE,
     "_CODE_RE": onboarding._CODE_RE,
     "_EMAIL_RE": onboarding._EMAIL_RE,
     "_NAME_LEAD": onboarding._NAME_LEAD,
@@ -42,18 +40,6 @@ def test_no_control_characters(name: str, rx: re.Pattern) -> None:
         f"{name} contains control character(s) {bad} — an escape such as "
         rf"\b or \d was written as its literal character. Pattern: {rx.pattern!r}"
     )
-
-
-def test_start_code_matches_a_real_code() -> None:
-    """The exact shape the website prefills."""
-    m = onboarding._START_RE.search("Start HCUNC2")
-    assert m and m.group(1) == "HCUNC2"
-
-
-def test_start_code_ignores_the_word_start() -> None:
-    """'Start' is five characters; only the code should ever be captured."""
-    m = onboarding._START_RE.search("Start 78575D")
-    assert m and m.group(1) == "78575D"
 
 
 def test_email_pattern_matches() -> None:

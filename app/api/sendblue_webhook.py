@@ -26,9 +26,9 @@ account-shaped row from a stranger would let them occupy a slot by sending one
 message.
 
 Such a number goes to onboarding.py instead of being dropped: it is asked for an
-email and must prove it with a code before anything is written. Until then it
-gets no tools, no context and no writes — see that module for why email rather
-than the handset alone.
+email and must prove it with an emailed code before anything is written. Until
+then it gets no tools, no context and no writes — see that module for why the
+email rather than the handset alone.
 
 Docs: https://docs.sendblue.com/api-v2
 """
