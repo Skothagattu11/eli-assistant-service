@@ -35,15 +35,12 @@ Docs: https://docs.sendblue.com/api-v2
 from __future__ import annotations
 
 import hmac
-import re
-from datetime import datetime, timezone
-
 import structlog
 from fastapi import APIRouter, Request
 
 from app.core.config import settings
 from app.core.database import get_supabase
-from app.crud.activations import deactivate_user, save_activation
+from app.crud.activations import deactivate_user
 from app.services.message_dispatch import dispatch
 from app.services.sendblue_client import get_sendblue_client
 from app.services import onboarding
@@ -73,99 +70,6 @@ def _verify(request: Request) -> bool:
         or request.headers.get("authorization", "").removeprefix("Bearer ").strip()
     )
     return bool(got) and hmac.compare_digest(got, expected)
-
-
-_CODE_RE = re.compile(r"\b([2-9A-HJ-NP-Za-km-z]{6})\b")
-
-
-def _try_pair(phone: str, text: str, db) -> str | None:
-    """Link an unknown number to a member using a pairing code in their text.
-
-    The code was minted by /api/v1/actions/pair while the member was signed in
-    on the web, so possession of it proves the sender is that member. Their act
-    of sending is the consent, which is why this is also where
-    messaging_consent_at is written.
-
-    Returns the member's user id when the number was linked, so the caller can
-    greet them by name. A bool would do for the branch, but then the welcome
-    would have to look the activation back up to say anything personal.
-    """
-    m = _CODE_RE.search(text or "")
-    if not m:
-        return None
-    code = m.group(1).upper()
-
-    try:
-        res = (
-            db.table("action_tokens")
-            .select("token, user_id, expires_at, used_at")
-            .eq("token", code)
-            .eq("action", "link_phone")
-            .limit(1)
-            .execute()
-        )
-        rows = getattr(res, "data", None) or []
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("sendblue.pair_lookup_failed", error=str(exc))
-        return None
-
-    if not rows:
-        return None
-    row = rows[0]
-    if row.get("used_at"):
-        logger.info("sendblue.pair_code_already_used")
-        return None
-
-    expires = row.get("expires_at")
-    try:
-        if expires and datetime.fromisoformat(str(expires).replace("Z", "+00:00")) <= datetime.now(timezone.utc):
-            logger.info("sendblue.pair_code_expired")
-            return None
-    except ValueError:
-        return None
-
-    user_id = row["user_id"]
-
-    # Spend the code first. If anything below fails the member can tap the button
-    # again for a fresh one, whereas a code left live is one a forwarded message
-    # could still redeem.
-    try:
-        db.table("action_tokens").update({"used_at": datetime.now(timezone.utc).isoformat()}) \
-          .eq("token", code).is_("used_at", "null").execute()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("sendblue.pair_spend_failed", error=str(exc))
-        return None
-
-    try:
-        # conversation_sid is null for this channel: Sendblue has no conversation
-        # object, the number is the thread. That is also what distinguishes a
-        # Sendblue activation row from an AMB one.
-        save_activation(
-            user_id=user_id,
-            phone_number=phone,
-            conversation_sid=None,
-            db=db,
-            channel="sendblue",
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.error("sendblue.pair_activation_failed", error=str(exc))
-        return None
-
-    # Their text is the consent record.
-    try:
-        db.table("user_profiles").update(
-            {
-                "phone_number": phone,
-                "messaging_consent_at": datetime.now(timezone.utc).isoformat(),
-                "messaging_consent_source": "imessage_inbound",
-                "messaging_opted_out_at": None,
-            }
-        ).eq("user_id", user_id).execute()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("sendblue.pair_consent_write_failed", error=str(exc))
-
-    logger.info("sendblue.paired")
-    return user_id
 
 
 def _get_activation_by_phone(phone: str, db) -> dict | None:
@@ -242,44 +146,16 @@ async def sendblue_inbound(request: Request):
     activation = _get_activation_by_phone(from_number, db)
 
     if not activation:
-        # A number we do not know. The only way in is a pairing code the member
-        # was shown while signed in on the web — their text then proves who they
-        # are, and sending it is the consent.
-        paired = _try_pair(from_number, text, db)
-        if paired:
-            # The same welcome a new visitor gets. This path used to send one
-            # line — "you're connected" — which tells a member nothing about
-            # what they just connected TO. Knowing you can text what you ate and
-            # have it logged is the whole point, and a signed-in member needs
-            # that as much as a stranger does; they simply did not have to prove
-            # who they are first.
-            #
-            # The name comes from their profile rather than being asked for,
-            # because pairing already identified them.
-            client = get_sendblue_client()
-            for msg in onboarding.welcome_messages(onboarding.first_name_for(paired)):
-                await client.send_message(from_number, msg)
-            return {"status": "paired"}
-
-        # Still unknown. Previously dropped without a reply, which protected the
-        # number from confirming it was live but also meant a member who started
-        # on the website and texted in got silence — indistinguishable from the
-        # product being broken.
-        #
-        # Onboarding replaces the drop: it asks for an email, proves it with a
-        # code, and only then writes the activation row. Until that code comes
-        # back the sender is still a stranger, gets no tools, no context and no
-        # writes, and is capped at a handful of messages. See onboarding.py.
+        # A number we do not know. It used to be checked for a pairing code
+        # first, which bound the handset immediately for a signed-in member.
+        # That is gone: one path now, so everyone proves an email the same way
+        # and there is no session state deciding what a text means.
         msgs, new_user_id = onboarding.handle(from_number, text)
         if msgs:
             client = get_sendblue_client()
             for m in msgs:
                 await client.send_message(from_number, m)
-        logger.info(
-            "sendblue.onboarding",
-            replied=len(msgs),
-            verified=bool(new_user_id),
-        )
+        logger.info("sendblue.onboarding", replied=len(msgs), verified=bool(new_user_id))
         return {"status": "onboarding", "verified": bool(new_user_id)}
 
     user_id = activation["user_id"]
