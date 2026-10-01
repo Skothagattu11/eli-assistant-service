@@ -19,11 +19,16 @@ That is a different lookup from the AMB clients, which match on
 `conversation_sid`, and it is the reason `get_activation_by_phone` exists rather
 than reusing `get_activation_by_conversation`.
 
-An inbound message from a number we do not recognise is dropped, deliberately.
-The AMB path can afford to create a pending activation because the member had to
-open that thread themselves; here, anyone can text the number. Creating an
-account-shaped row from an unknown number would let a stranger occupy a slot in
-our activation table by sending one message.
+An inbound message from a number we do not recognise does NOT become an
+activation. The AMB path can afford to create a pending one because the member
+had to open that thread themselves; here, anyone can text the number, so an
+account-shaped row from a stranger would let them occupy a slot by sending one
+message.
+
+Such a number goes to onboarding.py instead of being dropped: it is asked for an
+email and must prove it with a code before anything is written. Until then it
+gets no tools, no context and no writes — see that module for why email rather
+than the handset alone.
 
 Docs: https://docs.sendblue.com/api-v2
 """
@@ -41,6 +46,7 @@ from app.core.database import get_supabase
 from app.crud.activations import deactivate_user, save_activation
 from app.services.message_dispatch import dispatch
 from app.services.sendblue_client import get_sendblue_client
+from app.services import onboarding
 
 logger = structlog.get_logger(__name__)
 
@@ -247,10 +253,26 @@ async def sendblue_inbound(request: Request):
             )
             return {"status": "paired"}
 
-        # Still unknown — see the module docstring. Dropped without a reply, so
-        # the number does not confirm to a stranger that it is live.
-        logger.info("sendblue.unknown_sender")
-        return {"status": "unknown_sender"}
+        # Still unknown. Previously dropped without a reply, which protected the
+        # number from confirming it was live but also meant a member who started
+        # on the website and texted in got silence — indistinguishable from the
+        # product being broken.
+        #
+        # Onboarding replaces the drop: it asks for an email, proves it with a
+        # code, and only then writes the activation row. Until that code comes
+        # back the sender is still a stranger, gets no tools, no context and no
+        # writes, and is capped at a handful of messages. See onboarding.py.
+        msgs, new_user_id = onboarding.handle(from_number, text)
+        if msgs:
+            client = get_sendblue_client()
+            for m in msgs:
+                await client.send_message(from_number, m)
+        logger.info(
+            "sendblue.onboarding",
+            replied=len(msgs),
+            verified=bool(new_user_id),
+        )
+        return {"status": "onboarding", "verified": bool(new_user_id)}
 
     user_id = activation["user_id"]
     client = get_sendblue_client()
