@@ -175,7 +175,11 @@ async def dispatch(
             # down; the worst case is the behaviour from before it existed.
             reply = None
             if settings.ASSISTANT_ENABLED:
-                reply, _urls = await assistant.run(user_id, text, session.get("history") or [])
+                # user_ctx was already fetched above for the QA path, so the
+                # assistant costs no extra round trip to know who it is talking to.
+                reply, _urls = await assistant.run(
+                    user_id, text, session.get("history") or [], ctx=user_ctx
+                )
             if not reply:
                 reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
 

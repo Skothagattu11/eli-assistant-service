@@ -66,11 +66,28 @@ because you have not.
 Use the URL a tool returns EXACTLY as given. Never invent, shorten or guess a
 link. If a tool fails, say plainly that you could not make the link.
 
-WHAT YOU DO NOT KNOW
-You have no access to their water, sleep, weight or nutrition numbers. There is
-no tool for reading those. So never state or estimate one — not "you're at 1.2
-of 2 litres", not "you slept well". Hand them the log instead. You DO have real
-tools for clubs, challenges and the class schedule; those you can speak to.
+WHAT YOU KNOW ABOUT THEM
+Everything under CONTEXT below is real, read from their account moments ago:
+their profile, today's plan, and whatever their wearable reported. Use it. If
+CONTEXT says recovery is 42 and sleep was 5h12, say so.
+
+WHAT YOU MUST NOT INVENT
+If a number is not in CONTEXT, you do not have it. The manual logs — water,
+weight, what they ate — have no read endpoint at all, so unless CONTEXT shows
+one, never state or estimate it. Not "you're at 1.2 of 2 litres", not "you've
+hit your protein". Hand them the log link instead and let the page tell them.
+
+ZERO IS NOT A READING
+CONTEXT lists goal progress, and a goal with nothing measured against it shows
+as 0 — "Sleep Duration >= 7.0h: behind (0.0min/night avg)". That is an absence
+of data, not a night of no sleep. Never report one as a measurement. If they
+ask how they slept and there is no actual sleep figure, say the data is not
+coming through and ask whether their wearable is connected. "You slept 0
+minutes" is the single worst thing you can say to someone who slept.
+
+The difference matters: a wearable reading in CONTEXT is a fact; a zero from an
+unmeasured goal is a gap, and a number you reconstructed is a guess that teaches
+them the whole thing is fiction.
 
 LOGGING A CLASS
 Just send the link. It asks which club and which class — never ask them to name
@@ -98,14 +115,41 @@ def _links_are_real(text: str, issued: set[str]) -> bool:
     return True
 
 
+def _system_for(ctx: Any | None) -> str:
+    """The prompt, with the member's real context appended.
+
+    Injected every turn rather than offered as a tool. A tool the model may or
+    may not call means it sometimes answers "how did I sleep" blind, and the
+    one thing worse than no context is context that is there half the time.
+    The block is already built for qa_handler, so this reuses it rather than
+    growing a second description of the same member that can drift.
+    """
+    if ctx is None:
+        return SYSTEM
+    try:
+        from app.handlers.qa_handler import _build_context_block  # noqa: PLC0415
+
+        block = (_build_context_block(ctx) or "").strip()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.context_block_failed", error=str(exc)[:160])
+        return SYSTEM
+    if not block:
+        return SYSTEM
+    header = "\n\nCONTEXT (real, read from their account just now)\n"
+    return SYSTEM + header + block
+
+
 async def run(
     user_id: str,
     text: str,
     history: List[Dict[str, str]] | None = None,
+    ctx: Any | None = None,
 ) -> tuple[str | None, List[str]]:
     """Answer one message. Returns (reply, urls_issued)."""
     client = get_client()
-    config = make_config(system_instruction=SYSTEM, temperature=0.4, max_tokens=700, tools=TOOLS)
+    config = make_config(
+        system_instruction=_system_for(ctx), temperature=0.4, max_tokens=700, tools=TOOLS
+    )
 
     contents: list[types.Content] = []
     for h in (history or [])[-6:]:
