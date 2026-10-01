@@ -335,12 +335,25 @@ def get_day(user_id: str, day: str | None = None) -> Dict[str, Any]:
         for m in (log.get("meals") or [])[:12]:
             t = m.get("totals") or {}
             meals.append({
+                # The id is what remove_meal needs. Without it the model has to
+                # describe a meal to delete it, and "the salad" is ambiguous the
+                # moment there are two.
+                "id": m.get("id"),
                 "name": m.get("title") or m.get("type"),
                 "type": m.get("type"),
                 "calories": t.get("calories"),
                 "protein_g": t.get("protein_g"),
                 "carbs_g": t.get("carbs_g"),
                 "fat_g": t.get("fat_g"),
+                "fiber_g": t.get("fiber_g"),
+                # Per-item, so "the bowl was 1014 — what was the avocado?" is
+                # answerable, and so a member can see what drove the number.
+                "items": [
+                    {"name": i.get("name"), "calories": i.get("calories"),
+                     "protein_g": i.get("protein_g"), "carbs_g": i.get("carbs_g"),
+                     "fat_g": i.get("fat_g")}
+                    for i in (m.get("items") or [])
+                ][:10],
             })
     except Exception as exc:  # noqa: BLE001
         logger.warning("log_writer.meals_read_failed", error=str(exc)[:160])
@@ -361,3 +374,59 @@ def get_day(user_id: str, day: str | None = None) -> Dict[str, Any]:
         "note": "null means nothing logged that day — not zero. Each meal's macros "
                 "are its own; day_totals covers everything.",
     }
+
+
+# ── corrections ───────────────────────────────────────────────────────────────
+
+async def remove_meal(user_id: str, meal_id: str, day: str | None = None) -> Dict[str, Any]:
+    """Delete one logged meal.
+
+    By id, never by description: "remove the salad" is ambiguous the moment a
+    day has two, and deleting the wrong one is worse than refusing. The caller
+    looks the id up with get_day first.
+
+    Through the API rather than the table, so daily_totals is recomputed — a
+    raw delete would leave the day's calories counting a meal that is gone.
+    """
+    log_date = _day(day)
+    base = settings.PERSONALIZATION_API_URL.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=12.0, headers=get_p_headers()) as c:
+            r = await c.delete(
+                f"{base}/api/v1/checkins/{user_id}/{log_date}/nutrition/meal/{meal_id}"
+            )
+        if r.status_code not in (200, 204):
+            logger.warning("log_writer.meal_delete_failed", status=r.status_code)
+            return {"error": "could not remove that meal"}
+        saved = r.json() if r.content else {}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("log_writer.meal_delete_error", error=str(exc)[:160])
+        return {"error": "could not remove that meal"}
+
+    totals = (saved or {}).get("daily_totals") or {}
+    logger.info("log_writer.meal_removed", day=log_date)
+    return {
+        "removed": True,
+        "day": log_date,
+        "day_so_far": {
+            "calories": totals.get("calories"),
+            "protein_g": totals.get("protein_g"),
+        },
+    }
+
+
+def clear_metric(user_id: str, metric: str, day: str | None = None) -> Dict[str, Any]:
+    """Unset water or weight for a day — for something logged by mistake.
+
+    NULL, not zero. Zero is a claim that they drank nothing; null is the
+    absence of a record, which is what "I never logged that" actually means,
+    and it is what every read here already treats as "not logged".
+    """
+    log_date = _day(day)
+    column = {"water": "water_ml", "weight": "weight_kg"}.get((metric or "").lower())
+    if not column:
+        return {"error": "can only clear 'water' or 'weight'"}
+    if not _upsert(user_id, log_date, {column: None}):
+        return {"error": "could not clear it"}
+    logger.info("log_writer.cleared", metric=metric, day=log_date)
+    return {"cleared": True, "metric": metric, "day": log_date}

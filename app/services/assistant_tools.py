@@ -234,6 +234,45 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="remove_meal",
+        description=(
+            "Delete a meal the member logged, when they say it was wrong, a duplicate, "
+            "or they did not eat it. You MUST call get_logged_day in the same turn "
+            "first, to get the meal's id and to see what is actually there - what you "
+            "said earlier in the conversation is not evidence, and you have claimed a "
+            "meal was missing one message after logging it. Delete by id, never guess. "
+            "If two meals could match what they said, name them and ask which."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "meal_id": types.Schema(
+                    type=types.Type.STRING,
+                    description="The meal's id from get_logged_day.",
+                ),
+                "day": types.Schema(type=types.Type.STRING),
+            },
+            required=["meal_id"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="clear_log",
+        description=(
+            "Unset the water or weight they logged for a day - for something entered by "
+            "mistake. This removes the record entirely; it does NOT set it to zero. To "
+            "change a value to a different number, use log_water with set=true or "
+            "log_weight instead."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "metric": types.Schema(type=types.Type.STRING, enum=["water", "weight"]),
+                "day": types.Schema(type=types.Type.STRING),
+            },
+            required=["metric"],
+        ),
+    ),
+    types.FunctionDeclaration(
         name="get_logged_day",
         description=(
             "What the member has actually logged on a day: water, weight, and every "
@@ -291,7 +330,7 @@ DECLARATIONS = [
 # Tools that write. Withheld entirely when the caller cannot vouch for who it
 # is talking to — a model cannot be trusted to decline on its own what it has
 # been handed the ability to do.
-_WRITE_TOOLS = {"log_water", "log_weight", "log_meal"}
+_WRITE_TOOLS = {"log_water", "log_weight", "log_meal", "remove_meal", "clear_log"}
 
 
 def tools_for(can_write: bool) -> list:
@@ -458,6 +497,15 @@ async def execute(
         if not desc:
             return {"error": "nothing to log — ask what they ate"}
         return await log_writer.log_meal(user_id, desc, args.get("meal_type"), args.get("day"))
+
+    if name == "remove_meal":
+        mid = (args.get("meal_id") or "").strip()
+        if not mid:
+            return {"error": "need the meal id — call get_logged_day first"}
+        return await log_writer.remove_meal(user_id, mid, args.get("day"))
+
+    if name == "clear_log":
+        return log_writer.clear_metric(user_id, args.get("metric") or "", args.get("day"))
 
     if name == "get_logged_day":
         return log_writer.get_day(user_id, args.get("day"))
