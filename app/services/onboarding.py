@@ -109,16 +109,24 @@ def _save(phone: str, patch: Dict[str, Any]) -> None:
 
 # ── the messages ──────────────────────────────────────────────────────────────
 
+ASK_NAME = (
+    "Hi — this is Entropy. I can log your food, water and weight, keep you on "
+    "your club's challenges, and tell you how your week is going.\n\n"
+    "What should I call you?"
+)
+
 ASK_EMAIL = (
-    "Hi — this is Entropy. I can log your food, water and weight, and keep you "
-    "on your club's challenges.\n\n"
-    "What's the email on your Entropy account? If you don't have one yet, any "
-    "address you use is fine."
+    "Good to meet you, {name}.\n\n"
+    "What's the email on your Entropy account? I'll send a 6-digit code to it "
+    "so I know it's really you — takes about a minute.\n\n"
+    "If you don't have an account yet, any address you use is fine and I'll "
+    "set one up."
 )
 
 ASK_EMAIL_AGAIN = (
-    "I need an email address to carry on — that's how I know this is you. "
-    "Something like name@example.com."
+    "I still need an email address before I can carry on — it's how I make "
+    "sure I'm logging to the right account.\n\n"
+    "Send it like name@example.com and I'll text you a code to confirm it."
 )
 
 CODE_SENT = (
@@ -171,6 +179,86 @@ def welcome_messages(first_name: str | None = None) -> list[str]:
         "Meanwhile, what can I do for you?"
     )
     return [capabilities, opener]
+
+
+# ── names ─────────────────────────────────────────────────────────────────────
+
+# "I'm Surya", "this is Surya", "Surya here" — people rarely answer a question
+# with a bare noun. Stripped so the stored name is the name.
+_NAME_LEAD = re.compile(
+    r"^\s*(?:it'?s|i'?m|im|this is|my name'?s?|my name is|call me|name'?s)\s+",
+    re.I,
+)
+_NAME_TAIL = re.compile(r"\s+(?:here|speaking)\s*$", re.I)
+
+
+def clean_name(text: str) -> Optional[str]:
+    """The name to call them, or None if this does not look like one.
+
+    Rejecting is the important half: a member who answers "what should I call
+    you" with "why do you need that" must not end up named "why do you need
+    that" for the life of the account.
+    """
+    v = (text or "").strip().strip(".!,")
+    v = _NAME_LEAD.sub("", v)
+    v = _NAME_TAIL.sub("", v)
+    v = v.strip().strip(".!,")
+    if not v or len(v) > 40:
+        return None
+    # A name is a word or two. More than that is a sentence, and a sentence is
+    # an answer to a different question.
+    words = v.split()
+    if len(words) > 3:
+        return None
+    if any(ch.isdigit() for ch in v) or "@" in v:
+        return None
+    if not any(ch.isalpha() for ch in v):
+        return None
+    return " ".join(w.capitalize() if w.islower() else w for w in words)
+
+
+def to_nickname(display: str) -> Optional[str]:
+    """A display name → a handle the leaderboard will accept.
+
+    The app's rule is 3-20 characters of letters, digits and underscores, so
+    "Surya Teja" cannot be stored as typed. Spaces become underscores and
+    anything else is dropped; too short or empty means we keep the generated
+    handle instead of forcing a bad one.
+    """
+    v = "_".join(display.lower().split())
+    v = "".join(ch for ch in v if ch.isalnum() or ch == "_")
+    v = v.strip("_")[:20]
+    return v if len(v) >= 3 else None
+
+
+def _set_nickname(user_id: str, display: str) -> None:
+    """Save the name, without trampling one they already chose.
+
+    An existing member has a handle on club boards; replacing it because they
+    typed their name at a text prompt would rename them to everyone they
+    compete with. Only an empty nickname is filled.
+    """
+    handle = to_nickname(display)
+    if not handle:
+        return
+    try:
+        db = get_supabase()
+        rows = (
+            db.table("user_profiles").select("nickname").eq("user_id", user_id).limit(1).execute()
+        ).data or []
+        if rows and (rows[0].get("nickname") or "").strip():
+            return
+        if rows:
+            db.table("user_profiles").update({"nickname": handle}).eq("user_id", user_id).execute()
+        else:
+            db.table("user_profiles").upsert(
+                {"user_id": user_id, "nickname": handle}, on_conflict="user_id"
+            ).execute()
+        logger.info("onboarding.nickname_set")
+    except Exception as exc:  # noqa: BLE001
+        # A clash on the handle is normal and not worth failing a verification
+        # over — they keep whatever they had and can change it in the app.
+        logger.info("onboarding.nickname_skipped", error=str(exc)[:120])
 
 
 # ── OTP ───────────────────────────────────────────────────────────────────────
@@ -298,8 +386,13 @@ def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
             }).eq("user_id", user_id).execute()
         except Exception as exc:  # noqa: BLE001
             logger.warning("onboarding.consent_write_failed", error=str(exc)[:160])
+        # The name they gave here, only if they do not already have a handle.
+        display = (row.get("display_name") or "").strip()
+        if display:
+            _set_nickname(user_id, display)
+
         logger.info("onboarding.verified", phone_suffix=phone[-4:])
-        return welcome_messages(_first_name(user_id)), user_id
+        return welcome_messages(display or _first_name(user_id)), user_id
 
     # ── an email, at any earlier stage ──
     e = _EMAIL_RE.search(text)
@@ -323,8 +416,27 @@ def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
             return [AT_CAP], None
         return [], None
 
+    # ── the name, asked first ──
+    #
+    # A conversation that opens by demanding an email reads like a form. The
+    # name costs one message, makes every later reply sound addressed to a
+    # person, and becomes their leaderboard handle if they do not have one.
     if stage == "new":
-        _save(phone, {"stage": "awaiting_email"})
-        return [ASK_EMAIL], None
+        _save(phone, {"stage": "awaiting_name"})
+        return [ASK_NAME], None
 
-    return [ASK_EMAIL_AGAIN], None
+    if stage == "awaiting_name":
+        name = clean_name(text)
+        if not name:
+            # Not a name — probably a question about why we are asking. Say
+            # what it is for rather than repeating the question verbatim.
+            return [
+                "Just a first name is fine — it's what I'll call you, and it "
+                "shows on your club's board. What should I use?"
+            ], None
+        _save(phone, {"display_name": name, "stage": "awaiting_email"})
+        return [ASK_EMAIL.format(name=name)], None
+
+    # awaiting_email, and what arrived was not an address.
+    name = (row.get("display_name") or "").strip()
+    return [ASK_EMAIL_AGAIN if not name else f"{ASK_EMAIL_AGAIN}"], None
