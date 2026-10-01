@@ -42,12 +42,47 @@ to a real phone: **42 seconds from send to a logged class.**
    experience; **app users get dropped**. This is the largest remaining gap and
    affects the majority path.
 
-2. **The Sendblue webhook is not registered.** Their dashboard returns 400 on
-   `POST /api/v3/companies/webhook` with an **empty `Authorization: Bearer`
-   header** — a bug on their side, unchanged by re-login or hard refresh.
-   Request id `00000000-0000-4000-8000-00000000a004` for support. Until it is
-   fixed there are **no inbound replies**: no "Going", no "16 oz", and STOP is
-   honoured by the carrier but never recorded by us. Outbound is unaffected.
+2. ~~**The Sendblue webhook is not registered.**~~ **Fixed 2026-10-01 — and the
+   diagnosis above was wrong.** A webhook *was* registered the whole time. It
+   pointed at a dead ngrok tunnel from an early dev session:
+
+       https://701b-....ngrok-free.app/webhook/incoming
+
+   So inbound was never failing to arrive because of a missing registration; it
+   was arriving at a tunnel that had not existed for days. The dashboard 400 was
+   real but it was blocking the *edit*, not the registration — which is why
+   re-login and hard refresh changed nothing, and why chasing it got us nowhere.
+
+   Sendblue support pointed at the API instead of the dashboard:
+
+       PUT https://api.sendblue.co/api/account/webhooks
+       {"webhooks": {"receive": ["<url>"], "globalSecret": "<secret>"}}
+
+   `PUT` **replaces the entire configuration**, so `globalSecret` has to be
+   restated in the same call. Leaving it out would have dropped the secret, and
+   `_verify` fails closed without one — every inbound call would then have been
+   refused, which looks identical to the bug we had just finished fixing.
+
+   Now registered to the production service and verified end to end:
+
+   | Check | Result |
+   |---|---|
+   | `GET /webhooks/sendblue/inbound` | `200 {"status":"ok"}` — the probe route their validator needs |
+   | `POST` with the account's `globalSecret` | `ignored_outbound` (an echo of our own send) |
+   | `POST` with a wrong secret | `unauthorized` |
+   | `GET /api/account/webhooks` after the PUT | the Cloud Run URL, secret intact |
+
+   The previous configuration is saved at `/tmp/sendblue_webhooks_before.json`
+   if the replacement ever needs backing out.
+
+   Inbound has still never carried a **real member message** — the checks above
+   are synthetic. The first genuine reply is the thing left to watch.
+
+2b. **Outbound now needs `from_number`.** The account is on the `free_api`
+   plan, which carries no default sender: `POST /api/send-message` returns
+   `400 missing required parameter: "from_number"` unless `+15555550142` is
+   named on every send. It did not need this on 2026-09-30, so any caller
+   written against that run will start failing without having changed.
 
 3. **One number was paired by hand** to test outbound while the webhook is
    blocked (`messaging_consent_source = 'manual_pilot'`, deliberately not
