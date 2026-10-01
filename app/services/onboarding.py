@@ -401,9 +401,15 @@ def deregister(phone: str) -> Dict[str, Any]:
     first-ever visit, which is what makes "deregister and try again" a real
     test rather than one that passes because of leftovers.
 
-    Consent columns on the profile are deliberately left alone. They are a
-    record of what the member did, and unlinking a handset is not a reason to
-    rewrite history.
+    `user_profiles.phone_number` is cleared too, on any profile holding this
+    number. That one is not history, it is a live pointer: sendblue_client reads
+    it to decide where a member's reminders go. Leaving it meant a number could
+    be unlinked, bound to a different account, and still receive the previous
+    account's scheduled messages — delivered to whoever holds the handset now.
+
+    `messaging_consent_at` and `messaging_consent_source` ARE left alone. They
+    record something that actually happened, and unlinking a handset is not a
+    reason to rewrite that.
     """
     db = get_supabase()
     out: Dict[str, Any] = {"phone": phone, "activations": 0, "onboarding": 0}
@@ -427,6 +433,20 @@ def deregister(phone: str) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("onboarding.deregister_row_failed", error=str(exc)[:160])
         out["error"] = "could not clear the onboarding row"
+
+    # The outbound pointer. Without this the number keeps receiving the old
+    # account's reminders after it has been bound to a different one.
+    try:
+        res = (
+            db.table("user_profiles")
+            .update({"phone_number": None})
+            .eq("phone_number", phone)
+            .execute()
+        )
+        out["profiles_unlinked"] = len(getattr(res, "data", None) or [])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("onboarding.deregister_profile_failed", error=str(exc)[:160])
+        out["error"] = "could not clear the profile pointer"
 
     logger.info("onboarding.deregistered", **{k: v for k, v in out.items() if k != "phone"})
     return out
