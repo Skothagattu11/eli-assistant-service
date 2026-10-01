@@ -162,6 +162,11 @@ AT_CAP = (
     "Entropy account and I'll send a code to confirm it."
 )
 
+RESUBSCRIBE = (
+    "You turned these off. Open entropylifestyle.com and tap the Messages "
+    "button to switch them back on — it'll send you a fresh code."
+)
+
 BLOCKED = (
     "Too many wrong codes. Open entropylifestyle.com to connect your number, "
     "or reply later to start again."
@@ -391,6 +396,52 @@ def claim_start_code(phone: str, text: str) -> Tuple[bool, Optional[str]]:
     return True, row.get("slug")
 
 
+# ── deregister ────────────────────────────────────────────────────────────────
+
+def deregister(phone: str) -> Dict[str, Any]:
+    """Unlink a handset completely, so the website can register it again.
+
+    STOP already sets `active = false`, which stops the sending. It does not
+    clear the onboarding row, so the number keeps a stage — and a stage is what
+    `handle` routes on. Half-cleaned state is how a previously verified number
+    ends up being asked for an email it already proved.
+
+    This removes both: the activation rows for that number and the onboarding
+    row. The next start code from the website is then indistinguishable from a
+    first-ever visit, which is what makes "deregister and try again" a real
+    test rather than one that passes because of leftovers.
+
+    Consent columns on the profile are deliberately left alone. They are a
+    record of what the member did, and unlinking a handset is not a reason to
+    rewrite history.
+    """
+    db = get_supabase()
+    out: Dict[str, Any] = {"phone": phone, "activations": 0, "onboarding": 0}
+
+    try:
+        res = (
+            db.table("imessage_activations")
+            .delete()
+            .eq("phone_number", phone)
+            .eq("channel", "sendblue")
+            .execute()
+        )
+        out["activations"] = len(getattr(res, "data", None) or [])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("onboarding.deregister_activation_failed", error=str(exc)[:160])
+        out["error"] = "could not clear the activation"
+
+    try:
+        res = db.table(TABLE).delete().eq("phone_number", phone).execute()
+        out["onboarding"] = len(getattr(res, "data", None) or [])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("onboarding.deregister_row_failed", error=str(exc)[:160])
+        out["error"] = "could not clear the onboarding row"
+
+    logger.info("onboarding.deregistered", **{k: v for k, v in out.items() if k != "phone"})
+    return out
+
+
 # ── the machine ───────────────────────────────────────────────────────────────
 
 def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
@@ -405,17 +456,42 @@ def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
     stage = row.get("stage") or "new"
     count = int(row.get("message_count") or 0)
 
-    # A number with no row has not been invited. The website prefills a start
-    # code and the member hits send, so the code arriving IS the handover — and
-    # a number that texts without one is a wrong number, which gets the silence
-    # it got before onboarding existed.
-    if not row:
-        claimed, slug = claim_start_code(phone, text)
-        if not claimed:
-            logger.info("onboarding.uninvited")
-            return [], None
-        _save(phone, {"stage": "awaiting_name", "message_count": 1, "club_slug": slug})
+    # A START CODE ALWAYS RESTARTS, whatever state the number is in.
+    #
+    # This is checked before anything else because the website is the way back
+    # in. A number that unsubscribed, got blocked on wrong codes, or abandoned
+    # the conversation half-finished has a row whose stage would otherwise send
+    # it down a branch that makes no sense — a previously verified number was
+    # being asked for its email again. Claiming a fresh code wipes that and
+    # starts the conversation over, which is exactly what tapping the button on
+    # the website means.
+    #
+    # It stays safe because the code is minted by us, single-use, and spent on
+    # arrival: this is not "any text restarts", it is "an invitation restarts".
+    claimed, slug = claim_start_code(phone, text)
+    if claimed:
+        _save(phone, {
+            "stage": "awaiting_name",
+            "message_count": 1,
+            "code_attempts": 0,
+            "club_slug": slug,
+            "email": None,
+            "display_name": None,
+        })
+        logger.info("onboarding.restarted", had_stage=stage)
         return [ASK_NAME], None
+
+    # No row and no code: a number that was never invited. Silence, as before
+    # onboarding existed — otherwise every misdial costs a conversation.
+    if not row:
+        logger.info("onboarding.uninvited")
+        return [], None
+
+    # Verified here means the activation was turned off (a STOP) while the
+    # onboarding row survived. Point them at the website rather than restarting
+    # on a bare text: the button is what mints the code this needs.
+    if stage == "verified":
+        return [RESUBSCRIBE], None
 
     if stage == "blocked":
         # One explanation was already sent. Repeating it on every message turns
