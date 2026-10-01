@@ -110,7 +110,9 @@ async def sinch_inbound(request: Request):
 
     sinch = get_sinch_client()
 
-    async def _send(msg: str):
+    # Two arguments, as dispatch calls it. Same latent TypeError as the Sendblue
+    # handler had.
+    async def _send(_conversation_id: str, msg: str) -> None:
         await sinch.send_message(contact_id, msg)
 
     reply, intent = await dispatch(
@@ -122,8 +124,7 @@ async def sinch_inbound(request: Request):
         is_test=False,
     )
 
-    if reply:
-        await sinch.send_message(contact_id, reply)
+    # dispatch already sent it through send_fn.
 
     return {"status": "ok", "intent": intent}
 

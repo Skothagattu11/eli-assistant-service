@@ -1,0 +1,363 @@
+"""
+The assistant's tools.
+
+WHAT A "TOOL" IS HERE, AND WHAT IT IS NOT
+
+The obvious reading of "make the log routes tools" is that the model calls
+`/v/water` and the water gets logged. It cannot, and it must not.
+
+`POST /api/v1/actions/{token}/perform` requires a bearer token whose user
+matches the one the action was minted for. That is the whole security model of
+the action layer: the token says WHAT, the session says WHO. These links travel
+through iMessage, where forwarding a thread is one tap — if holding a token were
+enough to write, a forwarded screenshot would be a write capability on someone
+else's account.
+
+So the assistant never logs anything. Its tools come in two kinds:
+
+  LINK TOOLS hand the member a one-tap URL. The model decides *which* log is
+  wanted and for *which day*; the member taps; the write happens in their own
+  session, as them. This is not a limitation to work around — it is the reason
+  a stranger who intercepts the thread gets nothing.
+
+  READ TOOLS answer questions from real data, so the assistant can say "you're
+  third on the board" instead of guessing.
+
+WHAT THE ASSISTANT CANNOT READ YET
+
+There is no vitals endpoint. `/v/*` is served from mock data in the browser,
+and `hos-personalization-api` has no `GET /vitals/{date}`. So there is no read
+tool for water, sleep, weight or nutrition, and the system prompt says so
+plainly: the assistant must hand over a link rather than claim to know a number
+it has no way of knowing. An assistant that invents "you're at 1.2 L" is worse
+than one that says "here's your water log" — the first teaches the member that
+the numbers are fiction.
+
+Challenges, the leaderboard and the class schedule DO have real endpoints, so
+those are genuine reads.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from typing import Any, Dict
+
+import httpx
+import structlog
+from google.genai import types
+
+from app.core.config import settings
+
+logger = structlog.get_logger(__name__)
+
+# Where the member lands. The vitals pages are on the marketing host; action
+# tokens are on the app host, which claims /a/* in its AASA so an installed app
+# opens itself.
+VITALS_BASE = "https://entropylifestyle.com"
+ACTION_BASE = "https://app.entropylifestyle.com"
+
+# The five metrics that have a page. `food` takes ?scan=1 to open the camera
+# directly, which is what "scan" in a message should mean.
+METRICS = ("water", "sleep", "food", "weight", "sunlight")
+
+
+def _iso(d: date) -> str:
+    return d.isoformat()
+
+
+def _resolve_day(day: str | None) -> str | None:
+    """`today` / `yesterday` / an ISO date → an ISO date, or None for today.
+
+    Returning None rather than today's date keeps the URL clean: `/v/water` is
+    a nicer thing to receive in a text than `/v/water?d=2026-10-01`, and the
+    page already defaults to today.
+    """
+    if not day or day == "today":
+        return None
+    if day == "yesterday":
+        return _iso(date.today() - timedelta(days=1))
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+        return None if day == _iso(date.today()) else day
+    except ValueError:
+        return None
+
+
+# ── declarations ──────────────────────────────────────────────────────────────
+
+DECLARATIONS = [
+    types.FunctionDeclaration(
+        name="log_link",
+        description=(
+            "Get a one-tap link for the member to log one of their vitals. Use this "
+            "whenever they want to record water, sleep, food, weight or sun, or when "
+            "you are nudging them to. You cannot log it for them - they tap the link "
+            "and it saves in their account. For food, set scan=true when they want to "
+            "scan a barcode or photograph a meal, which opens the camera directly."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "metric": types.Schema(
+                    type=types.Type.STRING,
+                    enum=list(METRICS),
+                    description="Which vital to log.",
+                ),
+                "day": types.Schema(
+                    type=types.Type.STRING,
+                    description="'today', 'yesterday', or YYYY-MM-DD. Defaults to today.",
+                ),
+                "scan": types.Schema(
+                    type=types.Type.BOOLEAN,
+                    description="Food only: open the camera for a barcode or meal photo.",
+                ),
+            },
+            required=["metric"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="class_log_link",
+        description=(
+            "Get a one-tap link for the member to log a class they attended at their "
+            "club. The link asks them which club and which class from the last week, "
+            "so you do NOT need to know either - never ask them to name the class "
+            "first, just send the link."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "club_slug": types.Schema(
+                    type=types.Type.STRING,
+                    description=(
+                        "Optional. Only set this if the member clearly named one club. "
+                        "Leaving it out lets them choose, which is usually right."
+                    ),
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="challenge_link",
+        description=(
+            "Get a link to a club's challenge leaderboard or a specific challenge. "
+            "Use it when the member asks where they stand or how a challenge is going."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "club_slug": types.Schema(type=types.Type.STRING, description="The club's slug."),
+                "goal_id": types.Schema(
+                    type=types.Type.STRING,
+                    description="Optional challenge id, from get_challenges.",
+                ),
+            },
+            required=["club_slug"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="get_clubs",
+        description=(
+            "List the clubs this member belongs to, with slugs. Call this before any "
+            "tool that needs a club_slug, and to answer 'which clubs am I in'."
+        ),
+        parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+    ),
+    types.FunctionDeclaration(
+        name="get_challenges",
+        description=(
+            "The live challenges at one club, with each one's id, name and dates. Use "
+            "it to answer what is running before linking to a leaderboard."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={"club_slug": types.Schema(type=types.Type.STRING)},
+            required=["club_slug"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="get_schedule",
+        description=(
+            "Classes at a club between two dates, with times and coaches. Use it to "
+            "answer 'what's on tomorrow'. Do NOT use it to log a class - "
+            "class_log_link handles that and asks the member which one."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "club_slug": types.Schema(type=types.Type.STRING),
+                "days_ahead": types.Schema(
+                    type=types.Type.INTEGER,
+                    description="How many days forward to look. Default 7, max 31.",
+                ),
+            },
+            required=["club_slug"],
+        ),
+    ),
+]
+
+TOOLS = [types.Tool(function_declarations=DECLARATIONS)]
+
+
+# ── executors ─────────────────────────────────────────────────────────────────
+
+async def _mint(user_id: str, action: str, params: Dict[str, Any], ttl: int = 240) -> str | None:
+    """Mint an action token. Service-key only, so this can never run client-side."""
+    base = settings.PERSONALIZATION_API_URL.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.post(
+                f"{base}/api/v1/actions/mint",
+                headers={"x-service-key": settings.PERSONALIZATION_SERVICE_KEY},
+                json={
+                    "user_id": user_id,
+                    "action": action,
+                    "params": params,
+                    "source": "message",
+                    "channel": "sendblue",
+                    "ttl_minutes": ttl,
+                },
+            )
+            if r.status_code != 200:
+                logger.warning("assistant.mint_failed", action=action, status=r.status_code)
+                return None
+            return r.json().get("token")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.mint_error", action=action, error=str(exc))
+        return None
+
+
+async def _api_get(path: str, params: Dict[str, Any] | None = None) -> Any:
+    base = settings.PERSONALIZATION_API_URL.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.get(f"{base}{path}", params=params or {})
+            if r.status_code != 200:
+                return {"error": f"HTTP {r.status_code}"}
+            return r.json()
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)[:120]}
+
+
+async def _clubs(user_id: str) -> list[dict]:
+    """The member's clubs, read with the service key.
+
+    `GET /community/me/clubs` is bearer-authenticated and the assistant has no
+    member session, so this goes to the database view the same way the
+    scheduler does.
+    """
+    from app.core.database import get_supabase
+
+    db = get_supabase()
+    try:
+        rows = (
+            db.table("club_members")
+            .select("club_id, clubs(name, slug)")
+            .eq("user_id", user_id)
+            .eq("status", "active")
+            .execute()
+        ).data or []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.clubs_failed", error=str(exc))
+        return []
+
+    out = []
+    for r in rows:
+        c = r.get("clubs") or {}
+        # A club with no slug has no public page, so a link to it would 404.
+        if c.get("slug"):
+            out.append({"name": c.get("name") or "Club", "slug": c["slug"]})
+    return out
+
+
+async def execute(name: str, args: Dict[str, Any], user_id: str) -> Dict[str, Any]:
+    """Run one tool. Always returns a dict — the model sees whatever this says,
+    so an error has to be phrased as something it can act on."""
+
+    if name == "log_link":
+        metric = (args.get("metric") or "").strip()
+        if metric not in METRICS:
+            return {"error": f"unknown metric '{metric}'", "valid": list(METRICS)}
+        q = []
+        day = _resolve_day(args.get("day"))
+        if day:
+            q.append(f"d={day}")
+        if metric == "food" and args.get("scan"):
+            q.append("scan=1")
+        url = f"{VITALS_BASE}/v/{metric}" + (f"?{'&'.join(q)}" if q else "")
+        return {"url": url, "metric": metric, "for_day": day or "today"}
+
+    if name == "class_log_link":
+        slug = (args.get("club_slug") or "").strip() or None
+        token = await _mint(user_id, "log_class_pick", {"slug": slug} if slug else {})
+        if not token:
+            return {"error": "could not create the link"}
+        return {
+            "url": f"{ACTION_BASE}/a/{token}",
+            "note": "The page asks which club and which class; nothing to ask first.",
+        }
+
+    if name == "challenge_link":
+        slug = (args.get("club_slug") or "").strip()
+        goal_id = (args.get("goal_id") or "").strip()
+        if not slug:
+            return {"error": "club_slug is required; call get_clubs first"}
+        action = "view_challenge" if goal_id else "view_leaderboard"
+        params = {"slug": slug, "goal_id": goal_id} if goal_id else {"slug": slug}
+        token = await _mint(user_id, action, params)
+        if not token:
+            return {"error": "could not create the link"}
+        return {"url": f"{ACTION_BASE}/a/{token}"}
+
+    if name == "get_clubs":
+        clubs = await _clubs(user_id)
+        if not clubs:
+            return {"clubs": [], "note": "This member is not in a club with a public page."}
+        # A member in seventeen clubs would blow the context and help nobody.
+        return {"clubs": clubs[:12], "total": len(clubs)}
+
+    if name == "get_challenges":
+        slug = (args.get("club_slug") or "").strip()
+        if not slug:
+            return {"error": "club_slug is required"}
+        data = await _api_get(f"/api/v1/community/{slug}")
+        if isinstance(data, dict) and data.get("error"):
+            return data
+        items = (data or {}).get("challenges") or []
+        return {
+            "challenges": [
+                {
+                    "id": c.get("id"),
+                    "name": c.get("name") or c.get("title"),
+                    "status": c.get("status"),
+                    "endsAt": c.get("endsAt") or c.get("ends_at"),
+                }
+                for c in items[:6]
+            ]
+        }
+
+    if name == "get_schedule":
+        slug = (args.get("club_slug") or "").strip()
+        if not slug:
+            return {"error": "club_slug is required"}
+        ahead = min(int(args.get("days_ahead") or 7), 31)
+        today = date.today()
+        data = await _api_get(
+            f"/api/v1/community/{slug}/schedule",
+            {"from": _iso(today), "to": _iso(today + timedelta(days=ahead)), "kind": "class"},
+        )
+        if isinstance(data, dict) and data.get("error"):
+            return data
+        items = (data or {}).get("items") or []
+        return {
+            "classes": [
+                {
+                    "name": i.get("name"),
+                    "date": i.get("date"),
+                    "time": i.get("startTime"),
+                    "coach": i.get("coachName"),
+                    "going": i.get("goingCount"),
+                }
+                for i in items[:12]
+            ]
+        }
+
+    return {"error": f"unknown tool '{name}'"}

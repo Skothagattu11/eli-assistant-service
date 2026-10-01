@@ -35,6 +35,7 @@ def make_config(
     temperature: float = 0.3,
     max_tokens: int = 1024,
     thinking_budget: int | None = None,
+    tools: list | None = None,
 ) -> types.GenerateContentConfig:
     """Build a generation config.
 
@@ -44,12 +45,17 @@ def make_config(
     exhaust the budget mid-object and emit truncated JSON that no parser can
     recover. Structured extraction gains nothing from thinking anyway - the
     schema is fixed and the work is transcription, not reasoning.
+   
+    tools: function declarations for tool use. Mutually exclusive with
+    json_mode in practice - a model deciding between a function call and a
+    JSON object does neither reliably - so callers pick one.
     """
     return types.GenerateContentConfig(
         system_instruction=system_instruction,
         temperature=temperature,
         max_output_tokens=max_tokens,
         **({"response_mime_type": "application/json"} if json_mode else {}),
+        **({"tools": tools} if tools else {}),
         **(
             {"thinking_config": types.ThinkingConfig(thinking_budget=thinking_budget)}
             if thinking_budget is not None

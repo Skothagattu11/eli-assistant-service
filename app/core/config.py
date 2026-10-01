@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     PERSONALIZATION_API_URL: str = "http://localhost:8002"
     PERSONALIZATION_SERVICE_KEY: str = ""   # Must match SERVICE_API_KEY on personalization API
 
+    # The tool-using assistant. Off by default: it can hand a member a link
+    # that writes to their account, so it should be switched on deliberately
+    # per environment rather than by deploying.
+    ASSISTANT_ENABLED: bool = False
+
     SUPABASE_URL: str = ""
     SUPABASE_KEY: str = ""
     SUPABASE_SERVICE_KEY: str = ""   # service-role key; preferred by get_supabase() when set

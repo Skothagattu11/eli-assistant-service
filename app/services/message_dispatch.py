@@ -34,6 +34,7 @@ from app.handlers.rehab_handler import handle_rehab
 from app.core.database import get_user_local_date
 from app.services.context_service import ContextService
 from app.services.intent_router import IntentRouter, Intent
+from app.services import assistant
 
 logger = structlog.get_logger(__name__)
 _intent_router = IntentRouter()
@@ -140,8 +141,17 @@ async def dispatch(
         save_session(user_id, db=db, last_context={"type": "evening_checkin", "pending_followup": True})
         reply = "Noted. Anything worth logging — wins or challenges?\n(Reply 'skip' to finish)"
     else:
-        # LLM classification
-        llm_intent = await _intent_router.classify_with_llm(text)
+        # LLM classification. Vertex returns 429 RESOURCE_EXHAUSTED under load,
+        # and an uncaught one here used to escape as a 500 — which on a
+        # messaging channel is not an error page, it is silence: the member
+        # texts and nothing ever comes back. Treating a classifier failure as
+        # "a question" costs one slightly-worse routing decision and keeps the
+        # conversation alive.
+        try:
+            llm_intent = await _intent_router.classify_with_llm(text)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("dispatch.classify_failed", error=str(exc)[:160])
+            llm_intent = Intent.QUESTION
         user_ctx = await _context_service.fetch(user_id, today)
 
         # Merge plan data into ctx if context service returned empty
@@ -156,7 +166,18 @@ async def dispatch(
         if llm_intent == Intent.CART_CHECK:
             reply = await handle_cart_check(user_id, text, user_ctx, db)
         else:
-            reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
+            # The assistant goes first because it is the only path that can
+            # hand over a link that actually writes. It returns None when it
+            # has nothing — a model error, an empty candidate, or a reply it
+            # refused to send because the links in it were invented — and the
+            # QA handler then answers as it always did. Falling back rather
+            # than failing means switching this on cannot take the channel
+            # down; the worst case is the behaviour from before it existed.
+            reply = None
+            if settings.ASSISTANT_ENABLED:
+                reply, _urls = await assistant.run(user_id, text, session.get("history") or [])
+            if not reply:
+                reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
 
         intent = llm_intent  # use refined intent for return value
 

@@ -272,7 +272,10 @@ async def sendblue_inbound(request: Request):
     if media_url and not text:
         text = "[photo]"
 
-    async def _send(msg: str):
+    # dispatch calls this as (conversation_id, body) — see its docstring. Taking
+    # a single argument raised TypeError on every reply, which never showed
+    # because inbound was pointed at a dead tunnel until 2026-10-01.
+    async def _send(_conversation_id: str, msg: str) -> None:
         await client.send_message(from_number, msg)
 
     reply, intent = await dispatch(
@@ -284,8 +287,8 @@ async def sendblue_inbound(request: Request):
         is_test=False,
     )
 
-    if reply:
-        await client.send_message(from_number, reply)
+    # No send here: dispatch already sent through send_fn. Doing it again is how
+    # a member gets every answer twice.
 
     logger.info(
         "sendblue.inbound_handled",
