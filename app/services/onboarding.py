@@ -319,7 +319,7 @@ def _verify_code(email: str, code: str) -> Optional[str]:
         return None
 
 
-def _first_name(user_id: str) -> Optional[str]:
+def first_name_for(user_id: str) -> Optional[str]:
     try:
         res = (
             get_supabase().table("user_profiles")
@@ -561,7 +561,7 @@ def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
             _set_nickname(user_id, display)
 
         logger.info("onboarding.verified", phone_suffix=phone[-4:])
-        return welcome_messages(display or _first_name(user_id)), user_id
+        return welcome_messages(display or first_name_for(user_id)), user_id
 
     # ── an email, at any earlier stage ──
     e = _EMAIL_RE.search(text)

@@ -78,7 +78,7 @@ def _verify(request: Request) -> bool:
 _CODE_RE = re.compile(r"\b([2-9A-HJ-NP-Za-km-z]{6})\b")
 
 
-def _try_pair(phone: str, text: str, db) -> bool:
+def _try_pair(phone: str, text: str, db) -> str | None:
     """Link an unknown number to a member using a pairing code in their text.
 
     The code was minted by /api/v1/actions/pair while the member was signed in
@@ -86,11 +86,13 @@ def _try_pair(phone: str, text: str, db) -> bool:
     of sending is the consent, which is why this is also where
     messaging_consent_at is written.
 
-    Returns True when the number was linked.
+    Returns the member's user id when the number was linked, so the caller can
+    greet them by name. A bool would do for the branch, but then the welcome
+    would have to look the activation back up to say anything personal.
     """
     m = _CODE_RE.search(text or "")
     if not m:
-        return False
+        return None
     code = m.group(1).upper()
 
     try:
@@ -105,22 +107,22 @@ def _try_pair(phone: str, text: str, db) -> bool:
         rows = getattr(res, "data", None) or []
     except Exception as exc:  # noqa: BLE001
         logger.warning("sendblue.pair_lookup_failed", error=str(exc))
-        return False
+        return None
 
     if not rows:
-        return False
+        return None
     row = rows[0]
     if row.get("used_at"):
         logger.info("sendblue.pair_code_already_used")
-        return False
+        return None
 
     expires = row.get("expires_at")
     try:
         if expires and datetime.fromisoformat(str(expires).replace("Z", "+00:00")) <= datetime.now(timezone.utc):
             logger.info("sendblue.pair_code_expired")
-            return False
+            return None
     except ValueError:
-        return False
+        return None
 
     user_id = row["user_id"]
 
@@ -132,7 +134,7 @@ def _try_pair(phone: str, text: str, db) -> bool:
           .eq("token", code).is_("used_at", "null").execute()
     except Exception as exc:  # noqa: BLE001
         logger.warning("sendblue.pair_spend_failed", error=str(exc))
-        return False
+        return None
 
     try:
         # conversation_sid is null for this channel: Sendblue has no conversation
@@ -147,7 +149,7 @@ def _try_pair(phone: str, text: str, db) -> bool:
         )
     except Exception as exc:  # noqa: BLE001
         logger.error("sendblue.pair_activation_failed", error=str(exc))
-        return False
+        return None
 
     # Their text is the consent record.
     try:
@@ -163,7 +165,7 @@ def _try_pair(phone: str, text: str, db) -> bool:
         logger.warning("sendblue.pair_consent_write_failed", error=str(exc))
 
     logger.info("sendblue.paired")
-    return True
+    return user_id
 
 
 def _get_activation_by_phone(phone: str, db) -> dict | None:
@@ -245,12 +247,18 @@ async def sendblue_inbound(request: Request):
         # are, and sending it is the consent.
         paired = _try_pair(from_number, text, db)
         if paired:
+            # The same welcome a new visitor gets. This path used to send one
+            # line — "you're connected" — which tells a member nothing about
+            # what they just connected TO. Knowing you can text what you ate and
+            # have it logged is the whole point, and a signed-in member needs
+            # that as much as a stranger does; they simply did not have to prove
+            # who they are first.
+            #
+            # The name comes from their profile rather than being asked for,
+            # because pairing already identified them.
             client = get_sendblue_client()
-            await client.send_message(
-                from_number,
-                "You're connected. I'll send reminders for your classes and "
-                "challenges — reply STOP any time to turn them off.",
-            )
+            for msg in onboarding.welcome_messages(onboarding.first_name_for(paired)):
+                await client.send_message(from_number, msg)
             return {"status": "paired"}
 
         # Still unknown. Previously dropped without a reply, which protected the
