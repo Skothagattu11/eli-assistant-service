@@ -116,6 +116,26 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="vitals_link",
+        description=(
+            "A link to the member's whole day — readiness, sleep, steps, food, water, "
+            "sun and weight on one page. Use it when they ask to see their vitals, how "
+            "their day looks, or where they stand overall, rather than for logging one "
+            "thing. The link is personal and stops working once they ask for another, "
+            "so send the one this returns and never an older one from earlier in the "
+            "conversation."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "day": types.Schema(
+                    type=types.Type.STRING,
+                    description="'today', 'yesterday' or YYYY-MM-DD. Defaults to today.",
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
         name="class_log_link",
         description=(
             "Get a one-tap link for the member to log a class they attended at their "
@@ -376,6 +396,35 @@ async def _mint(user_id: str, action: str, params: Dict[str, Any], ttl: int = 24
         return None
 
 
+async def _vitals_token(user_id: str) -> Optional[str]:
+    """The member's current vitals link token.
+
+    Every /v URL needs it. Without one the page has no session and falls back to
+    demo data — so a link sent without a token shows the member someone else's
+    day, which is worse than sending no link at all.
+
+    Minting replaces whatever they had, which is the point: a URL shared last
+    week stops working the moment its owner asks again. The API reuses a token
+    minted in the last two minutes, so one reply carrying two links does not
+    invalidate the first before it is tapped.
+    """
+    base = settings.PERSONALIZATION_API_URL.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.post(
+                f"{base}/api/v1/vitals/link",
+                headers={"x-service-key": settings.PERSONALIZATION_SERVICE_KEY},
+                json={"user_id": user_id},
+            )
+        if r.status_code != 200:
+            logger.warning("assistant.vitals_link_failed", status=r.status_code)
+            return None
+        return r.json().get("token")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.vitals_link_error", error=str(exc)[:160])
+        return None
+
+
 async def _api_get(path: str, params: Dict[str, Any] | None = None) -> Any:
     base = settings.PERSONALIZATION_API_URL.rstrip("/")
     try:
@@ -444,8 +493,25 @@ async def execute(
             q.append(f"d={day}")
         if metric == "food" and args.get("scan"):
             q.append("scan=1")
-        url = f"{VITALS_BASE}/v/{metric}" + (f"?{'&'.join(q)}" if q else "")
+        # The token is what makes the page theirs. Without it they would open a
+        # demo, so a link that cannot be signed is not worth sending.
+        token = await _vitals_token(user_id)
+        if not token:
+            return {"error": "could not make a link for their vitals just now"}
+        q.append(f"t={token}")
+        url = f"{VITALS_BASE}/v/{metric}?{'&'.join(q)}"
         return {"url": url, "metric": metric, "for_day": day or "today"}
+
+    if name == "vitals_link":
+        token = await _vitals_token(user_id)
+        if not token:
+            return {"error": "could not make a link for their vitals just now"}
+        day = _resolve_day(args.get("day"))
+        q = [f"t={token}"] + ([f"d={day}"] if day else [])
+        return {
+            "url": f"{VITALS_BASE}/v?{'&'.join(q)}",
+            "note": "Opens their whole day. The link stops working once they ask for a new one.",
+        }
 
     if name == "class_log_link":
         slug = (args.get("club_slug") or "").strip() or None
