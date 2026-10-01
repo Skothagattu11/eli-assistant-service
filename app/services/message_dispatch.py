@@ -191,9 +191,11 @@ async def dispatch(
                 # a paired handset, or the app supplied the session's user_id.
                 # Neither is a forwarded link, which is the thing the action
                 # tokens defend against. See log_writer's module docstring.
+                history = session.get("history") or []
                 reply, _urls = await assistant.run(
-                    user_id, text, session.get("history") or [],
+                    user_id, text, history,
                     ctx=user_ctx, can_write=True,
+                    memory=assistant.build_memory(user_id, history, db),
                 )
                 assistant_answered = bool(reply)
             if not reply:

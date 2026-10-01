@@ -50,6 +50,15 @@ logger = structlog.get_logger(__name__)
 
 MAX_ROUNDS = 4
 
+# Recent turns replayed verbatim. Six was three exchanges — a member answering
+# "sure" to something offered four messages ago got "ok". Everything older is
+# summarised into the memory block instead.
+HISTORY_WINDOW = 20
+
+# Archived days whose summaries are carried in. A week is enough for "same as
+# Tuesday" and "how's my week going" without paying for a month of context.
+MEMORY_DAYS = 7
+
 SYSTEM = """You are Entropy's assistant, texting a member on iMessage.
 
 WHO YOU ARE
@@ -210,7 +219,48 @@ def _links_are_real(text: str, issued: set[str]) -> bool:
     return True
 
 
-def _system_for(ctx: Any | None) -> str:
+def build_memory(user_id: str, history: List[Dict[str, str]], db: Any) -> str:
+    """What the member has told us before, beyond the turns replayed verbatim.
+
+    Three layers, cheapest first: the name they gave at onboarding, what they
+    asked earlier today that has scrolled out of HISTORY_WINDOW, and the
+    nightly summaries of the days before (archive_service writes those when a
+    session expires at the member's midnight). Each layer is optional — a new
+    member has none of them, and a missing layer must never cost the reply.
+    """
+    lines: list[str] = []
+
+    try:
+        rows = (
+            db.table("messaging_onboarding").select("display_name")
+            .eq("user_id", user_id).not_.is_("display_name", "null")
+            .limit(1).execute()
+        ).data or []
+        if rows:
+            lines.append(f"Their name: {rows[0]['display_name']}")
+    except Exception as exc:  # noqa: BLE001
+        logger.info("assistant.memory_name_failed", error=str(exc)[:120])
+
+    older = (history or [])[:-HISTORY_WINDOW]
+    asked = [h.get("content", "")[:120].replace("\n", " ")
+             for h in older if h.get("role") == "user"]
+    if asked:
+        lines.append("Earlier today they said: " + " | ".join(asked[-15:]))
+
+    try:
+        from app.crud.chat_history import get_recent_history_summaries  # noqa: PLC0415
+
+        days = get_recent_history_summaries(user_id, db, limit=MEMORY_DAYS)
+        for d in days:
+            if (d.get("summary") or "").strip():
+                lines.append(f"{d.get('date')}: {d['summary'].strip()}")
+    except Exception as exc:  # noqa: BLE001
+        logger.info("assistant.memory_days_failed", error=str(exc)[:120])
+
+    return "\n".join(lines)
+
+
+def _system_for(ctx: Any | None, memory: str = "") -> str:
     """The prompt, with the member's real context appended.
 
     Injected every turn rather than offered as a tool. A tool the model may or
@@ -219,19 +269,25 @@ def _system_for(ctx: Any | None) -> str:
     The block is already built for qa_handler, so this reuses it rather than
     growing a second description of the same member that can drift.
     """
+    base = SYSTEM
+    if memory:
+        base += (
+            "\n\nMEMORY (your past conversations with them — use it the way a "
+            "person who remembers would, without reciting it)\n" + memory
+        )
     if ctx is None:
-        return SYSTEM
+        return base
     try:
         from app.handlers.qa_handler import _build_context_block  # noqa: PLC0415
 
         block = (_build_context_block(ctx) or "").strip()
     except Exception as exc:  # noqa: BLE001
         logger.warning("assistant.context_block_failed", error=str(exc)[:160])
-        return SYSTEM
+        return base
     if not block:
-        return SYSTEM
+        return base
     header = "\n\nCONTEXT (real, read from their account just now)\n"
-    return SYSTEM + header + block
+    return base + header + block
 
 
 async def run(
@@ -240,6 +296,7 @@ async def run(
     history: List[Dict[str, str]] | None = None,
     ctx: Any | None = None,
     can_write: bool = False,
+    memory: str = "",
 ) -> tuple[str | None, List[str]]:
     """Answer one message. Returns (reply, urls_issued).
 
@@ -249,12 +306,12 @@ async def run(
     """
     client = get_client()
     config = make_config(
-        system_instruction=_system_for(ctx), temperature=0.4, max_tokens=700,
+        system_instruction=_system_for(ctx, memory), temperature=0.4, max_tokens=700,
         tools=tools_for(can_write),
     )
 
     contents: list[types.Content] = []
-    for h in (history or [])[-6:]:
+    for h in (history or [])[-HISTORY_WINDOW:]:
         contents.append(
             types.Content(
                 role="model" if h.get("role") == "assistant" else "user",

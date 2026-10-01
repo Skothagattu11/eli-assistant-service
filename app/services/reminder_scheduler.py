@@ -15,7 +15,15 @@ from app.services.gemini_client import get_client, make_config, FLASH
 from app.services.sinch_client import get_sinch_client
 
 logger = structlog.get_logger(__name__)
-_scheduler = AsyncIOScheduler()
+# misfire_grace_time defaults to ONE second. Cloud Run throttles CPU between
+# requests, so the loop wakes a few seconds after a job is due and APScheduler
+# skips the run outright — logging only "was missed by 0:00:04". The hourly
+# archival was skipped this way every hour from 2026-09-15 to 2026-10-01, so no
+# chat was summarised in that time. Same failure, same fix as
+# hos-notification-system (a426326).
+_scheduler = AsyncIOScheduler(
+    job_defaults={"misfire_grace_time": 300, "coalesce": True, "max_instances": 1}
+)
 _context_service = ContextService()
 
 
@@ -524,7 +532,10 @@ async def _run_archival():
 
 def start_scheduler():
     _scheduler.add_job(_run_reminders, IntervalTrigger(minutes=5), id="reminders", replace_existing=True)
-    _scheduler.add_job(_run_archival, IntervalTrigger(hours=1), id="archival", replace_existing=True)
+    # Late is harmless — it archives whatever has expired by then. Skipped costs
+    # an hour of members' memory, so it gets the whole interval as grace.
+    _scheduler.add_job(_run_archival, IntervalTrigger(hours=1), id="archival",
+                       replace_existing=True, misfire_grace_time=3600)
     _scheduler.start()
     logger.info("Reminder scheduler started")
 

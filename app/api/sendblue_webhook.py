@@ -35,12 +35,15 @@ Docs: https://docs.sendblue.com/api-v2
 from __future__ import annotations
 
 import hmac
+import re
 import structlog
 from fastapi import APIRouter, Request
 
 from app.core.config import settings
 from app.core.database import get_supabase
 from app.crud.activations import deactivate_user
+from app.crud.sessions import append_exchange
+from app.services.assistant_tools import revoke_vitals_links
 from app.services.message_dispatch import dispatch
 from app.services.sendblue_client import get_sendblue_client
 from app.services import onboarding
@@ -48,6 +51,43 @@ from app.services import onboarding
 logger = structlog.get_logger(__name__)
 
 router = APIRouter()
+
+
+_LINK_RE = re.compile(r"https://(?:app\.)?entropylifestyle\.com/[^\s<>\"')]+")
+
+
+def split_links(msg: str) -> list[str]:
+    """The text, then each of our links as its own message.
+
+    iMessage only draws a preview card for a message that is nothing but a URL;
+    a link inside a sentence is a long run of blue text. Sent on its own, the
+    same link becomes a tappable card with the page's title and image.
+    """
+    links = [u.rstrip(".,);:") for u in _LINK_RE.findall(msg or "")]
+    if not links:
+        return [msg]
+    text = msg
+    for u in links:
+        text = text.replace(u, "")
+    # "Here you go: " → "Here you go" — the card is what follows.
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip().rstrip(":").strip()
+    return ([text] if text else []) + list(dict.fromkeys(links))
+
+
+def _remember(user_id: str, user_text: str, msgs: list[str], db) -> None:
+    """Put an onboarding turn in the same history the assistant reads.
+
+    Onboarding sends straight from here, so none of it reached chat_sessions:
+    the assistant's first view of a new member was a bare "Martin", with the
+    question that prompted it nowhere in its context.
+    """
+    if not msgs:
+        return
+    try:
+        append_exchange(user_id, user_text, "\n\n".join(msgs), db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("sendblue.history_append_failed", error=str(exc)[:160])
 
 
 def _verify(request: Request) -> bool:
@@ -139,6 +179,7 @@ async def sendblue_inbound(request: Request):
         act = _get_activation_by_phone(from_number, db)
         if act:
             deactivate_user(act["user_id"], db)
+            await revoke_vitals_links(act["user_id"])
         logger.info("sendblue.carrier_opt_out")
         return {"status": "opted_out"}
 
@@ -155,6 +196,10 @@ async def sendblue_inbound(request: Request):
             client = get_sendblue_client()
             for m in msgs:
                 await client.send_message(from_number, m)
+        if new_user_id:
+            # The code itself is a credential, even a spent one — the thread
+            # records that one was sent, not what it was.
+            _remember(new_user_id, "[verification code]", msgs, db)
         logger.info("sendblue.onboarding", replied=len(msgs), verified=bool(new_user_id))
         return {"status": "onboarding", "verified": bool(new_user_id)}
 
@@ -163,6 +208,7 @@ async def sendblue_inbound(request: Request):
 
     if text.lower() in ("stop", "unsubscribe", "stopall", "quit"):
         deactivate_user(user_id, db)
+        await revoke_vitals_links(user_id)
         try:
             get_supabase().table("user_profiles").update(
                 {"messaging_opted_out_at": "now()"}
@@ -171,6 +217,17 @@ async def sendblue_inbound(request: Request):
             logger.warning("sendblue.opt_out_write_failed", error=str(exc))
         await client.send_message(from_number, "You're unsubscribed. Reply START to turn messages back on.")
         return {"status": "deactivated"}
+
+    # Bound, but still answering "what should I call you?". The code binds the
+    # handset before the name is asked, so without this the reply went to the
+    # assistant, which had never seen the question.
+    if onboarding.is_awaiting_name(from_number):
+        msgs, _ = onboarding.handle(from_number, text)
+        for m in msgs:
+            await client.send_message(from_number, m)
+        _remember(user_id, text, msgs, db)
+        logger.info("sendblue.onboarding_name", replied=len(msgs))
+        return {"status": "onboarding_name"}
 
     # A photo with no caption is a meal. That is the only thing members send
     # images of here, and it saves asking "what is this?" for the one inbound
@@ -182,7 +239,8 @@ async def sendblue_inbound(request: Request):
     # a single argument raised TypeError on every reply, which never showed
     # because inbound was pointed at a dead tunnel until 2026-10-01.
     async def _send(_conversation_id: str, msg: str) -> None:
-        await client.send_message(from_number, msg)
+        for part in split_links(msg):
+            await client.send_message(from_number, part)
 
     reply, intent = await dispatch(
         user_id=user_id,

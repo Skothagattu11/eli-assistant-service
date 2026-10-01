@@ -75,7 +75,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import structlog
 
-from app.core.database import get_supabase
+from app.core.database import get_supabase, new_auth_client
 from app.crud.activations import save_activation
 
 logger = structlog.get_logger(__name__)
@@ -337,7 +337,7 @@ def _send_code(email: str) -> bool:
     knowing where to look.
     """
     try:
-        get_supabase().auth.sign_in_with_otp(
+        new_auth_client().auth.sign_in_with_otp(
             {"email": email, "options": {"should_create_user": True}}
         )
         return True
@@ -349,7 +349,7 @@ def _send_code(email: str) -> bool:
 def _verify_code(email: str, code: str) -> Optional[str]:
     """Check the code. Returns the user id, or None."""
     try:
-        res = get_supabase().auth.verify_otp(
+        res = new_auth_client().auth.verify_otp(
             {"email": email, "token": code, "type": "email"}
         )
         user = getattr(res, "user", None)
@@ -422,7 +422,11 @@ def deregister(phone: str) -> Dict[str, Any]:
             .eq("channel", "sendblue")
             .execute()
         )
-        out["activations"] = len(getattr(res, "data", None) or [])
+        rows = getattr(res, "data", None) or []
+        out["activations"] = len(rows)
+        # Whose vitals links to revoke — the caller does it, since that is an
+        # async call to the personalization API and this is not async.
+        out["user_ids"] = sorted({str(r["user_id"]) for r in rows if r.get("user_id")})
     except Exception as exc:  # noqa: BLE001
         logger.warning("onboarding.deregister_activation_failed", error=str(exc)[:160])
         out["error"] = "could not clear the activation"
@@ -448,11 +452,23 @@ def deregister(phone: str) -> Dict[str, Any]:
         logger.warning("onboarding.deregister_profile_failed", error=str(exc)[:160])
         out["error"] = "could not clear the profile pointer"
 
-    logger.info("onboarding.deregistered", **{k: v for k, v in out.items() if k != "phone"})
+    logger.info("onboarding.deregistered",
+                **{k: v for k, v in out.items() if k not in ("phone", "user_ids")})
     return out
 
 
 # ── the machine ───────────────────────────────────────────────────────────────
+
+def is_awaiting_name(phone: str) -> bool:
+    """A bound handset we have asked for a name and not yet heard one from.
+
+    The code binds the handset before the name is asked, so the webhook sees an
+    activation and would hand the reply to the assistant — which has never seen
+    "what should I call you?" and answered "Martin" with "I'm not sure what you
+    mean". The webhook checks this first and sends the reply back here instead.
+    """
+    return (_get(phone) or {}).get("stage") == "awaiting_name"
+
 
 def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
     """Advance onboarding for a number we do not recognise.

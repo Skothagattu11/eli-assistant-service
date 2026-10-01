@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.services import onboarding
+from app.services.assistant_tools import revoke_vitals_links
 
 logger = structlog.get_logger(__name__)
 
@@ -67,6 +68,10 @@ async def deregister(body: DeregisterRequest):
     if not phone.startswith("+"):
         raise HTTPException(status_code=400, detail="Phone must be E.164, starting with +")
     result = onboarding.deregister(phone)
+    # The handset is gone, so the links it was sent must go with it — a number
+    # that gets recycled must not open the previous owner's day.
+    for uid in result.pop("user_ids", []):
+        await revoke_vitals_links(uid)
     if result.get("error"):
         raise HTTPException(status_code=502, detail=result["error"])
     return result

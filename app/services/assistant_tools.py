@@ -121,9 +121,9 @@ DECLARATIONS = [
             "A link to the member's whole day — readiness, sleep, steps, food, water, "
             "sun and weight on one page. Use it when they ask to see their vitals, how "
             "their day looks, or where they stand overall, rather than for logging one "
-            "thing. The link is personal and stops working once they ask for another, "
-            "so send the one this returns and never an older one from earlier in the "
-            "conversation."
+            "thing. The link is personal and expires, and links earlier in the "
+            "conversation are hidden from you, so always call this and send the one it "
+            "returns."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
@@ -396,6 +396,35 @@ async def _mint(user_id: str, action: str, params: Dict[str, Any], ttl: int = 24
         return None
 
 
+def _short_url(code: str, metric: Optional[str], q: list[str]) -> str:
+    """entropylifestyle.com/m/<code>[/<metric>][?d=…]
+
+    The website stores the code for the tab and forwards to /v, so the code is
+    in the address bar for one redirect and never in a link the page builds. A
+    bare URL with nothing after it reads as a link in a text, not as noise —
+    and it is what iMessage turns into a preview card.
+    """
+    url = f"{VITALS_BASE}/m/{code}" + (f"/{metric}" if metric else "")
+    return url + (f"?{'&'.join(q)}" if q else "")
+
+
+async def revoke_vitals_links(user_id: str) -> None:
+    """Every vitals link this member has stops working. Best effort: STOP must
+    complete even if the API is down, and the links expire on their own."""
+    base = settings.PERSONALIZATION_API_URL.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.post(
+                f"{base}/api/v1/vitals/link/revoke",
+                headers={"x-service-key": settings.PERSONALIZATION_SERVICE_KEY},
+                json={"user_id": user_id},
+            )
+        if r.status_code != 200:
+            logger.warning("assistant.vitals_revoke_failed", status=r.status_code)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.vitals_revoke_error", error=str(exc)[:160])
+
+
 async def _vitals_token(user_id: str) -> Optional[str]:
     """The member's current vitals link token.
 
@@ -403,10 +432,8 @@ async def _vitals_token(user_id: str) -> Optional[str]:
     demo data — so a link sent without a token shows the member someone else's
     day, which is worse than sending no link at all.
 
-    Minting replaces whatever they had, which is the point: a URL shared last
-    week stops working the moment its owner asks again. The API reuses a token
-    minted in the last two minutes, so one reply carrying two links does not
-    invalidate the first before it is tapped.
+    A short code, valid for a week; earlier ones keep working until they
+    expire, and STOP or deregister revokes them all (revoke_vitals_links).
     """
     base = settings.PERSONALIZATION_API_URL.rstrip("/")
     try:
@@ -493,24 +520,22 @@ async def execute(
             q.append(f"d={day}")
         if metric == "food" and args.get("scan"):
             q.append("scan=1")
-        # The token is what makes the page theirs. Without it they would open a
+        # The code is what makes the page theirs. Without it they would open a
         # demo, so a link that cannot be signed is not worth sending.
         token = await _vitals_token(user_id)
         if not token:
             return {"error": "could not make a link for their vitals just now"}
-        q.append(f"t={token}")
-        url = f"{VITALS_BASE}/v/{metric}?{'&'.join(q)}"
-        return {"url": url, "metric": metric, "for_day": day or "today"}
+        return {"url": _short_url(token, metric, q), "metric": metric,
+                "for_day": day or "today"}
 
     if name == "vitals_link":
         token = await _vitals_token(user_id)
         if not token:
             return {"error": "could not make a link for their vitals just now"}
         day = _resolve_day(args.get("day"))
-        q = [f"t={token}"] + ([f"d={day}"] if day else [])
         return {
-            "url": f"{VITALS_BASE}/v?{'&'.join(q)}",
-            "note": "Opens their whole day. The link stops working once they ask for a new one.",
+            "url": _short_url(token, None, [f"d={day}"] if day else []),
+            "note": "Opens their whole day. The link works for a week.",
         }
 
     if name == "class_log_link":

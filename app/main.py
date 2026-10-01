@@ -105,7 +105,7 @@ async def create_new_session(user_id: str, payload: dict = {}):
     """Create a new chat session (user clicked 'New Chat')."""
     from app.crud.sessions import create_session, deactivate_session, get_active_session
     db = get_supabase()
-    user_tz = payload.get("user_tz", "UTC")
+    user_tz = payload.get("user_tz")  # None → the profile's timezone
     # Deactivate current active session
     current = get_active_session(user_id, db)
     if current:

@@ -17,6 +17,25 @@ def get_supabase() -> Client:
     return _client
 
 
+def new_auth_client() -> Client:
+    """A throwaway client for auth calls that sign someone in.
+
+    Never the shared one. supabase-py listens for its own SIGNED_IN event and
+    swaps the client's PostgREST Authorization header to that user's JWT, so a
+    verify_otp on get_supabase() turned the whole process into that member:
+    every later read and write ran under their RLS, and messaging_onboarding
+    (RLS on, no policies) refused the write that should have moved them to
+    awaiting_name — silently, because _save only logs.
+    """
+    from supabase import ClientOptions  # noqa: PLC0415
+
+    key = settings.SUPABASE_KEY or settings.SUPABASE_SERVICE_KEY
+    return create_client(
+        settings.SUPABASE_URL, key,
+        options=ClientOptions(auto_refresh_token=False, persist_session=False),
+    )
+
+
 def get_user_local_date(user_id: str, db: Client | None = None) -> tuple[str, str]:
     """
     Return (today_str, tz_name) using the user's timezone from user_profiles.

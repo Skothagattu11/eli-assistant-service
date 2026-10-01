@@ -86,6 +86,7 @@ def get_recent_history_summaries(user_id: str, db: Client, limit: int = 5) -> li
         db.table("chat_history")
         .select("chat_id, date, title, summary")
         .eq("user_id", user_id)
+        .neq("summary", "")
         .order("date", desc=True)
         .limit(limit)
         .execute()

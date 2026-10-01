@@ -11,22 +11,29 @@ For each expired session:
 3. Mark chat_session is_active = False
 """
 import structlog
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.core.database import get_supabase
 from app.crud.chat_history import archive_session
+from app.crud.sessions import redact_tokens
 from app.services.gemini_client import get_client, make_config, FLASH_LITE
 
 logger = structlog.get_logger(__name__)
 
-_ARCHIVE_PROMPT = """You are summarising a chat session between a user and their AI health coach.
-Write a concise 3-5 sentence summary covering:
-- The main topics the user asked about
-- Key data mentioned (recovery scores, sleep, tasks)
-- Any decisions, plans, or actions discussed
-- The overall tone / what the user seemed to need
+# This summary is not only a record. The assistant reads the last week of them
+# on every turn (assistant.build_memory), so it is the member's long-term memory
+# — write what a person who remembered the conversation would carry forward.
+_ARCHIVE_PROMPT = """You are summarising one day of chat between a member and their Entropy assistant.
+Another assistant will read this tomorrow as its memory of the member, so write
+what it needs to pick up where this left off. In 3-6 sentences cover:
+- What they logged or asked to change (foods, water, weight, classes), with numbers
+- Anything they told you about themselves: name, preferences, goals, routines,
+  injuries, foods they avoid, how they like to be talked to
+- Anything left open: a question you asked that they did not answer, something
+  they said they would do, an offer they accepted
+- What they seemed to need from the conversation
 
-Be specific — include numbers and task names where relevant. No bullet points, no markdown."""
+Be specific and factual. Never include links, codes or tokens. No bullet points, no markdown."""
 
 
 async def _summarise_transcript(history: list) -> str:
@@ -60,6 +67,25 @@ async def _summarise_transcript(history: list) -> str:
         return ""
 
 
+def _session_date(s: dict) -> str:
+    """The member's local date the session covered.
+
+    A session expires at the member's midnight, so the instant twelve hours
+    before expiry falls on their day in UTC for any offset within ±12h. The UTC
+    date of created_at did not: a New York evening chat started after 8pm
+    landed on tomorrow.
+    """
+    try:
+        expires = datetime.fromisoformat(s["expires_at"].replace("Z", "+00:00"))
+        return (expires - timedelta(hours=12)).date().isoformat()
+    except Exception:
+        try:
+            created = datetime.fromisoformat(s["created_at"].replace("Z", "+00:00"))
+            return created.date().isoformat()
+        except Exception:
+            return datetime.now(timezone.utc).date().isoformat()
+
+
 async def archive_expired_sessions() -> int:
     """
     Find all expired active sessions and archive them.
@@ -71,7 +97,7 @@ async def archive_expired_sessions() -> int:
     # Find expired active sessions
     result = (
         db.table("chat_sessions")
-        .select("chat_id, user_id, title, history, session_summary, created_at")
+        .select("chat_id, user_id, title, history, session_summary, created_at, expires_at")
         .eq("is_active", True)
         .lt("expires_at", now)
         .execute()
@@ -91,12 +117,30 @@ async def archive_expired_sessions() -> int:
         existing_summary = s.get("session_summary", "")
         title = s.get("title")
 
-        # Derive session date from created_at
+        # Claim it before the slow part. Cloud Run runs up to three instances,
+        # each with this job, and an unclaimed session would be summarised and
+        # inserted into chat_history once per instance. Only the instance whose
+        # update flips is_active owns it.
         try:
-            created = datetime.fromisoformat(s["created_at"].replace("Z", "+00:00"))
-            session_date = created.date().isoformat()
-        except Exception:
-            session_date = datetime.now(timezone.utc).date().isoformat()
+            claimed = (
+                db.table("chat_sessions").update({"is_active": False})
+                .eq("chat_id", chat_id).eq("is_active", True).execute()
+            ).data
+        except Exception as e:
+            logger.error("Failed to claim session", chat_id=chat_id, error=str(e))
+            continue
+        if not claimed:
+            continue
+
+        # Reminders open a session every day whether or not anyone replies.
+        # An empty day is not worth a row, and it would take one of the week's
+        # slots in the assistant's memory.
+        if not any(m.get("role") == "user" for m in history):
+            continue
+
+        # Sessions written before redaction existed still hold live link tokens.
+        history = [{**m, "content": redact_tokens(m.get("content") or "")} for m in history]
+        session_date = _session_date(s)
 
         try:
             # Generate LLM summary; fall back to existing session_summary
@@ -114,9 +158,6 @@ async def archive_expired_sessions() -> int:
                 db=db,
             )
 
-            # Mark session inactive
-            db.table("chat_sessions").update({"is_active": False}).eq("chat_id", chat_id).execute()
-
             archived += 1
             logger.info("Session archived", chat_id=chat_id, user_id=user_id,
                         messages=len(history))
@@ -124,5 +165,11 @@ async def archive_expired_sessions() -> int:
         except Exception as e:
             logger.error("Failed to archive session", chat_id=chat_id,
                          user_id=user_id, error=str(e))
+            # Hand it back so the next run retries, rather than leaving a day
+            # that is neither active nor archived.
+            try:
+                db.table("chat_sessions").update({"is_active": True}).eq("chat_id", chat_id).execute()
+            except Exception:
+                pass
 
     return archived

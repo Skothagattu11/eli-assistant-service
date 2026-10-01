@@ -18,6 +18,9 @@ steps:
       - '--image=us-central1-docker.pkg.dev/your-gcp-project/holisticos/hos-messaging-service:$COMMIT_SHA'
       - '--region=us-central1'
       - '--project=your-gcp-project'
+      # CPU stays allocated between requests so the in-process APScheduler
+      # (reminders, nightly chat archival) actually wakes on time.
+      - '--no-cpu-throttling'
 images:
   - 'us-central1-docker.pkg.dev/your-gcp-project/holisticos/hos-messaging-service:latest'
 options:

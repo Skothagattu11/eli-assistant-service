@@ -7,6 +7,7 @@ Design:
   - LLM receives last LLM_WINDOW messages + running session_summary
   - Sessions expire at midnight (user's local tz); archived by nightly scheduler
 """
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -16,6 +17,38 @@ from supabase import Client
 MAX_HISTORY    = 200   # keep up to 200 messages per session
 SUMMARY_EVERY  = 4     # rebuild summary every N exchanges (1 = 1 Q + 1 A)
 LLM_WINDOW     = 30    # most-recent messages passed to LLM in context
+
+
+# A vitals link carries a token that reads and writes the member's day, and an
+# action link is one too. History is replayed to the model, archived for good,
+# and served by the history endpoints — none of which should hold a live one.
+_TOKEN_RES = (
+    re.compile(r"([?&]t=)[A-Za-z0-9._~\-]+"),
+    re.compile(r"(entropylifestyle\.com/a/)[A-Za-z0-9_\-]+"),
+    re.compile(r"(entropylifestyle\.com/m/)[A-Za-z0-9]+"),
+)
+
+
+def redact_tokens(text: str) -> str:
+    for rx in _TOKEN_RES:
+        text = rx.sub(r"\1[redacted]", text or "")
+    return text
+
+
+def _user_tz(user_id: str, db: Client) -> str:
+    """The member's timezone, so a session ends at THEIR midnight.
+
+    Sessions created without one expired at UTC midnight — 8pm in New York —
+    which split an evening's conversation across two archived "days".
+    """
+    try:
+        rows = (
+            db.table("user_profiles").select("timezone").eq("user_id", user_id)
+            .limit(1).execute()
+        ).data or []
+        return (rows[0].get("timezone") if rows else None) or "America/New_York"
+    except Exception:
+        return "America/New_York"
 
 
 # ── Expiry helpers ─────────────────────────────────────────────────────────────
@@ -88,9 +121,9 @@ def list_user_sessions(user_id: str, db: Client, limit: int = 20) -> list:
 
 # ── Create / update ────────────────────────────────────────────────────────────
 
-def create_session(user_id: str, db: Client, user_tz: str = "UTC") -> dict:
+def create_session(user_id: str, db: Client, user_tz: Optional[str] = None) -> dict:
     """Create a new chat session expiring at tonight's midnight in user_tz."""
-    expires_at = _midnight_utc(user_tz)
+    expires_at = _midnight_utc(user_tz or _user_tz(user_id, db))
     now = datetime.now(timezone.utc).isoformat()
     result = (
         db.table("chat_sessions")
@@ -112,7 +145,7 @@ def create_session(user_id: str, db: Client, user_tz: str = "UTC") -> dict:
     return result.data[0]
 
 
-def get_or_create_session(user_id: str, db: Client, user_tz: str = "UTC") -> dict:
+def get_or_create_session(user_id: str, db: Client, user_tz: Optional[str] = None) -> dict:
     """Return active session or create one if none exists or all are expired."""
     session = get_active_session(user_id, db)
     if not session:
@@ -186,8 +219,8 @@ def append_exchange(
         existing = new_s
 
     history: list = list(existing.get("history") or [])
-    history.append({"role": "user",      "content": user_text})
-    history.append({"role": "assistant", "content": assistant_text})
+    history.append({"role": "user",      "content": redact_tokens(user_text)})
+    history.append({"role": "assistant", "content": redact_tokens(assistant_text)})
 
     # Soft cap — trim oldest when significantly over limit
     if len(history) > MAX_HISTORY:
