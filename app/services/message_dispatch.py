@@ -23,7 +23,7 @@ from supabase import Client
 
 from app.core.config import settings
 from app.crud.activations import deactivate_user
-from app.crud.sessions import get_session, save_session
+from app.crud.sessions import append_exchange, get_session, save_session
 from app.handlers.task_handler import (
     handle_task_complete, handle_task_skip, handle_task_swap,
     handle_task_swap_confirm, handle_task_why,
@@ -182,6 +182,7 @@ async def dispatch(
             # than failing means switching this on cannot take the channel
             # down; the worst case is the behaviour from before it existed.
             reply = None
+            assistant_answered = False
             if settings.ASSISTANT_ENABLED:
                 # user_ctx was already fetched above for the QA path, so the
                 # assistant costs no extra round trip to know who it is talking to.
@@ -194,6 +195,7 @@ async def dispatch(
                     user_id, text, session.get("history") or [],
                     ctx=user_ctx, can_write=True,
                 )
+                assistant_answered = bool(reply)
             if not reply:
                 # The last unguarded LLM call on this path. Vertex 429s here
                 # escaped as a 500, and a 500 on a messaging channel is not an
@@ -210,6 +212,20 @@ async def dispatch(
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("dispatch.qa_failed", error=str(exc)[:160])
                     reply = None
+
+        # The assistant's turns were never written to history. handle_qa calls
+        # append_exchange itself, and the Sendblue and Sinch webhooks never did,
+        # so once the assistant started answering most messages the thread lost
+        # its memory entirely: a member who replied "sure" to an offer got "ok",
+        # because nothing recorded what had been offered.
+        #
+        # Only when the assistant answered — handle_qa has already appended its
+        # own, and doing it twice would feed the model the same turn twice.
+        if assistant_answered and reply:
+            try:
+                append_exchange(user_id, text, reply, db, chat_id=chat_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("dispatch.history_append_failed", error=str(exc)[:160])
 
         intent = llm_intent  # use refined intent for return value
 
