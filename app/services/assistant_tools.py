@@ -236,9 +236,12 @@ DECLARATIONS = [
     types.FunctionDeclaration(
         name="get_logged_day",
         description=(
-            "What the member has actually logged on a day: water and weight. Use it "
-            "before answering 'how much water have I had' and after logging, to confirm "
-            "the running total. A null means nothing was logged - not zero."
+            "What the member has actually logged on a day: water, weight, and every "
+            "meal with its own macros plus the day's totals. Use it before answering "
+            "'how much water have I had', 'what have I eaten', or any question about a "
+            "meal you logged earlier in the conversation - you do NOT remember the "
+            "numbers from a previous turn, so look them up rather than guessing. "
+            "A null means nothing was logged that day, not zero."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,

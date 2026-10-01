@@ -247,16 +247,56 @@ async def log_meal(user_id: str, description: str, meal_type: str | None = None,
         if r.status_code not in (200, 201):
             logger.warning("log_writer.meal_post_failed", status=r.status_code)
             return {"error": "could not save the meal"}
+        # The endpoint returns the whole NutritionLog with daily_totals already
+        # recomputed, so the running total costs nothing extra — and "you're at
+        # 1,240 for the day" is the half of the answer the member actually
+        # steers by. The meal's own macros alone leave them doing the addition.
+        saved = r.json() if r.content else {}
     except Exception as exc:  # noqa: BLE001
         logger.warning("log_writer.meal_post_error", error=str(exc)[:160])
         return {"error": "could not save the meal"}
 
+    day_totals = (saved or {}).get("daily_totals") or {}
+
+    def _n(v: Any) -> float | None:
+        try:
+            return round(float(v), 1) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
     logger.info("log_writer.meal", meal_type=kind, kcal=totals["calories"])
+    # Nested, not flat. A flat shape put `carbs_g` (this meal) and
+    # `day_total_carbs_g` (everything today) side by side, and asked "what were
+    # the carbs on that lunch" the model answered with the day's 135g — which is
+    # 540 kcal on its own, against a 352 kcal meal. Two keys one word apart is a
+    # trap; two objects with names that say what they cover is not.
     return {
-        "logged": True, "meal_type": kind, "name": meal["title"],
-        "calories": totals["calories"], "protein_g": totals["protein_g"],
-        "carbs_g": totals["carbs_g"], "fat_g": totals["fat_g"],
-        "day": log_date, "estimated": True,
+        "logged": True,
+        "meal_type": kind,
+        "name": meal["title"],
+        "this_meal": {
+            "calories": totals["calories"],
+            "protein_g": totals["protein_g"],
+            "carbs_g": totals["carbs_g"],
+            "fat_g": totals["fat_g"],
+            "fiber_g": totals["fiber_g"],
+            # What each item contributed, so "was it the salad or the dressing?"
+            # has an answer without a second round trip.
+            "items": [
+                {"name": i.get("name"), "calories": _n(i.get("calories")),
+                 "protein_g": _n(i.get("protein_g"))}
+                for i in items
+            ][:8],
+        },
+        "day_so_far": {
+            "calories": _n(day_totals.get("calories")),
+            "protein_g": _n(day_totals.get("protein_g")),
+            "carbs_g": _n(day_totals.get("carbs_g")),
+            "fat_g": _n(day_totals.get("fat_g")),
+            "note": "everything logged today INCLUDING this meal, not this meal alone",
+        },
+        "day": log_date,
+        "estimated": True,
     }
 
 
@@ -272,11 +312,52 @@ def get_day(user_id: str, day: str | None = None) -> Dict[str, Any]:
     row = _row(user_id, log_date) or {}
     water = row.get("water_ml")
     kg = row.get("weight_kg")
+
+    # Meals too, with their macros. Only the assistant's REPLY text goes into
+    # conversation history, never the tool result — so "what were the carbs on
+    # that sandwich" a turn later has nothing to read unless it can look the
+    # meal back up. Without this the assistant forgets what it just logged.
+    meals: list[Dict[str, Any]] = []
+    day_totals: Dict[str, Any] = {}
+    try:
+        res = (
+            get_supabase()
+            .table("daily_checkins")
+            .select("nutrition_log")
+            .eq("user_id", user_id)
+            .eq("checkin_date", log_date)
+            .limit(1)
+            .execute()
+        )
+        rows = getattr(res, "data", None) or []
+        log = (rows[0].get("nutrition_log") if rows else None) or {}
+        day_totals = log.get("daily_totals") or {}
+        for m in (log.get("meals") or [])[:12]:
+            t = m.get("totals") or {}
+            meals.append({
+                "name": m.get("title") or m.get("type"),
+                "type": m.get("type"),
+                "calories": t.get("calories"),
+                "protein_g": t.get("protein_g"),
+                "carbs_g": t.get("carbs_g"),
+                "fat_g": t.get("fat_g"),
+            })
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("log_writer.meals_read_failed", error=str(exc)[:160])
+
     return {
         "day": log_date,
         "water_ml": int(water) if water is not None else None,
         "water_litres": round(int(water) / 1000, 2) if water is not None else None,
         "weight_kg": float(kg) if kg is not None else None,
         "weight_lbs": round(float(kg) * LB_PER_KG, 1) if kg is not None else None,
-        "note": "null means nothing logged that day — not zero.",
+        "meals": meals,
+        "day_totals": {
+            "calories": day_totals.get("calories"),
+            "protein_g": day_totals.get("protein_g"),
+            "carbs_g": day_totals.get("carbs_g"),
+            "fat_g": day_totals.get("fat_g"),
+        },
+        "note": "null means nothing logged that day — not zero. Each meal's macros "
+                "are its own; day_totals covers everything.",
     }
