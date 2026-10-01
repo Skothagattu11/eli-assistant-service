@@ -11,9 +11,9 @@ THE FLOW
       -> what is your email?
       -> email arrives: a 6-digit code is sent TO THAT ADDRESS
       -> code arrives: verified, handset bound
-      -> do we already know their name?
+      -> have they told us a name before?
            yes -> welcome them by it
-           no  -> ask for it, save it as their handle, then welcome
+           no  -> ask for it, then welcome
       -> from then on, normal dispatch
 
 WHY THE EMAIL, WHEN WE ALREADY HAVE THE PHONE
@@ -37,11 +37,21 @@ address" would be an enumeration oracle anyone could run over SMS, one text at
 a time. The paths only diverge AFTER the code is proven, where the difference is
 visible solely to the person who just proved they own the address.
 
-WHAT THE NAME IS FOR
+A NAME IS NOT A HANDLE
 
-Asked only when the account has no handle yet. An existing member already has
-one on their club's board, and asking again would either duplicate what we know
-or invite them to rename themselves to everyone they compete with.
+Two different things, and conflating them produced a bad greeting.
+
+The NAME is what this conversation calls them. It is asked for after the code,
+once, and kept on the onboarding row because that is where they said it.
+
+The HANDLE is `user_profiles.username` — unique, lowercase, and for most members
+system-generated: `thoughtful_summit`, `swift_falcon_91`. Keying "do we know
+their name" off that meant nobody was ever asked, and members were greeted by a
+string they had never chosen.
+
+So the handle is derived from the name only when they have none, and an existing
+one is never replaced — renaming someone here renames them to everyone they
+compete with on their club's board.
 
 VERIFIED IS NOT ONBOARDED
 
@@ -169,6 +179,17 @@ def welcome_messages(first_name: str | None = None) -> list[str]:
     Neither claims they are set up. Verifying an email is not onboarding, and
     telling someone "you're all set" when they have no goals and no protocol
     makes the app's own onboarding feel like a second, redundant form.
+
+    HOW TO LEAVE IS PART OF THE WELCOME
+
+    The old pairing message said "reply STOP any time" and that line was lost
+    when both paths were unified here. It belongs: someone who has just handed
+    over their number should be told how to stop before they wonder, not after
+    they resent it, and an opt-out nobody has been told about is one they
+    discover by searching for it.
+
+    Coming back is said in the same breath, because "STOP" alone reads
+    permanent and it is not — texting again restarts the conversation.
     """
     hello = f"You're in{', ' + first_name if first_name else ''}. Here's what I can do:"
     capabilities = (
@@ -185,6 +206,9 @@ def welcome_messages(first_name: str | None = None) -> list[str]:
     opener = (
         "Download the app when you get a chance and it'll walk you through "
         "setting up your goals and protocol — none of that is done yet.\n\n"
+        "Reply STOP any time to turn these off, and text me again whenever you "
+        "want them back. If you ever need this number on a different account, "
+        "just tell me the other email.\n\n"
         "Meanwhile, what can I do for you?"
     )
     return [capabilities, opener]
@@ -335,24 +359,6 @@ def _verify_code(email: str, code: str) -> Optional[str]:
         return None
 
 
-def first_name_for(user_id: str) -> Optional[str]:
-    """What to call them, if we already know.
-
-    Reads the same column _set_nickname writes. It used to select a `nickname`
-    column that does not exist, which raised, was swallowed, and returned None —
-    so every returning member looked new and was asked their name again.
-    """
-    try:
-        rows = (
-            get_supabase().table("user_profiles")
-            .select("username").eq("user_id", user_id).limit(1).execute()
-        ).data or []
-        if rows:
-            return (rows[0].get("username") or "").strip() or None
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("onboarding.name_read_failed", error=str(exc)[:160])
-    return None
-
 # ── binding ────────────────────────────────────────────────
 
 def _bind(phone: str, user_id: str) -> None:
@@ -496,11 +502,11 @@ def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
         # treats as "this number is a member", so it is written only here.
         _bind(phone, user_id)
 
-        # Do we already know what to call them? An existing member has a handle
-        # on their club's board; asking again would either duplicate what we
-        # have or invite them to rename themselves to everyone they compete
-        # with. Only a fresh account gets the question.
-        known = first_name_for(user_id)
+        # Have they told us a NAME before — not whether they have a handle.
+        # A handle is generated for everyone, so keying on it meant nobody was
+        # ever asked, and members got greeted by a string like
+        # `thoughtful_summit` that they never chose.
+        known = (row.get("display_name") or "").strip()
         if known:
             _save(phone, {"stage": "verified", "user_id": user_id, "verified_at": _now(),
                           "code_attempts": 0})
@@ -522,6 +528,9 @@ def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
             ], None
         user_id = row.get("user_id")
         if user_id:
+            # Their handle, only if they have none. Separate from the name: the
+            # name is what this conversation uses, the handle is what a club
+            # board shows, and an existing one is never touched.
             _set_nickname(user_id, name)
         _save(phone, {"display_name": name, "stage": "verified"})
         return welcome_messages(name), None
