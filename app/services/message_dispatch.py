@@ -163,7 +163,15 @@ async def dispatch(
         if not user_ctx.energy_zone and plan.get("energy_zone"):
             user_ctx.energy_zone = plan["energy_zone"]
 
-        if llm_intent == Intent.CART_CHECK:
+        # CART_CHECK used to short-circuit here, and it swallowed food logging:
+        # "oatmeal and eggs for breakfast, chicken salad for lunch" classifies as
+        # shopping, so a member walking through their day got their meals checked
+        # against a shopping list instead of logged. A single-label classifier
+        # cannot separate "I ate this" from "should I buy this"; the tool
+        # descriptions can, so with the assistant on, it decides. The cart
+        # handler stays as the fallback below, which is also what still answers
+        # genuine shopping questions — it just no longer gets first refusal.
+        if llm_intent == Intent.CART_CHECK and not settings.ASSISTANT_ENABLED:
             reply = await handle_cart_check(user_id, text, user_ctx, db)
         else:
             # The assistant goes first because it is the only path that can
@@ -177,15 +185,28 @@ async def dispatch(
             if settings.ASSISTANT_ENABLED:
                 # user_ctx was already fetched above for the QA path, so the
                 # assistant costs no extra round trip to know who it is talking to.
+                # can_write: this message arrived on a channel that already
+                # established who the member is — the Sendblue webhook resolved
+                # a paired handset, or the app supplied the session's user_id.
+                # Neither is a forwarded link, which is the thing the action
+                # tokens defend against. See log_writer's module docstring.
                 reply, _urls = await assistant.run(
-                    user_id, text, session.get("history") or [], ctx=user_ctx
+                    user_id, text, session.get("history") or [],
+                    ctx=user_ctx, can_write=True,
                 )
             if not reply:
                 # The last unguarded LLM call on this path. Vertex 429s here
                 # escaped as a 500, and a 500 on a messaging channel is not an
                 # error page — the member texts and nothing ever arrives.
                 try:
-                    reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
+                    # A genuine shopping question still lands here, since the
+                    # assistant has no shopping tool and returns nothing for it.
+                    if llm_intent == Intent.CART_CHECK:
+                        reply = await handle_cart_check(user_id, text, user_ctx, db)
+                    else:
+                        reply = await handle_qa(
+                            user_id, text, user_ctx, session, db, chat_id=chat_id
+                        )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("dispatch.qa_failed", error=str(exc)[:160])
                     reply = None

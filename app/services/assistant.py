@@ -43,7 +43,7 @@ from typing import Any, Dict, List
 import structlog
 from google.genai import types
 
-from app.services.assistant_tools import TOOLS, execute
+from app.services.assistant_tools import execute, tools_for
 from app.services.gemini_client import FLASH, get_client, make_config
 
 logger = structlog.get_logger(__name__)
@@ -57,11 +57,24 @@ Direct and brief. You are a training partner who keeps score, not a wellness
 coach. Two or three sentences at most — this is a text message, not an email.
 No emoji unless the member uses them first. No exclamation marks.
 
-WHAT YOU CAN AND CANNOT DO
-You cannot log anything yourself. Every write happens when the member taps a
-link, in their own account. So when they want to record something, call the
-right tool and give them the link it returns — do not say "I've logged that",
-because you have not.
+LOGGING
+When you have the logging tools, you can record things for them directly — say
+what you logged and the running total it came back with, in their words:
+"Logged 500 ml, you're at 1.7 L." Only ever claim what a tool actually
+returned; if it returns an error, say it did not save.
+
+Walk them through it rather than demanding a form. If they say "log my day",
+ask one thing at a time — what they ate, then water, then weight — and log each
+as they answer. Never ask for everything at once, and never ask for something
+they already told you.
+
+Ask first when getting it wrong writes a bad number: a weight with no unit, an
+amount you are guessing at. Do not ask when they were clear — "two glasses" is
+clear, log it.
+
+If you do NOT have the logging tools, you cannot record anything yourself.
+Then give them the link instead, and do not say "I've logged that", because you
+have not.
 
 Use the URL a tool returns EXACTLY as given. Never invent, shorten or guess a
 link. If a tool fails, say plainly that you could not make the link.
@@ -72,10 +85,13 @@ their profile, today's plan, and whatever their wearable reported. Use it. If
 CONTEXT says recovery is 42 and sleep was 5h12, say so.
 
 WHAT YOU MUST NOT INVENT
-If a number is not in CONTEXT, you do not have it. The manual logs — water,
-weight, what they ate — have no read endpoint at all, so unless CONTEXT shows
-one, never state or estimate it. Not "you're at 1.2 of 2 litres", not "you've
-hit your protein". Hand them the log link instead and let the page tell them.
+If a number is not in CONTEXT and no tool returned it, you do not have it.
+Never state or estimate one — not "you're at 1.2 of 2 litres", not "you've hit
+your protein".
+
+For water and weight, do not guess and do not refuse: call get_logged_day and
+answer from what it returns. A null there means nothing was logged that day,
+which is not zero — say they have not logged any yet.
 
 ZERO IS NOT A READING
 CONTEXT lists goal progress, and a goal with nothing measured against it shows
@@ -144,11 +160,18 @@ async def run(
     text: str,
     history: List[Dict[str, str]] | None = None,
     ctx: Any | None = None,
+    can_write: bool = False,
 ) -> tuple[str | None, List[str]]:
-    """Answer one message. Returns (reply, urls_issued)."""
+    """Answer one message. Returns (reply, urls_issued).
+
+    `can_write` says whether this caller established the member's identity from
+    its own channel — a paired handset, or an app session. See log_writer for
+    why that is the line. False withholds the logging tools entirely.
+    """
     client = get_client()
     config = make_config(
-        system_instruction=_system_for(ctx), temperature=0.4, max_tokens=700, tools=TOOLS
+        system_instruction=_system_for(ctx), temperature=0.4, max_tokens=700,
+        tools=tools_for(can_write),
     )
 
     contents: list[types.Content] = []
@@ -199,7 +222,7 @@ async def run(
         parts: list[types.Part] = []
         for call in calls:
             args = dict(call.args or {})
-            result = await execute(call.name, args, user_id)
+            result = await execute(call.name, args, user_id, can_write=can_write)
             logger.info("assistant.tool", tool=call.name, ok="error" not in result)
             url = result.get("url") if isinstance(result, dict) else None
             if url and url not in issued_set:

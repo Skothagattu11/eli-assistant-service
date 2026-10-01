@@ -46,6 +46,7 @@ import structlog
 from google.genai import types
 
 from app.core.config import settings
+from app.services import log_writer
 
 logger = structlog.get_logger(__name__)
 
@@ -174,6 +175,77 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="log_water",
+        description=(
+            "Record water the member says they drank. ADDS to the day's total, because "
+            "'I had two glasses' means two more. Give glasses OR ml, not both. Returns "
+            "the new total so you can tell them where they are. Use set=true ONLY to "
+            "correct a wrong total they are replacing."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "glasses": types.Schema(type=types.Type.NUMBER, description="Glasses, 250ml each."),
+                "ml": types.Schema(type=types.Type.INTEGER, description="Millilitres."),
+                "day": types.Schema(type=types.Type.STRING, description="'today', 'yesterday' or YYYY-MM-DD."),
+                "set": types.Schema(type=types.Type.BOOLEAN, description="Replace the total instead of adding."),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="log_weight",
+        description=(
+            "Record a weight the member tells you. Always pass the unit they used. "
+            "If they did not say one, ask before calling this - guessing between kg "
+            "and lbs writes a wrong number into their history."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "value": types.Schema(type=types.Type.NUMBER),
+                "unit": types.Schema(type=types.Type.STRING, enum=["lbs", "kg"]),
+                "day": types.Schema(type=types.Type.STRING),
+            },
+            required=["value", "unit"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="log_meal",
+        description=(
+            "Record something the member ate, from their own words - 'chicken salad and "
+            "a coffee'. Macros are worked out by the food parser, not by you: never pass "
+            "or invent calorie numbers. Pass meal_type when they said which meal it was, "
+            "otherwise it is inferred from the time."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "description": types.Schema(
+                    type=types.Type.STRING,
+                    description="What they ate, in their words, as complete as they gave it.",
+                ),
+                "meal_type": types.Schema(
+                    type=types.Type.STRING,
+                    enum=["breakfast", "lunch", "dinner", "snack"],
+                ),
+                "day": types.Schema(type=types.Type.STRING),
+            },
+            required=["description"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="get_logged_day",
+        description=(
+            "What the member has actually logged on a day: water and weight. Use it "
+            "before answering 'how much water have I had' and after logging, to confirm "
+            "the running total. A null means nothing was logged - not zero."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={"day": types.Schema(type=types.Type.STRING)},
+        ),
+    ),
+    types.FunctionDeclaration(
         name="get_my_history",
         description=(
             "The member's own recent activity: classes they have logged, at which club "
@@ -213,7 +285,25 @@ DECLARATIONS = [
     ),
 ]
 
-TOOLS = [types.Tool(function_declarations=DECLARATIONS)]
+# Tools that write. Withheld entirely when the caller cannot vouch for who it
+# is talking to — a model cannot be trusted to decline on its own what it has
+# been handed the ability to do.
+_WRITE_TOOLS = {"log_water", "log_weight", "log_meal"}
+
+
+def tools_for(can_write: bool) -> list:
+    """The tool set for this caller.
+
+    Writes are removed from the DECLARATIONS rather than refused at execution
+    time, so a caller without an identity never even sees that logging exists
+    and cannot be talked into attempting it.
+    """
+    decls = DECLARATIONS if can_write else [d for d in DECLARATIONS if d.name not in _WRITE_TOOLS]
+    return [types.Tool(function_declarations=decls)]
+
+
+# Back-compat for callers that predate the split; read-only is the safe default.
+TOOLS = tools_for(False)
 
 
 # ── executors ─────────────────────────────────────────────────────────────────
@@ -287,9 +377,20 @@ async def _clubs(user_id: str) -> list[dict]:
     return out
 
 
-async def execute(name: str, args: Dict[str, Any], user_id: str) -> Dict[str, Any]:
+async def execute(
+    name: str, args: Dict[str, Any], user_id: str, can_write: bool = False
+) -> Dict[str, Any]:
     """Run one tool. Always returns a dict — the model sees whatever this says,
-    so an error has to be phrased as something it can act on."""
+    so an error has to be phrased as something it can act on.
+
+    `can_write` is checked here as well as at declaration time. Withholding the
+    declaration is what stops the model reaching for a write; this is what stops
+    a write happening if a declaration ever leaks through a prompt-injected
+    name, and the two together mean no single mistake is sufficient.
+    """
+    if name in _WRITE_TOOLS and not can_write:
+        logger.warning("assistant.write_refused", tool=name)
+        return {"error": "logging is not available here; offer the link instead"}
 
     if name == "log_link":
         metric = (args.get("metric") or "").strip()
@@ -332,6 +433,31 @@ async def execute(name: str, args: Dict[str, Any], user_id: str) -> Dict[str, An
             return {"clubs": [], "note": "This member is not in a club with a public page."}
         # A member in seventeen clubs would blow the context and help nobody.
         return {"clubs": clubs[:12], "total": len(clubs)}
+
+    if name == "log_water":
+        if args.get("set"):
+            ml = int(args.get("ml") or round(float(args.get("glasses") or 0) * log_writer.GLASS_ML))
+            return log_writer.set_water(user_id, ml, args.get("day"))
+        return log_writer.add_water(
+            user_id,
+            ml=int(args["ml"]) if args.get("ml") is not None else None,
+            glasses=float(args["glasses"]) if args.get("glasses") is not None else None,
+            day=args.get("day"),
+        )
+
+    if name == "log_weight":
+        return log_writer.set_weight(
+            user_id, float(args.get("value") or 0), args.get("unit") or "lbs", args.get("day")
+        )
+
+    if name == "log_meal":
+        desc = (args.get("description") or "").strip()
+        if not desc:
+            return {"error": "nothing to log — ask what they ate"}
+        return await log_writer.log_meal(user_id, desc, args.get("meal_type"), args.get("day"))
+
+    if name == "get_logged_day":
+        return log_writer.get_day(user_id, args.get("day"))
 
     if name == "get_my_history":
         from app.core.database import get_supabase  # noqa: PLC0415
