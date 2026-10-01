@@ -147,9 +147,9 @@ AT_CAP = (
     "Entropy account and I'll send a code to confirm it."
 )
 
-RESUBSCRIBE = (
-    "You turned these off. Open entropylifestyle.com and tap the Messages "
-    "button to switch them back on — it'll send you a fresh code."
+WELCOME_BACK = (
+    "You'd turned these off. Happy to switch them back on.\n\n"
+    "What's your email? I'll send a code to confirm it's still you."
 )
 
 BLOCKED = (
@@ -446,10 +446,23 @@ def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
         return [], None
 
     # Verified here means the activation was switched off — a STOP — while the
-    # onboarding row survived. Point them at the website rather than silently
-    # starting over on a bare text.
+    # onboarding row survived. This used to point at the website, which was a
+    # dead loop: the website now just opens Messages with "Hi", which lands
+    # straight back on this branch. There was no way back in at all.
+    #
+    # Texting us again IS the request to come back, so it restarts onboarding.
+    # The email is asked for again rather than trusted from the old row, because
+    # numbers get recycled — whoever holds this handset next must not inherit
+    # the previous owner's account by sending one message. Two messages is cheap
+    # against that.
+    #
+    # It also means "start fresh" needs no separate mechanism: give a different
+    # address and the handset binds to that account instead.
     if stage == "verified":
-        return [RESUBSCRIBE], None
+        _save(phone, {"stage": "awaiting_email", "message_count": 1,
+                      "code_attempts": 0, "email": None})
+        logger.info("onboarding.resubscribe_started")
+        return [WELCOME_BACK], None
 
     count += 1
     _save(phone, {"message_count": count})
