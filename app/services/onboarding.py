@@ -241,33 +241,64 @@ def to_nickname(display: str) -> Optional[str]:
 
 
 def _set_nickname(user_id: str, display: str) -> None:
-    """Save the name, without trampling one they already chose.
+    """Save the name as their handle, without trampling one they already chose.
 
-    An existing member has a handle on club boards; replacing it because they
-    typed their name at a text prompt would rename them to everyone they
-    compete with. Only an empty nickname is filled.
+    WHICH COLUMN
+
+    `user_profiles.username`. The UI calls this a nickname and so do the error
+    messages, but there is no nickname column — community_routes is explicit:
+    "Set the leaderboard handle (user_profiles.username, unique)". Adding a
+    second column would give the product two competing handles and a question
+    about which one a board shows.
+
+    It is UNIQUE, which is why this cannot be a plain update. Two members called
+    Surya both want `surya`, and the second one must not fail the whole
+    verification over a name — so a taken handle gets a numbered variant, and if
+    even that will not land they keep nothing and can set one in the app.
+
+    An existing handle is never replaced. A member already has one on their
+    club's board, and renaming them because they typed their name at a text
+    prompt would rename them to everyone they compete with.
     """
-    handle = to_nickname(display)
-    if not handle:
+    base = to_nickname(display)
+    if not base:
         return
+
+    db = get_supabase()
     try:
-        db = get_supabase()
         rows = (
-            db.table("user_profiles").select("nickname").eq("user_id", user_id).limit(1).execute()
+            db.table("user_profiles").select("username").eq("user_id", user_id).limit(1).execute()
         ).data or []
-        if rows and (rows[0].get("nickname") or "").strip():
-            return
-        if rows:
-            db.table("user_profiles").update({"nickname": handle}).eq("user_id", user_id).execute()
-        else:
-            db.table("user_profiles").upsert(
-                {"user_id": user_id, "nickname": handle}, on_conflict="user_id"
-            ).execute()
-        logger.info("onboarding.nickname_set")
     except Exception as exc:  # noqa: BLE001
-        # A clash on the handle is normal and not worth failing a verification
-        # over — they keep whatever they had and can change it in the app.
-        logger.info("onboarding.nickname_skipped", error=str(exc)[:120])
+        logger.warning("onboarding.handle_read_failed", error=str(exc)[:160])
+        return
+
+    if rows and (rows[0].get("username") or "").strip():
+        logger.info("onboarding.handle_kept")
+        return
+
+    # base, then base2, base3 ... Each is checked rather than caught, because a
+    # unique violation inside an upsert is harder to tell from a real failure.
+    for attempt in range(4):
+        candidate = base if attempt == 0 else f"{base[:18]}{attempt + 1}"
+        try:
+            taken = (
+                db.table("user_profiles").select("user_id")
+                .eq("username", candidate).neq("user_id", user_id).limit(1).execute()
+            ).data or []
+            if taken:
+                continue
+            db.table("user_profiles").upsert(
+                {"user_id": user_id, "username": candidate}, on_conflict="user_id"
+            ).execute()
+            logger.info("onboarding.handle_set", attempt=attempt)
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.info("onboarding.handle_attempt_failed", attempt=attempt, error=str(exc)[:120])
+
+    # Nothing landed. Not worth failing a verification over: they are still
+    # verified, still have the conversation, and can set a handle in the app.
+    logger.warning("onboarding.handle_unavailable")
 
 
 # ── OTP ───────────────────────────────────────────────────────────────────────
@@ -305,19 +336,22 @@ def _verify_code(email: str, code: str) -> Optional[str]:
 
 
 def first_name_for(user_id: str) -> Optional[str]:
-    try:
-        res = (
-            get_supabase().table("user_profiles")
-            .select("nickname, username")
-            .eq("user_id", user_id).limit(1).execute()
-        )
-        rows = getattr(res, "data", None) or []
-        if rows:
-            return rows[0].get("nickname") or None
-    except Exception:  # noqa: BLE001
-        pass
-    return None
+    """What to call them, if we already know.
 
+    Reads the same column _set_nickname writes. It used to select a `nickname`
+    column that does not exist, which raised, was swallowed, and returned None —
+    so every returning member looked new and was asked their name again.
+    """
+    try:
+        rows = (
+            get_supabase().table("user_profiles")
+            .select("username").eq("user_id", user_id).limit(1).execute()
+        ).data or []
+        if rows:
+            return (rows[0].get("username") or "").strip() or None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("onboarding.name_read_failed", error=str(exc)[:160])
+    return None
 
 # ── binding ────────────────────────────────────────────────
 
