@@ -174,6 +174,25 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="get_my_history",
+        description=(
+            "The member's own recent activity: classes they have logged, at which club "
+            "and on which dates. Use it for 'how many classes have I done', 'when did I "
+            "last train', 'how's my week looking', or any question about their own past. "
+            "This is the only record of what they have actually done - there is no "
+            "history tool for water, sleep, weight or meals."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "days_back": types.Schema(
+                    type=types.Type.INTEGER,
+                    description="How far back to look. Default 30, max 120.",
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
         name="get_schedule",
         description=(
             "Classes at a club between two dates, with times and coaches. Use it to "
@@ -313,6 +332,40 @@ async def execute(name: str, args: Dict[str, Any], user_id: str) -> Dict[str, An
             return {"clubs": [], "note": "This member is not in a club with a public page."}
         # A member in seventeen clubs would blow the context and help nobody.
         return {"clubs": clubs[:12], "total": len(clubs)}
+
+    if name == "get_my_history":
+        from app.core.database import get_supabase  # noqa: PLC0415
+
+        back = min(int(args.get("days_back") or 30), 120)
+        since = (date.today() - timedelta(days=back)).isoformat()
+        db = get_supabase()
+        try:
+            rows = (
+                db.table("club_class_logs")
+                .select("log_date, club_id, clubs(name)")
+                .eq("user_id", user_id)
+                .gte("log_date", since)
+                .order("log_date", desc=True)
+                .limit(60)
+                .execute()
+            ).data or []
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("assistant.history_failed", error=str(exc))
+            return {"error": "could not read the history"}
+
+        logs = [
+            {"date": r.get("log_date"), "club": (r.get("clubs") or {}).get("name") or "a club"}
+            for r in rows
+        ]
+        # The count is what they asked for; the rows are so the model can say
+        # "Tuesday and Thursday" rather than only a number.
+        return {
+            "classes_logged": len(logs),
+            "since": since,
+            "most_recent": logs[0] if logs else None,
+            "log": logs[:20],
+            "note": "Class logs only. There is no history for water, sleep, weight or meals.",
+        }
 
     if name == "get_challenges":
         slug = (args.get("club_slug") or "").strip()

@@ -181,9 +181,22 @@ async def dispatch(
                     user_id, text, session.get("history") or [], ctx=user_ctx
                 )
             if not reply:
-                reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
+                # The last unguarded LLM call on this path. Vertex 429s here
+                # escaped as a 500, and a 500 on a messaging channel is not an
+                # error page — the member texts and nothing ever arrives.
+                try:
+                    reply = await handle_qa(user_id, text, user_ctx, session, db, chat_id=chat_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("dispatch.qa_failed", error=str(exc)[:160])
+                    reply = None
 
         intent = llm_intent  # use refined intent for return value
+
+    # Something has to come back. Silence reads as the service being broken,
+    # and the member has no way to tell a rate limit from a dead number — so a
+    # transient failure says so and invites a retry.
+    if reply is None:
+        reply = "I'm having trouble reaching that right now. Try me again in a minute."
 
     if reply and not is_test:
         await send_fn(conversation_id, reply)

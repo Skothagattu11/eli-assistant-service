@@ -165,6 +165,33 @@ def _build_context_block(ctx: UserContext) -> str:
             rec_line += f", RHR {ctx.rhr}bpm"
         parts.append(rec_line)
 
+    # ── Nothing measured ──────────────────────────────────────────────
+    # Every biometric line above is written only when its field is present, so
+    # a member with no wearable produces SILENCE here — and a model reading
+    # this block then answers "how did I sleep" from the nearest numbers it can
+    # see, which are the weekly goals. Those render unmeasured progress as 0.0,
+    # so the honest answer "no data" came out as "you slept 0 minutes".
+    #
+    # Saying the absence out loud is what fixes it. A stated gap cannot be
+    # mistaken for a reading; an omitted one invites the model to fill it.
+    # Per domain, not all-or-nothing: this member has a resting HR and no sleep
+    # at all, and an all-None test would let that one stray number silence the
+    # warning about the domain actually missing.
+    _unmeasured = []
+    if ctx.sleep_duration_hours is None and ctx.sleep_performance_pct is None:
+        _unmeasured.append("sleep")
+    if ctx.recovery_score is None and ctx.hrv_rmssd is None:
+        _unmeasured.append("recovery/HRV")
+    if ctx.daily_strain is None:
+        _unmeasured.append("strain")
+    if _unmeasured:
+        parts.append(
+            f"NO READINGS TODAY for: {', '.join(_unmeasured)}. These are UNMEASURED, "
+            "not zero. Any 0 shown against one of these in the weekly goals means no "
+            "data was collected, never that the value was zero. Do not report such a "
+            "zero as a measurement — say the data is not coming through."
+        )
+
     # ── Wearable — source & baselines ─────────────────────────────────
     if ctx.data_source and ctx.data_source != "unknown":
         source_str = ctx.data_source.upper()
