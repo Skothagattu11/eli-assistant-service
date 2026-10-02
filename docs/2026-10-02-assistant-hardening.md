@@ -1,9 +1,11 @@
 # Assistant Hardening — spec
 
 **Date:** 2026-10-02
-**Status:** Phase 0 and Phase 1 (§3.0a, §3a–§3d) implemented and tested, not yet
-deployed. Remaining before the flip: one Vercel env var and a deploy — see §0.1.
-Phases 2–5 and §3e are still spec.
+**Status:** Phase 0 and Phase 1 DEPLOYED, and `ENABLE_AUTH=true` is live as of
+2026-10-02 16:18:48 UTC — see §0.0 for what was verified against production.
+Two new findings there: 45 endpoints with no auth dependency that the flip does
+not reach, and two stale copies of `get_user_id_from_auth`. Phases 2–5 and §3e
+are still spec.
 **Owner service:** `hos-messaging-service`
 **Spans:** `hos-messaging-service`, `hos-personalization-api`, `hos-energy-app` (migrations only)
 
@@ -14,6 +16,82 @@ machine:
 |---|---|---|
 | messaging | `hos-mvp\hos-messaging-service` (master @ `29794ab`) | — |
 | personalization | `hos\hos-personalization-api` (master @ `ae75488`) | `hos-mvp\hos-personalization-api` — Sept-18, missing all of this (delete, §5e) |
+
+---
+
+## 0.0 FLIPPED — 2026-10-02 16:18:48 UTC
+
+`ENABLE_AUTH=true` on `hos-personalization-api`, revision
+`hos-personalization-api-00208-2wd`, 100% of traffic. Verified against the live
+service, not inferred.
+
+Rollback, effective in ~30s:
+`gcloud run services update hos-personalization-api --region=us-central1 --project=your-gcp-project --update-env-vars ENABLE_AUTH=false`
+
+### Verified after the flip
+
+| Check | Result |
+|---|---|
+| Anonymous on 6 sampled gated endpoints | **401** (all answered 200 before) |
+| Service key on the same | **passes** — 200, or 404/500 from the fake UUID *past* the gate |
+| `/health` | 200 — Cloud Run probes still fine |
+| **Flutter app** | **3 requests, all 200, zero failures** |
+| **Crons** (Google-Cloud-Scheduler) | 2 × 200 |
+| **Messaging → personalization**, traced end to end | one `/api/chat` produced `daily-plan` 404, `context/snapshot` 200, `sc/profile` 404, `vitals/link` 500 — every one *past* auth; the 404/500s are the synthetic UUID having no rows |
+| Real members served through the assistant path | `sc/profile` and `context/snapshot` **200** for live user ids at 16:27 |
+
+The two `500`s are a foreign-key violation — `Key (user_id)=(00000000-…) is not
+present in table "users"` — from probing with a synthetic id. Not a regression.
+
+### One false alarm, corrected
+
+Two Flutter 401s (`apply-pending-grants`, `consistency/app-open`) looked like
+breakage caused by the flip. They were at **16:17:03**; the revision began
+serving at **16:18:48** — so they pre-date it, and are an expired bearer being
+correctly refused by branch 2, which never consults `ENABLE_AUTH`. Post-flip
+Flutter traffic is clean.
+
+### NEW FINDING — 45 endpoints the flip does not reach
+
+My audit inventoried the 91 endpoints behind `require_user_or_service`. There is
+a second category it missed: **endpoints with no auth dependency at all**, which
+`ENABLE_AUTH` never governed and which are still open.
+
+45 of them take a `user_id`. Confirmed reachable anonymously after the flip —
+`GET /api/v1/dashboard/{user_id}/metrics` returns **200**; `journey/stats`,
+`journey/heatmap`, `checkins/recent`, `checkins/weekly-stats` and
+`personalization/daily-plan/{user_id}/{date}` all answer with data-level codes
+(400/404/422/500), never 401.
+
+| File | Count | Examples |
+|---|---|---|
+| `calendar_routes.py` | 8 | `GET /api/calendars/google/{user_id}/events` |
+| `learning_routes.py` | 7 | `GET /{user_id}/tasks`, `DELETE /{user_id}/tasks/{id}` |
+| `journey_routes.py` | 6 | `GET /{user_id}/heatmap`, `/stats`, `/analytics` |
+| `plan_retrieval_routes.py` | 4 | `GET /daily-plan/{user_id}/{date}`, `PATCH .../swap-task` |
+| `checkin_routes.py` | 3 | `GET /{user_id}/{date}`, `/recent`, `/weekly-stats` |
+| `dashboard_routes.py` | 3 | `GET /{user_id}/metrics` — **200 anonymous** |
+| `weekly_review_routes.py` | 3 | `GET /{user_id}`, `/history`, `POST /generate` |
+| `dev_routes.py` | 3 | `POST /setup-test-state/{user_id}` |
+| `cron_routes.py` | 2 | `POST /generate-first-plan/{user_id}` |
+| + 6 more files | 6 | |
+
+`delete_meal` was one of this category and is fixed. The rest are not. **This is
+the next piece of work, and it is larger than the flip was** — these need a
+dependency added one at a time, with each caller checked, exactly as §3.0a did.
+
+### A third auth pattern, two copies still stale
+
+`get_user_id_from_auth` exists in four files. `sc_routes.py` has the correct
+version — `Depends(require_user_or_service)`, so a service key works and names
+the member via the query param. `checkin_routes.py`, `task_feedback_routes.py`
+and `personalization_routes.py` still have the old shape: a member JWT when
+`ENABLE_AUTH` is true, **rejecting service keys outright**.
+
+6 endpoints (5 in `task_feedback_routes`, 1 in `personalization_routes`) are
+therefore now closed to service callers. Checked: no service calls them — they
+are Flutter-only, and Flutter sends a bearer — so nothing is broken today. Worth
+converging on the `sc_routes` shape before something does call them.
 
 ---
 
