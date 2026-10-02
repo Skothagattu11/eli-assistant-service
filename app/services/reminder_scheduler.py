@@ -579,7 +579,7 @@ def _due_reminders(user_id: str, db) -> list:
     try:
         res = (
             db.table("user_task_reminders")
-            .select("task_name, remind_at_time, current_task_id")
+            .select("id, task_name, remind_at_time, current_task_id, apply_to_recurring")
             .eq("user_id", user_id)
             .eq("is_active", True)
             .execute()
@@ -590,7 +590,12 @@ def _due_reminders(user_id: str, db) -> list:
         return []
     prefixes = ("custom_", "SUPP_", "foundation_")
     return [
-        {"what": r.get("task_name"), "at": r.get("remind_at_time")}
+        {
+            "what": r.get("task_name"),
+            "at": r.get("remind_at_time"),
+            "id": r.get("id"),
+            "recurring": bool(r.get("apply_to_recurring")),
+        }
         for r in rows
         if str(r.get("current_task_id") or "").startswith(prefixes)
     ]
@@ -770,8 +775,22 @@ async def _run_reminders():
                     pending_relay=pending_relay, pending_message=pending_message,
                 )
                 update_last_reminder_sent(user_id, db)
+
+                # A one-off is done. This pipeline owns the bookkeeping for
+                # these now — fire_due_reminders skips Sendblue members
+                # entirely — so without this a "remind me at 14:50 today" would
+                # fire again at 14:50 every day forever.
+                if not rem.get("recurring") and rem.get("id"):
+                    try:
+                        db.table("user_task_reminders").update(
+                            {"is_active": False}
+                        ).eq("id", rem["id"]).execute()
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning("reminder.deactivate_failed",
+                                       error=str(e)[:160])
+
                 logger.info("reminder.sent_standalone", user_id=user_id,
-                            what=rem.get("what"))
+                            what=rem.get("what"), recurring=rem.get("recurring"))
 
             due_name = next(
                 (name for name, minute in windows.as_dict().items()
