@@ -454,7 +454,7 @@ def _clock_line(ctx: Any | None) -> str:
         return ""
     return (f"Right now it is {now.strftime('%H:%M')} on "
             f"{now.strftime('%A %d %B')} in their timezone ({tz_name}). "
-            f"Work out any relative time from this - never guess a clock time.\n")
+            f"Work out any relative time from this - never guess a clock time. An explicit clock time in their message ALWAYS wins over a relative one: 'drink water for 2 m at 2 37pm' is 14:37, not two minutes from now. If a message carries both and they disagree, say which you used, or ask - a reminder set three minutes off is one that arrives after the thing it was for.\n")
 
 
 async def run(
