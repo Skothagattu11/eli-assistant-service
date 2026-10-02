@@ -12,6 +12,7 @@ from app.crud.activations import get_active_activations, update_last_reminder_se
 from app.crud.sessions import get_session, save_session
 from app.services.context_service import ContextService, UserContext
 from app.services.gemini_client import get_client, make_config, FLASH
+from app.services import digest, log_writer
 from app.services.sendblue_client import get_sendblue_client
 
 logger = structlog.get_logger(__name__)
@@ -26,6 +27,18 @@ _scheduler = AsyncIOScheduler(
 )
 _context_service = ContextService()
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UNUSED SINCE THE DIGESTS LANDED — kept, not dead weight.
+#
+# These built the Sunshine-shaped morning brief, evening check-in and per-task
+# reminder that the three digests replaced. Nothing calls them now.
+#
+# They are kept because they hold work the digests do not yet do: yesterday's
+# completed/skipped task names, a task preview, an LLM-written morning line.
+# When the morning digest grows past "you slept 7h 45m", this is the material
+# to grow it from. Delete them only after that content has a new home.
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def _fetch_yesterday_summary(user_id: str, yesterday_str: str) -> dict:
     """
@@ -415,6 +428,49 @@ def _parse_hhmm(time_str: str) -> Optional[int]:
 _WAKING_START, _WAKING_END = 6, 23
 
 
+async def _digest_link(user_id: str) -> Optional[str]:
+    """A /m link that opens this member's own day.
+
+    Reuses the assistant's minting path so a digest link and a link the
+    assistant hands out in conversation are the same kind of thing — one short
+    code per member, revoked together on STOP.
+
+    None on failure, and the digest still sends: a text that names the day's
+    numbers is useful without a link, and a link that 404s is worse than none.
+    """
+    try:
+        from app.services.assistant_tools import _short_url, _vitals_token  # noqa: PLC0415
+
+        token = await _vitals_token(user_id)
+        return _short_url(token, None, []) if token else None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("digest.link_failed", error=str(e)[:160])
+        return None
+
+
+def _profile_times(user_id: str, db) -> dict:
+    """wake_time and sleep_time as the PROFILE holds them — absent if absent.
+
+    Deliberately not ctx.wake_time: ContextService defaults that to "07:00"
+    when the profile is empty, which would make every unanchored member look
+    anchored to 07:00.
+    """
+    try:
+        res = (
+            db.table("user_profiles")
+            .select("onboarding_data")
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        rows = getattr(res, "data", None) or []
+        od = (rows[0].get("onboarding_data") or {}) if rows else {}
+        return {"wake_time": od.get("wake_time"), "sleep_time": od.get("sleep_time")}
+    except Exception as e:  # noqa: BLE001
+        logger.warning("digest.profile_read_failed", user_id=user_id, error=str(e)[:160])
+        return {"wake_time": None, "sleep_time": None}
+
+
 async def _send_text(number: str, content: dict) -> bool:
     """Send one proactive message, and say whether it left the building.
 
@@ -515,69 +571,76 @@ async def _run_reminders():
             existing_session = get_session(user_id, db) or {}
             pending_relay = existing_session.get("pending_relay", False)
             pending_message = existing_session.get("pending_message")
+            profile = _profile_times(user_id, db)
 
-            # Morning brief — fires at wake_time
-            wake_minutes = _parse_hhmm(ctx.wake_time)
-            if wake_minutes is not None and window_start <= wake_minutes < window_end:
-                if _already_sent(existing_session, "morning_brief", today):
-                    continue
-                content = await _morning_brief_content(ctx, yesterday)
-                if not await _send_text(number, content):
-                    continue  # nothing sent, so nothing recorded — retry next tick
-                save_session(
-                    user_id, db=db,
-                    last_context={"type": "morning_brief", "date": today},
-                    pending_relay=pending_relay,
-                    pending_message=pending_message,
-                )
-                update_last_reminder_sent(user_id, db)
-                logger.info("Sent morning brief", user_id=user_id)
+            # ── the three digests ───────────────────────────────────────
+            #
+            # These replace what used to be here: a morning brief, an evening
+            # check-in, and one send per scheduled task. That shape made the
+            # message count a function of how much the member tracked, which
+            # is the thing that gets a thread muted.
+            #
+            # Anchored to the member's own wake and sleep where those are
+            # known, read from the PROFILE rather than from ctx —
+            # ContextService fills ctx.wake_time with "07:00" when the profile
+            # has none, so ctx cannot distinguish a real 07:00 from a default,
+            # and 130 of 166 profiles have none.
+            windows = digest.resolve_windows(
+                profile_wake=profile.get("wake_time"),
+                profile_sleep=profile.get("sleep_time"),
+                activated_at=act.get("activated_at"),
+            )
+            if windows is None:
+                # Unanchorable and still inside the grace period: their real
+                # times may be one onboarding screen away.
                 continue
 
-            # Evening check-in — 30 min before sleep_time
-            sleep_minutes = _parse_hhmm(ctx.sleep_time)
-            if sleep_minutes is not None:
-                checkin_minutes = sleep_minutes - 30
-                if window_start <= checkin_minutes < window_end:
-                    if _already_sent(existing_session, "evening_checkin", today):
-                        continue
-                    content = await _evening_checkin_content(ctx, today)
-                    if not await _send_text(number, content):
-                        continue
-                    save_session(
-                        user_id, db=db,
-                        last_context={"type": "evening_checkin", "pending_checkin": True, "date": today},
-                        pending_relay=pending_relay,
-                        pending_message=pending_message,
-                    )
-                    update_last_reminder_sent(user_id, db)
-                    logger.info("Sent evening check-in", user_id=user_id)
-                    continue
+            due = next(
+                (name for name, minute in windows.as_dict().items()
+                 if window_start <= minute < window_end),
+                None,
+            )
+            if due is None:
+                continue
+            if _already_sent(existing_session, f"digest_{due}", today):
+                continue
 
-            # Task reminders
-            for task in ctx.tasks:
-                task_minutes = task.get("scheduled_time_minutes")
-                if task_minutes is None:
-                    continue
-                if window_start <= task_minutes < window_end:
-                    content = _task_reminder_content(task)
-                    if not await _send_text(number, content):
-                        break
-                    save_session(
-                        user_id, db=db,
-                        last_context={
-                            "type": "task_reminder",
-                            "task_id": task.get("task_id"),
-                            "task_name": task.get("name"),
-                            "scheduled_time": task.get("scheduled_time"),
-                            "duration_minutes": task.get("duration_minutes"),
-                        },
-                        pending_relay=pending_relay,
-                        pending_message=pending_message,
-                    )
-                    update_last_reminder_sent(user_id, db)
-                    logger.info("Sent task reminder", user_id=user_id, task=task.get("name"))
-                    break  # One reminder per 5-min window per user
+            day = log_writer.get_day(user_id, today)
+            totals = day.get("day_totals") or {}
+            link = await _digest_link(user_id)
+
+            if due == "morning":
+                content = digest.build_morning(
+                    sleep_hours=ctx.sleep_duration_hours,
+                    weight_logged=day.get("weight_kg") is not None,
+                    link=link,
+                )
+            elif due == "afternoon":
+                content = digest.build_afternoon(
+                    totals=totals, water_ml=day.get("water_ml"), link=link,
+                )
+            else:
+                content = digest.build_evening(
+                    totals=totals,
+                    water_ml=day.get("water_ml"),
+                    workout_logged=bool(ctx.workout_duration_min),
+                    link=link,
+                )
+
+            if not content:
+                continue
+            if not await _send_text(number, {"text": content}):
+                continue  # nothing sent, so nothing recorded — retry next tick
+
+            save_session(
+                user_id, db=db,
+                last_context={"type": f"digest_{due}", "date": today},
+                pending_relay=pending_relay,
+                pending_message=pending_message,
+            )
+            update_last_reminder_sent(user_id, db)
+            logger.info("digest.sent", user_id=user_id, window=due,
+                        source=windows.source)
 
         except Exception as e:
             logger.error("Reminder failed for user", user_id=user_id, error=str(e))
