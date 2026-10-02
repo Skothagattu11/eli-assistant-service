@@ -39,7 +39,7 @@ Getting that backwards silently corrupts a day.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import uuid
 
@@ -372,6 +372,165 @@ async def estimate_meal(user_id: str, description: str, meal_type: str | None = 
         return {"error": "could not hold that meal for confirmation — try again"}
     logger.info("log_writer.meal_estimated", meal_type=meal["type"], kcal=meal["totals"]["calories"])
     return _draft_view(meal, parsed, log_date)
+
+
+# ── a photo of a meal ────────────────────────────────────────────────────────
+#
+# HOW THE APP DOES IT, AND WHY THIS IS NOT IDENTICAL
+#
+# hos-energy-app runs an on-device ML Kit labeler first (4 MB bundled model, no
+# network) purely so the camera screen can route instantly rather than waiting a
+# round trip to answer "is this food". Its own docstring is explicit that this is
+# a coarse local signal and NOT a replacement for the Gemini call that does the
+# real breakdown.
+#
+# There is no on-device anything here: the photo arrives at a server from
+# Sendblue. So the food check moves into the same Gemini call as the breakdown,
+# using the `is_food` wording already refined in media_routes' estimate-item
+# prompt — edibility only, false only when there is no food in the frame at all.
+#
+# One call, two answers: is this food, and if so what is in it.
+#
+# EVERYTHING ELSE IS THE TEXT PATH
+#
+# A photo produces exactly the same pending draft `estimate_meal` does, so
+# confirm_meal, discard_meal, replace_id and the "Good to log?" turn all work
+# unchanged. The photo is a different way to describe a meal, not a second
+# logging system.
+
+#: Refused above this. Sendblue hands over a URL, and a 40 MB image would be paid
+#: for in Gemini tokens and latency before anything checked it.
+PHOTO_MAX_BYTES = 8 * 1024 * 1024
+
+_PHOTO_GATE = """FIRST, decide whether this photo contains food at all.
+
+is_food is about EDIBILITY ONLY. A cooked curry, a plated meal, a bowl of soup, a
+drink, a snack in its wrapper and a single piece of fruit are all food. Set
+is_food false ONLY when the frame contains no edible food: furniture, a person, a
+pet, a screenshot, a landscape, a receipt, a blurred surface. Never set it false
+because the portion is hard to judge or the lighting is poor — a hard-to-read
+meal is still a meal, and the member can correct the numbers.
+
+When is_food is false, return {"is_food": false, "saw": "<3-6 words for what is
+actually in the frame>"} and NOTHING else.
+
+When is_food is true, return {"is_food": true} merged with the meal object below.
+"""
+
+
+async def _parse_photo(user_id: str, image: bytes, mime: str,
+                       caption: Optional[str] = None) -> Dict[str, Any]:
+    """One Gemini call: is this food, and what is in it.
+
+    Raises ValueError when the model cannot be read at all, which the caller
+    turns into "I could not read that photo" rather than a guess.
+    """
+    from app.api.media_routes import _PHOTO_MEAL_PROMPT  # noqa: PLC0415
+    from app.services.gemini_client import (  # noqa: PLC0415
+        FLASH, extract_json, get_client, make_config,
+    )
+    from google.genai import types  # noqa: PLC0415
+
+    prompt = f"{_PHOTO_GATE}\n\n{_PHOTO_MEAL_PROMPT}"
+    if caption:
+        # The caption is a hint, never an override: "my lunch" must not turn a
+        # photo of a desk into lunch.
+        prompt += f'\n\nThe member also wrote: "{caption}"'
+
+    try:
+        resp = await get_client().aio.models.generate_content(
+            model=FLASH,
+            contents=[types.Content(role="user", parts=[
+                types.Part(text=prompt),
+                types.Part.from_bytes(data=image, mime_type=mime),
+            ])],
+            config=make_config(json_mode=True, temperature=0, max_tokens=4096),
+        )
+        parsed = extract_json(resp.text) or {}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("log_writer.photo_parse_failed", error=str(exc)[:160])
+        raise ValueError("could not read that photo") from exc
+
+    if isinstance(parsed, list):
+        parsed = {"items": parsed}
+    return parsed
+
+
+def _photo_items(parsed: Dict[str, Any]) -> list:
+    """Photo items, in the shape the text path produces.
+
+    The photo prompt returns `serving_description`; the text parser returns
+    `portion`, and `_draft_view` reads `portion`. Without this the breakdown
+    showed every item with no portion beside it — present in the data, invisible
+    in the message.
+    """
+    out = []
+    for i in parsed.get("items") or []:
+        item = dict(i)
+        if not item.get("portion"):
+            item["portion"] = i.get("serving_description")
+        out.append(item)
+    return out
+
+
+async def estimate_meal_from_photo(
+    user_id: str, image: bytes, mime: str,
+    caption: Optional[str] = None, day: Optional[str] = None,
+) -> Dict[str, Any]:
+    """A photo in, a pending draft out. Logs nothing.
+
+    Returns one of three shapes, and the caller's reply depends on which:
+      {"not_food": True, "saw": ...}  — say what it saw, ask for another photo
+      {"error": ...}                  — could not read it, ask them to resend
+      the same draft `estimate_meal` returns — show it and ask "Good to log?"
+    """
+    if not image:
+        return {"error": "that photo arrived empty — send it again"}
+    if len(image) > PHOTO_MAX_BYTES:
+        return {"error": "that image is too large to read — send a smaller one"}
+
+    log_date = _day(day)
+    try:
+        parsed = await _parse_photo(user_id, image, mime, caption)
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+    # The gate. False is a real answer, not a failure — the member gets told what
+    # was in the frame and can send another, which is the whole point of asking.
+    if parsed.get("is_food") is False:
+        saw = (parsed.get("saw") or "").strip() or "no food"
+        logger.info("log_writer.photo_not_food")
+        return {
+            "not_food": True,
+            "saw": saw,
+            "note": ("Tell them what you saw and ask for a photo of the food "
+                     "itself. Do not guess at a meal, and do not log anything."),
+        }
+
+    items = _photo_items(parsed)
+    if not items:
+        # is_food true with nothing itemised. Refusing beats inventing a plate.
+        return {"error": "could not make out the food in that photo — send another, "
+                         "or tell me what it was"}
+
+    parsed["items"] = items
+    title = (parsed.get("title") or "").strip() or (caption or "").strip() or "meal from a photo"
+    meal = _build_meal(parsed, title, parsed.get("meal_type"))
+
+    try:
+        set_pending(user_id, get_supabase(), {
+            "meal": meal, "day": log_date, "replace_id": None,
+        })
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("log_writer.photo_pending_failed", error=str(exc)[:160])
+        return {"error": "could not hold that meal for confirmation — try again"}
+
+    logger.info("log_writer.photo_estimated", kcal=meal["totals"]["calories"],
+                items=len(items))
+    view = _draft_view(meal, parsed, log_date)
+    view["from_photo"] = True
+    view["title"] = title
+    return view
 
 
 async def confirm_meal(user_id: str) -> Dict[str, Any]:

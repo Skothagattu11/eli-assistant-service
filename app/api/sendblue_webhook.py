@@ -38,6 +38,7 @@ import asyncio
 import hmac
 import re
 import time
+import httpx
 import structlog
 from fastapi import APIRouter, Request
 
@@ -102,6 +103,121 @@ def _remember(user_id: str, user_text: str, msgs: list[str], db) -> None:
         append_exchange(user_id, user_text, "\n\n".join(msgs), db)
     except Exception as exc:  # noqa: BLE001
         logger.warning("sendblue.history_append_failed", error=str(exc)[:160])
+
+
+#: Image types worth attempting. Sendblue also forwards video and audio, and a
+#: 30-second clip would be paid for in Gemini tokens before anything could say it
+#: was not a plate of food.
+_PHOTO_TYPES = ("image/jpeg", "image/jpg", "image/png", "image/heic",
+                "image/heif", "image/webp")
+
+
+async def _fetch_media(url: str) -> tuple[bytes | None, str, str | None]:
+    """Download an inbound attachment. (bytes, mime, refusal reason).
+
+    Guarded on type and size BEFORE the model sees it, because both failures are
+    cheap to detect here and expensive to discover afterwards. `log_writer` caps
+    size too — this is the earlier of the two, so a large image is never held in
+    memory twice.
+    """
+    from app.services.log_writer import PHOTO_MAX_BYTES  # noqa: PLC0415
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as c:
+            r = await c.get(url)
+        if r.status_code != 200:
+            logger.warning("sendblue.media_fetch_failed", status=r.status_code)
+            return None, "", "I could not open that attachment — send it again?"
+        mime = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if mime and mime not in _PHOTO_TYPES:
+            # Said specifically: "that is a video" is a useful answer, "I cannot
+            # read that" is not.
+            kind = mime.split("/")[0] or "file"
+            return None, mime, (f"I can only read photos — that came through as a "
+                                f"{kind}. Send a picture of the food, or just tell "
+                                f"me what you ate.")
+        if len(r.content) > PHOTO_MAX_BYTES:
+            return None, mime, "That image is too large for me to read — send a smaller one?"
+        return r.content, mime or "image/jpeg", None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("sendblue.media_fetch_error", error=str(exc)[:160])
+        return None, "", "I could not open that attachment — send it again?"
+
+
+async def _handle_photo(user_id: str, number: str, media_url: str,
+                        caption: str | None, client, db) -> dict | None:
+    """An inbound photo, start to finish. None means "not handled, carry on".
+
+    THREE OUTCOMES, AND THE MIDDLE ONE IS THE POINT
+
+      not food      say what was in the frame and ask for another photo. Nothing
+                    is held, nothing is logged, and the member is not made to
+                    feel they did something wrong.
+      unreadable    say so and invite a retry.
+      a meal        the same pending draft the text path produces, shown as a
+                    breakdown ending in "Good to log?".
+    """
+    from app.services import log_writer  # noqa: PLC0415
+
+    image, mime, refusal = await _fetch_media(media_url)
+    if refusal:
+        await client.send_message(number, refusal)
+        _remember(user_id, "[photo]", [refusal], db)
+        return {"status": "photo_refused"}
+
+    result = await log_writer.estimate_meal_from_photo(
+        user_id, image, mime, caption=caption)
+
+    if result.get("not_food"):
+        saw = result.get("saw") or "no food"
+        msg = (f"That looks like {saw} rather than food. Send a photo of the meal "
+               f"and I'll break it down — or just tell me what you ate.")
+    elif result.get("error"):
+        msg = f"{result['error'].capitalize()}."
+    else:
+        msg = _photo_breakdown(result)
+
+    await client.send_message(number, msg)
+    _remember(user_id, caption or "[photo]", [msg], db)
+    logger.info("sendblue.photo_handled",
+                outcome=("not_food" if result.get("not_food")
+                         else "error" if result.get("error") else "estimated"))
+    return {"status": "photo"}
+
+
+def _photo_breakdown(draft: dict) -> str:
+    """The estimate, written out. Deterministic for the same reason the digests
+    are: the numbers came from the parser and nothing should get a chance to
+    round, re-order or embellish them between there and the member.
+
+    Ends on "Good to log?" because that is the exact phrase the system prompt
+    tells the model to answer with confirm_meal — a photo turn and a text turn
+    must leave the conversation in the same place.
+    """
+    lines = []
+    title = (draft.get("title") or "").strip()
+    lines.append(f"{title} — here's what I can see:" if title else "Here's what I can see:")
+
+    for item in (draft.get("items") or [])[:8]:
+        name = (item.get("name") or "item").strip()
+        portion = (item.get("portion") or "").strip()
+        kcal = item.get("calories")
+        bits = [name + (f", {portion}" if portion else "")]
+        if kcal is not None:
+            bits.append(f"{int(kcal)} kcal")
+        lines.append("• " + " — ".join(bits))
+
+    total = draft.get("total") or {}
+    kcal, protein = total.get("calories"), total.get("protein_g")
+    if kcal is not None and protein is not None:
+        lines.append(f"\nTotal {int(kcal)} kcal, {int(protein)}g protein.")
+    elif kcal is not None:
+        lines.append(f"\nTotal {int(kcal)} kcal.")
+
+    # The estimate is from a picture. Saying so once is honest; saying it twice
+    # is hedging.
+    lines.append("Estimated from the photo. Good to log?")
+    return "\n".join(lines)
 
 
 def _verify(request: Request) -> bool:
@@ -309,13 +425,28 @@ async def process_inbound(body: dict) -> dict:
         logger.info("sendblue.onboarding_name", replied=len(msgs))
         return {"status": "onboarding_name"}
 
-    # A photo with no caption is a meal. That is the only thing members send
-    # images of here, and it saves asking "what is this?" for the one inbound
-    # the meal pipeline already handles end to end.
-    if media_url and not text:
-        # Said plainly, so the model asks rather than guesses. log_meal refuses
-        # a "[photo]" description outright.
-        text = "[photo — you can't see it; ask what it shows, in words]"
+    # ── a photo ──────────────────────────────────────────────────────────────
+    #
+    # Read it, decide whether it is food, and if it is, estimate the meal and ask
+    # for confirmation. Handled HERE rather than through dispatch because the
+    # assistant is text-only: the model never sees the image, so it cannot be the
+    # thing that decides what is in it.
+    #
+    # Before this, a photo became the literal string "[photo — you can't see it]"
+    # and the assistant asked the member to type out what they had just
+    # photographed. That guard existed for a reason — the text parser once
+    # invented a 100 kcal "photo of food" from a picture of a water bottle — and
+    # it is kept for exactly that path: estimate_meal still refuses a "[photo"
+    # description outright.
+    #
+    # The result lands in the same pending draft the text path uses, so "yes"
+    # reaches confirm_meal unchanged. A photo is another way to describe a meal,
+    # not a second logging system.
+    if media_url:
+        handled = await _handle_photo(user_id, from_number, media_url,
+                                      caption=text or None, client=client, db=db)
+        if handled:
+            return handled
 
     # dispatch calls this as (conversation_id, body) — see its docstring. Taking
     # a single argument raised TypeError on every reply, which never showed
