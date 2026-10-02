@@ -905,16 +905,52 @@ async def execute(
         rows = (out or {}).get("reminders") or []
         if not rows:
             return {"reminders": [], "note": "nothing set"}
+        # `next_fire_at` is NOT returned.
+        #
+        # It is a raw UTC timestamp, and the model read it out verbatim: a
+        # member who set a reminder for 11:00 was told "2026-10-03T14:45:00Z".
+        # Converting it would not fix it either — _compute_first_fire applies a
+        # T-15 lead, so the stored instant is 10:45 local against a stated
+        # 11:00, and a reminder that reports two different times is worse than
+        # one that reports none.
+        #
+        # `at` is what the member set and what the reminder will say. The only
+        # thing the timestamp adds is today-or-tomorrow, so that is computed in
+        # their own timezone and said in words.
+        from app.core.database import get_user_local_date  # noqa: PLC0415
+
+        try:
+            today_str, tz_name = get_user_local_date(user_id)
+        except Exception:  # noqa: BLE001
+            today_str, tz_name = None, None
+
+        def _when(iso: Any) -> Optional[str]:
+            if not iso or not today_str or not tz_name:
+                return None
+            try:
+                from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+                local = datetime.fromisoformat(
+                    str(iso).replace("Z", "+00:00")
+                ).astimezone(ZoneInfo(tz_name))
+            except Exception:  # noqa: BLE001
+                return None
+            d = local.date().isoformat()
+            if d == today_str:
+                return "today"
+            return "tomorrow" if d > today_str else None
+
         return {
             "reminders": [
                 {
                     "what": r.get("task_name"),
                     "at": r.get("remind_at_time"),
                     "repeats": "every day" if r.get("apply_to_recurring") else "once",
-                    "next": r.get("next_fire_at"),
+                    "next": _when(r.get("next_fire_at")),
                 }
                 for r in rows
-            ]
+            ],
+            "note": "times are the member's own local times — say them as written",
         }
 
     if name == "cancel_reminder":

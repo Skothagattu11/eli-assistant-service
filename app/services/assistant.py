@@ -38,6 +38,7 @@ one. Trust, then verify, then fall back.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any, Dict, List
 
 import structlog
@@ -184,6 +185,16 @@ they already told you.
 Ask first when getting it wrong writes a bad number: a weight with no unit, an
 amount you are guessing at. Do not ask when they were clear — "two glasses" is
 clear, log it.
+
+Write any number as a numeral, never as a word: "1 reminder", not "one
+reminder"; "3 meals", not "three meals". A number is read faster as a digit,
+and the same rule governs every notification the product sends, so a reply that
+spells them out is the one surface that reads differently.
+
+Times are already in the member's own timezone when a tool gives them to you.
+Say them as written and never convert — a reminder reported back in UTC is
+wrong twice over, once in the hour and once in the implication that the
+reminder will fire then.
 
 Report a weight back in the unit they use, not the unit it is stored in. The
 log carries both weight_kg and weight_lbs; a member who typed 163.4 lbs and is
@@ -377,7 +388,34 @@ def _system_for(ctx: Any | None, memory: str = "") -> str:
     if not block:
         return base
     header = "\n\nCONTEXT (real, read from their account just now)\n"
-    return base + header + block
+    return base + header + _clock_line(ctx) + block
+
+
+def _clock_line(ctx: Any | None) -> str:
+    """The member's own wall clock, for the model to reason from.
+
+    WHY A TIME IS CONTEXT AND NOT A DETAIL
+
+    Without it, "remind me in 2 minutes" cannot be turned into a clock time, so
+    the model guesses one. It guessed 11:00 at 14:28 local, and the reminder API
+    then did exactly the right thing with a target 208 minutes in the past:
+    scheduled it for 11:00 TOMORROW. Both halves behaved correctly on a time
+    that had been invented.
+
+    Anything relative — "in 2 minutes", "tonight", "after lunch", "in an hour" —
+    depends on this. One line, and it removes a whole class of reminders that
+    are silently wrong by hours.
+    """
+    tz_name = getattr(ctx, "timezone", None) or "America/New_York"
+    try:
+        from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+        now = datetime.now(ZoneInfo(tz_name))
+    except Exception:  # noqa: BLE001
+        return ""
+    return (f"Right now it is {now.strftime('%H:%M')} on "
+            f"{now.strftime('%A %d %B')} in their timezone ({tz_name}). "
+            f"Work out any relative time from this - never guess a clock time.\n")
 
 
 async def run(
