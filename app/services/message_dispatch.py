@@ -17,6 +17,8 @@ Usage:
 """
 from datetime import date, datetime, timezone
 from typing import Callable, Optional
+import asyncio
+
 import httpx
 import structlog
 from supabase import Client
@@ -187,12 +189,31 @@ async def dispatch(
         # texts and nothing ever comes back. Treating a classifier failure as
         # "a question" costs one slightly-worse routing decision and keeps the
         # conversation alive.
-        try:
-            llm_intent = await _intent_router.classify_with_llm(text)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("dispatch.classify_failed", error=str(exc)[:160])
-            llm_intent = Intent.QUESTION
-        user_ctx = await _context_service.fetch(user_id, today)
+        async def _classify() -> Intent:
+            try:
+                return await _intent_router.classify_with_llm(text)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("dispatch.classify_failed", error=str(exc)[:160])
+                return Intent.QUESTION
+
+        # THE CLASSIFIER IS NOT CALLED WHEN THE ASSISTANT IS ON.
+        #
+        # It cost 0.8-4.1s of every turn for a value that was then used in
+        # exactly one condition: `llm_intent == CART_CHECK and not
+        # ASSISTANT_ENABLED`. ASSISTANT_ENABLED is true in production, so that
+        # was always false — an LLM round trip on every message, for an answer
+        # nothing read. The assistant decides for itself what a message is.
+        #
+        # It is still needed on the fallback path, where the assistant returned
+        # nothing and handle_cart_check/handle_qa have to be chosen between. So
+        # it is deferred to there: the rare turn pays for it, not every turn.
+        llm_intent: Optional[Intent] = None
+        if settings.ASSISTANT_ENABLED:
+            user_ctx = await _context_service.fetch(user_id, today)
+        else:
+            llm_intent, user_ctx = await asyncio.gather(
+                _classify(), _context_service.fetch(user_id, today)
+            )
 
         # Merge plan data into ctx if context service returned empty
         if not user_ctx.tasks and plan.get("tasks"):
@@ -244,6 +265,8 @@ async def dispatch(
                 try:
                     # A genuine shopping question still lands here, since the
                     # assistant has no shopping tool and returns nothing for it.
+                    if llm_intent is None:
+                        llm_intent = await _classify()
                     if llm_intent == Intent.CART_CHECK:
                         reply = await handle_cart_check(user_id, text, user_ctx, db)
                     else:
@@ -268,7 +291,9 @@ async def dispatch(
             except Exception as exc:  # noqa: BLE001
                 logger.warning("dispatch.history_append_failed", error=str(exc)[:160])
 
-        intent = llm_intent  # use refined intent for return value
+        # The assistant answered without the classifier ever running, so there
+        # is no refined intent to report — QUESTION is what it was treated as.
+        intent = llm_intent or Intent.QUESTION
 
     # Something has to come back. Silence reads as the service being broken,
     # and the member has no way to tell a rate limit from a dead number — so a

@@ -22,6 +22,8 @@ Single endpoint call:
 import time
 from dataclasses import dataclass, field
 from typing import Optional
+import asyncio
+
 import httpx
 import structlog
 
@@ -218,11 +220,27 @@ class ContextService:
         headers = get_p_headers(user_auth_token=auth_token)
 
         async with httpx.AsyncClient(timeout=12.0, headers=headers) as client:
+            # Both at once. They are independent — the snapshot is the day's
+            # health and plan, the SC profile is sport and injury enrichment —
+            # and running them in series put the smaller one's latency on the
+            # front of every cold turn for no reason. The context fetch is the
+            # second-largest cost in a conversation after the model itself.
+            #
+            # return_exceptions so one failing does not cancel the other: the
+            # SC profile is explicitly non-fatal, and losing the snapshot
+            # because an enrichment call timed out would be a bad trade.
+            snap_r, sc_r = await asyncio.gather(
+                client.get(f"{base}/api/v1/context/{user_id}/snapshot",
+                           params={"date": for_date}),
+                client.get(f"{base}/api/v1/sc/profile",
+                           params={"user_id": user_id}),
+                return_exceptions=True,
+            )
+
             try:
-                r = await client.get(
-                    f"{base}/api/v1/context/{user_id}/snapshot",
-                    params={"date": for_date},
-                )
+                r = snap_r
+                if isinstance(r, BaseException):
+                    raise r
                 if r.status_code != 200:
                     logger.warning("Snapshot fetch failed", user_id=user_id,
                                    status=r.status_code, body=r.text[:200])
@@ -238,10 +256,8 @@ class ContextService:
 
             # SC profile — non-fatal, enriches sport/injury context
             try:
-                sc_r = await client.get(
-                    f"{base}/api/v1/sc/profile",
-                    params={"user_id": user_id},
-                )
+                if isinstance(sc_r, BaseException):
+                    raise sc_r
                 if sc_r.status_code == 200:
                     sc = sc_r.json()
                     ctx.sc_sport          = sc.get("sport") or "general_fitness"

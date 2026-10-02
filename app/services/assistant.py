@@ -532,7 +532,20 @@ async def run(
 
     for round_no in range(MAX_ROUNDS):
         try:
-            resp = client.models.generate_content(model=FLASH, contents=contents, config=config)
+            # client.aio, not client.models.
+            #
+            # The synchronous call blocks the event loop for the whole round
+            # trip — and this service runs the reminder scheduler in-process on
+            # the same loop. So one member's Gemini round stalled the 5-minute
+            # tick and every other inbound message behind it, which is why
+            # identical turns measured anywhere from 1.7s to 28.4s depending on
+            # what else happened to be running.
+            #
+            # The await does not make a single call faster. It stops one call
+            # from being everyone else's latency.
+            resp = await client.aio.models.generate_content(
+                model=FLASH, contents=contents, config=config
+            )
         except Exception as exc:  # noqa: BLE001
             logger.error("assistant.generate_failed", error=str(exc)[:200])
             return None, list(issued)
