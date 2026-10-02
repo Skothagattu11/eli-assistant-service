@@ -34,14 +34,17 @@ Return exactly this structure:
 {{
   "meal_type": "breakfast|lunch|dinner|snack|post_workout",
   "items": [
-    {{"name": "food name with portion", "calories": int, "protein_g": float, "carbs_g": float, "fat_g": float, "fiber_g": float}}
+    {{"name": "food name with portion", "portion": "the amount as eaten, with grams where you can, e.g. '1 cup cooked (185 g)'", "calories": int, "protein_g": float, "carbs_g": float, "fat_g": float, "fiber_g": float}}
   ],
   "estimated_calories": int,
   "protein_g": float,
   "carbs_g": float,
   "fat_g": float,
   "fiber_g": float,
-  "notes": "one-sentence nutritional insight"
+  "notes": "one-sentence nutritional insight",
+  "portion_eaten": float,
+  "assumptions": ["each guess you made about an amount, short, e.g. 'medium onion ≈ 110 g'"],
+  "questions": ["at most 2 questions, only when a missing amount would change the calories by roughly 100 kcal or more"]
 }}
 
 Rules:
@@ -49,7 +52,41 @@ Rules:
 - Each item gets its own macro breakdown using USDA averages
 - estimated_calories / protein_g / carbs_g / fat_g / fiber_g must equal the sum of all items
 - Never return zero macros for real food
+- portion_eaten: when the message describes a whole recipe or batch and says they ate part of it ("I had 1/3 of it", "half the pan", "one of four servings"), list every ingredient at its FULL recipe quantity and set portion_eaten to that fraction (0.333, 0.5, 0.25). Otherwise 1.0. Never apply the fraction to the items yourself.
+- Every item states its portion. When an amount was not given, assume a typical one, say so in assumptions, and ask in questions only if it matters (oil, rice, meat and cheese usually do; a garlic clove does not)
 - Return a single JSON object, not an array"""
+
+
+_MACROS = ("calories", "protein_g", "carbs_g", "fat_g", "fiber_g")
+
+
+def apply_portion(parsed: dict) -> dict:
+    """Scale a whole-recipe parse to the part that was eaten.
+
+    A member listed everything in a pan of fried rice and said they had a third.
+    The parser priced every ingredient at full quantity and the sum was logged:
+    the whole pan. The parser now returns the recipe as written plus
+    portion_eaten, and this does the arithmetic — once, here, rather than
+    trusting a model to divide each line correctly.
+    """
+    try:
+        k = float(parsed.get("portion_eaten") or 1.0)
+    except (TypeError, ValueError):
+        k = 1.0
+    if not 0.05 <= k < 0.999:
+        parsed["portion_eaten"] = 1.0
+        return parsed
+    for item in parsed.get("items") or []:
+        for m in _MACROS:
+            if item.get(m) is not None:
+                item[m] = round(float(item[m]) * k, 1)
+    if parsed.get("estimated_calories") is not None:
+        parsed["estimated_calories"] = round(float(parsed["estimated_calories"]) * k)
+    for m in _MACROS[1:]:
+        if parsed.get(m) is not None:
+            parsed[m] = round(float(parsed[m]) * k, 1)
+    parsed["portion_eaten"] = round(k, 3)
+    return parsed
 
 
 class AnalyzeRequest(BaseModel):
@@ -189,6 +226,7 @@ async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Heade
                   "estimated_calories": 0, "protein_g": 0, "carbs_g": 0,
                   "fat_g": 0, "fiber_g": 0, "notes": ""}
 
+    parsed = apply_portion(parsed)
     meal_type = parsed.get("meal_type", "snack").lower()
     parsed["meal_type"] = meal_type
 

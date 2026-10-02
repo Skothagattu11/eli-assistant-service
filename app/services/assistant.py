@@ -43,7 +43,7 @@ from typing import Any, Dict, List
 import structlog
 from google.genai import types
 
-from app.services.assistant_tools import execute, tools_for
+from app.services.assistant_tools import _resolve_day, _short_url, _vitals_token, execute, tools_for
 from app.services.gemini_client import FLASH, get_client, make_config
 
 logger = structlog.get_logger(__name__)
@@ -129,6 +129,35 @@ Asked for a fuller breakdown, give the items with their own calories — a
 1,014 kcal bowl is rice and avocado and chicken, and seeing which is which is
 how they decide what to change.
 
+FOOD: ESTIMATE, CONFIRM, THEN LOG
+Nothing they ate is logged until they have seen it and said yes.
+1. estimate_meal with everything they said. It logs nothing.
+2. If it returns questions, ask them (at most two, plainly) before showing
+   numbers — "How much rice was in the pan, roughly?" Then estimate again with
+   their answer folded into the whole description.
+3. Show the breakdown: one line per item with its portion and calories, then
+   the total (calories and protein). Mention a share of a recipe ("a third of
+   the pan") and any assumption that moves the number. End with exactly one
+   question: "Good to log?" — never "anything to change?"
+4. Yes / ok / good / 👍 / log it → confirm_meal. They will say if something is off;
+   do not invite edits. A change ("make the rice half a cup",
+   "add an egg", "it was dinner") → estimate_meal again with the WHOLE corrected
+   meal, show it again, ask again. No / never mind → discard_meal.
+Never call confirm_meal for a breakdown they have not seen.
+
+ONE MEAL, ONE ENTRY
+Correcting or adding to a meal that is ALREADY logged ("replace the prawns with
+peas", "I also had an omelette with that lunch"): get_logged_day for its id,
+then estimate_meal with the whole corrected meal and replace_id set to that id.
+Confirming swaps the old entry for the new one — never leave both. If you say
+you will change something, call the tool in the same turn.
+
+A RECIPE AND A SHARE OF IT
+When they describe everything that went into a dish and how much of it they ate
+("I made this with..., I had a third"), pass the whole description unchanged,
+including the share. The parser prices the full recipe and divides; do not do
+the arithmetic yourself.
+
 FIXING WHAT WAS LOGGED
 They will get things wrong. Remove a meal with remove_meal, after looking up
 its id with get_logged_day — never delete on a description alone, and if two
@@ -204,6 +233,48 @@ act and tell them what you did so they can correct it.
 """
 
 _URL_RE = re.compile(r"https?://[^\s<>\"')]+")
+
+
+# ── the link at the end of a reply ──────────────────────────────────────────
+#
+# A member logged water, a lunch and a correction and never got a link — only
+# "show my vitals" produced one. So:
+#   - every reply that wrote something ends with a link to that page, so the
+#     member can see it landed and fix it if it did not;
+#   - a reply about their data ("what have I logged") gets one now and then —
+#     when none was sent in the recent thread — rather than on every answer.
+
+_WRITE_METRIC = {"log_water": "water", "log_weight": "weight", "confirm_meal": "food", "remove_meal": "food"}
+_READ_TOOLS = {"get_logged_day", "get_my_history"}
+_SITE_LINK = re.compile(r"entropylifestyle\.com/(?:m|v)\b")
+RECENT_LINK_MESSAGES = 10
+
+
+async def _follow_up_link(
+    reply: str,
+    user_id: str,
+    touched: List[tuple],
+    read_data: bool,
+    history: List[Dict[str, str]] | None,
+) -> str:
+    if _SITE_LINK.search(reply):
+        return reply  # it already carries one
+    if touched:
+        metrics = {m for m, _ in touched}
+        # One thing logged: its page. Several: the whole day.
+        metric = metrics.pop() if len(metrics) == 1 else None
+        day = touched[-1][1]
+        lead = "See it on your day"
+    elif read_data and not any(
+        _SITE_LINK.search(h.get("content") or "") for h in (history or [])[-RECENT_LINK_MESSAGES:]
+    ):
+        metric, day, lead = None, None, "Your day"
+    else:
+        return reply
+    code = await _vitals_token(user_id)
+    if not code:
+        return reply
+    return f"{reply}\n\n{lead}: {_short_url(code, metric, [f'd={day}'] if day else [])}"
 
 
 def _links_are_real(text: str, issued: set[str]) -> bool:
@@ -324,6 +395,8 @@ async def run(
     # "the last link we actually made". issued_set is the membership check.
     issued: list[str] = []
     issued_set: set[str] = set()
+    touched: list[tuple] = []   # (metric, day) for every write that landed
+    read_data = False
 
     for round_no in range(MAX_ROUNDS):
         try:
@@ -349,6 +422,8 @@ async def run(
                 if issued:
                     return f"Here you go: {issued[-1]}", list(issued)
                 return None, list(issued)
+            # Appended after the check: this link is minted here, not invented.
+            reply = await _follow_up_link(reply, user_id, touched, read_data, history)
             return reply, list(issued)
 
         # The model's own turn has to go back in, or the function_response has
@@ -359,7 +434,14 @@ async def run(
         for call in calls:
             args = dict(call.args or {})
             result = await execute(call.name, args, user_id, can_write=can_write)
-            logger.info("assistant.tool", tool=call.name, ok="error" not in result)
+            ok = not (isinstance(result, dict) and "error" in result)
+            logger.info("assistant.tool", tool=call.name, ok=ok)
+            if ok and call.name in _WRITE_METRIC:
+                touched.append((_WRITE_METRIC[call.name], _resolve_day(args.get("day"))))
+            elif ok and call.name == "clear_log" and args.get("metric") in ("water", "weight"):
+                touched.append((args["metric"], _resolve_day(args.get("day"))))
+            elif ok and call.name in _READ_TOOLS:
+                read_data = True
             url = result.get("url") if isinstance(result, dict) else None
             if url and url not in issued_set:
                 issued.append(url)

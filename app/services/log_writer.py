@@ -41,11 +41,14 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict
 
+import uuid
+
 import httpx
 import structlog
 
 from app.core.config import settings, get_p_headers
 from app.core.database import get_supabase
+from app.crud.sessions import get_pending, set_pending
 
 logger = structlog.get_logger(__name__)
 
@@ -172,23 +175,11 @@ def set_weight(user_id: str, value: float, unit: str = "lbs",
 
 # ── meals ─────────────────────────────────────────────────────────────────────
 
-async def log_meal(user_id: str, description: str, meal_type: str | None = None,
-                   day: str | None = None) -> Dict[str, Any]:
-    """Log a meal from a plain description.
-
-    The macros come from the existing /api/meal/analyze prompt rather than from
-    the conversation model. That parser is tuned for food and returns grams; a
-    chat model asked for calories mid-conversation will happily invent a
-    confident number, which is the exact failure this whole assistant is built
-    to avoid. Here the estimate at least comes from the thing designed to make
-    it, and the reply says it is an estimate.
-    """
-    log_date = _day(day)
-    base = settings.PERSONALIZATION_API_URL.rstrip("/")
-
-    # Parse with the food-specific prompt.
+async def _parse_meal(user_id: str, description: str) -> Dict[str, Any]:
+    """The food parser on a description, scaled to the share eaten. Raises
+    ValueError when it cannot work the meal out."""
     try:
-        from app.api.meal_routes import _PARSE_PROMPT, _current_hour  # noqa: PLC0415
+        from app.api.meal_routes import _PARSE_PROMPT, _current_hour, apply_portion  # noqa: PLC0415
         from app.services.gemini_client import FLASH_LITE, extract_json, get_client, make_config  # noqa: PLC0415
 
         resp = await get_client().aio.models.generate_content(
@@ -199,10 +190,13 @@ async def log_meal(user_id: str, description: str, meal_type: str | None = None,
         parsed = extract_json(resp.text) or {}
         if isinstance(parsed, list):
             parsed = {"items": parsed}
+        return apply_portion(parsed)
     except Exception as exc:  # noqa: BLE001
         logger.warning("log_writer.meal_parse_failed", error=str(exc)[:160])
-        return {"error": "could not work out the macros for that"}
+        raise ValueError("could not work out the macros for that") from exc
 
+
+def _build_meal(parsed: Dict[str, Any], description: str, meal_type: str | None) -> Dict[str, Any]:
     kind = (meal_type or parsed.get("meal_type") or "snack").lower()
     if kind not in ("breakfast", "lunch", "dinner", "snack", "pre_workout", "post_workout"):
         kind = "snack"
@@ -229,7 +223,9 @@ async def log_meal(user_id: str, description: str, meal_type: str | None = None,
     }
 
     meal = {
-        "id": f"asst-{int(datetime.now(timezone.utc).timestamp())}",
+        # Seconds alone collided: two meals in one turn shared an id, and
+        # remove_meal then took both.
+        "id": f"asst-{int(datetime.now(timezone.utc).timestamp())}-{uuid.uuid4().hex[:6]}",
         "type": kind,
         "title": description[:120],
         "items": items,
@@ -237,6 +233,12 @@ async def log_meal(user_id: str, description: str, meal_type: str | None = None,
         "logged_at": datetime.now(timezone.utc).isoformat(),
     }
 
+    return meal
+
+
+async def _post_meal(user_id: str, log_date: str, meal: Dict[str, Any]) -> Dict[str, Any]:
+    base = settings.PERSONALIZATION_API_URL.rstrip("/")
+    kind, items, totals = meal["type"], meal["items"], meal["totals"]
     # Through the API, not the table: it recomputes daily_totals, which a raw
     # insert would leave stale.
     try:
@@ -298,6 +300,106 @@ async def log_meal(user_id: str, description: str, meal_type: str | None = None,
         "day": log_date,
         "estimated": True,
     }
+
+
+
+
+async def log_meal(user_id: str, description: str, meal_type: str | None = None,
+                   day: str | None = None) -> Dict[str, Any]:
+    """Log a meal from a plain description.
+
+    The macros come from the existing /api/meal/analyze prompt rather than from
+    the conversation model. That parser is tuned for food and returns grams; a
+    chat model asked for calories mid-conversation will happily invent a
+    confident number, which is the exact failure this whole assistant is built
+    to avoid. Here the estimate at least comes from the thing designed to make
+    it, and the reply says it is an estimate.
+    """
+    log_date = _day(day)
+    try:
+        parsed = await _parse_meal(user_id, description)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    return await _post_meal(user_id, log_date, _build_meal(parsed, description, meal_type))
+
+
+# ── estimate, confirm, then log ──────────────────────────────────────────────
+#
+# A member wants to see the breakdown before it lands: each item with its
+# portion, the total, and a chance to fix it. So a meal is estimated first and
+# held in the session; "yes" logs exactly what was shown — no second parse, so
+# the numbers cannot drift between the preview and the log — and any change
+# re-estimates the whole meal. A correction to something already logged carries
+# replace_id, and confirming swaps the old entry for the new one.
+
+def _draft_view(meal: Dict[str, Any], parsed: Dict[str, Any], day: str) -> Dict[str, Any]:
+    def n(v: Any) -> float | None:
+        try:
+            return round(float(v)) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+    return {
+        "pending": True,
+        "not_logged_yet": "show this breakdown and ask: Good to log?",
+        "meal_type": meal["type"],
+        "day": day,
+        "items": [
+            {"name": i.get("name"), "portion": i.get("portion"),
+             "calories": n(i.get("calories")), "protein_g": n(i.get("protein_g"))}
+            for i in meal["items"]
+        ][:12],
+        "total": {k: n(v) for k, v in meal["totals"].items()},
+        "share_of_recipe": parsed.get("portion_eaten") if parsed.get("portion_eaten", 1.0) != 1.0 else None,
+        "assumptions": (parsed.get("assumptions") or [])[:4],
+        "questions": (parsed.get("questions") or [])[:2],
+    }
+
+
+async def estimate_meal(user_id: str, description: str, meal_type: str | None = None,
+                        day: str | None = None, replace_id: str | None = None) -> Dict[str, Any]:
+    log_date = _day(day)
+    try:
+        parsed = await _parse_meal(user_id, description)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    meal = _build_meal(parsed, description, meal_type)
+    try:
+        set_pending(user_id, get_supabase(), {
+            "meal": meal, "day": log_date, "replace_id": (replace_id or "").strip() or None,
+        })
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("log_writer.pending_save_failed", error=str(exc)[:160])
+        return {"error": "could not hold that meal for confirmation — try again"}
+    logger.info("log_writer.meal_estimated", meal_type=meal["type"], kcal=meal["totals"]["calories"])
+    return _draft_view(meal, parsed, log_date)
+
+
+async def confirm_meal(user_id: str) -> Dict[str, Any]:
+    db = get_supabase()
+    pending = get_pending(user_id, db)
+    if not pending or not pending.get("meal"):
+        return {"error": "there is no meal waiting — estimate it first"}
+    meal = dict(pending["meal"])
+    # A fresh timestamp and id: when it was logged, not when it was estimated.
+    meal["logged_at"] = datetime.now(timezone.utc).isoformat()
+    meal["id"] = f"asst-{int(datetime.now(timezone.utc).timestamp())}-{uuid.uuid4().hex[:6]}"
+    replaced = None
+    if pending.get("replace_id"):
+        gone = await remove_meal(user_id, pending["replace_id"], pending.get("day"))
+        if "error" in gone:
+            return {"error": f"could not replace the old entry: {gone['error']}"}
+        replaced = pending["replace_id"]
+    out = await _post_meal(user_id, pending["day"], meal)
+    if "error" not in out:
+        set_pending(user_id, db, None)
+        if replaced:
+            out["replaced"] = replaced
+    return out
+
+
+def discard_meal(user_id: str) -> Dict[str, Any]:
+    set_pending(user_id, get_supabase(), None)
+    return {"discarded": True}
 
 
 # ── read-back ─────────────────────────────────────────────────────────────────

@@ -276,3 +276,27 @@ def _build_summary(history: list) -> str:
             a = recent[i + 1]["content"][:80].replace("\n", " ")
             pairs.append(f'Asked: "{q}" → "{a}"')
     return " | ".join(pairs) if pairs else ""
+
+
+# ── a meal waiting for "yes" ──────────────────────────────────────────────────
+#
+# Kept in the active session's last_context so it survives between texts and
+# across instances. Only the one key is touched: save_session rewrites the
+# relay flags, which a pending meal must not disturb.
+
+PENDING_MEAL = "pending_meal"
+
+
+def get_pending(user_id: str, db: Client, key: str = PENDING_MEAL) -> Optional[dict]:
+    s = get_active_session(user_id, db) or {}
+    return ((s.get("last_context") or {}).get(key)) or None
+
+
+def set_pending(user_id: str, db: Client, value: Optional[dict], key: str = PENDING_MEAL) -> None:
+    s = get_active_session(user_id, db) or create_session(user_id, db)
+    lc = dict(s.get("last_context") or {})
+    if value is None:
+        lc.pop(key, None)
+    else:
+        lc[key] = value
+    db.table("chat_sessions").update({"last_context": lc}).eq("chat_id", s["chat_id"]).execute()

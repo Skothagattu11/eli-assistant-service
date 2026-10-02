@@ -230,28 +230,48 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
-        name="log_meal",
+        name="estimate_meal",
         description=(
-            "Record something the member ate, from their own words - 'chicken salad and "
-            "a coffee'. Macros are worked out by the food parser, not by you: never pass "
-            "or invent calorie numbers. Pass meal_type when they said which meal it was, "
-            "otherwise it is inferred from the time."
+            "Work out a meal from the member's own words - each item with its portion, and "
+            "the total - WITHOUT logging it. Always the first step for food. Show them the "
+            "result and ask 'Good to log?'; ask its questions first if it "
+            "returns any. To change a meal, call this again with the WHOLE corrected meal "
+            "in one description. Macros come from the food parser - never pass or invent "
+            "numbers. To correct a meal that is already logged, pass its id as replace_id."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
                 "description": types.Schema(
                     type=types.Type.STRING,
-                    description="What they ate, in their words, as complete as they gave it.",
+                    description="Everything they ate in this meal, in their words, with amounts "
+                                "and any share of a recipe ('I had a third of it').",
                 ),
                 "meal_type": types.Schema(
                     type=types.Type.STRING,
                     enum=["breakfast", "lunch", "dinner", "snack"],
                 ),
                 "day": types.Schema(type=types.Type.STRING),
+                "replace_id": types.Schema(
+                    type=types.Type.STRING,
+                    description="Id of an already-logged meal this one replaces (from get_logged_day).",
+                ),
             },
             required=["description"],
         ),
+    ),
+    types.FunctionDeclaration(
+        name="confirm_meal",
+        description=(
+            "Log the meal from the last estimate_meal, exactly as shown. Only after the "
+            "member has said yes to that breakdown."
+        ),
+        parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+    ),
+    types.FunctionDeclaration(
+        name="discard_meal",
+        description="Drop the meal waiting for confirmation, when they say not to log it.",
+        parameters=types.Schema(type=types.Type.OBJECT, properties={}),
     ),
     types.FunctionDeclaration(
         name="remove_meal",
@@ -350,7 +370,8 @@ DECLARATIONS = [
 # Tools that write. Withheld entirely when the caller cannot vouch for who it
 # is talking to — a model cannot be trusted to decline on its own what it has
 # been handed the ability to do.
-_WRITE_TOOLS = {"log_water", "log_weight", "log_meal", "remove_meal", "clear_log"}
+_WRITE_TOOLS = {"log_water", "log_weight", "log_meal", "estimate_meal", "confirm_meal",
+                "discard_meal", "remove_meal", "clear_log"}
 
 
 def tools_for(can_write: bool) -> list:
@@ -586,11 +607,25 @@ async def execute(
             user_id, float(args.get("value") or 0), args.get("unit") or "lbs", args.get("day")
         )
 
-    if name == "log_meal":
+    if name in ("log_meal", "estimate_meal"):
         desc = (args.get("description") or "").strip()
         if not desc:
-            return {"error": "nothing to log — ask what they ate"}
-        return await log_writer.log_meal(user_id, desc, args.get("meal_type"), args.get("day"))
+            return {"error": "nothing to estimate — ask what they ate"}
+        # "[photo …]" is what the webhook passes for an image with no caption.
+        # The model cannot see it; estimating it invented a 100 kcal "photo of
+        # food" from a picture of a water bottle.
+        if desc.lower().startswith("[photo"):
+            return {"error": "you cannot see photos here — ask them what it was, in words"}
+        # log_meal is no longer offered; a stale call still only estimates, so
+        # nothing reaches the log without a yes.
+        return await log_writer.estimate_meal(
+            user_id, desc, args.get("meal_type"), args.get("day"), args.get("replace_id"))
+
+    if name == "confirm_meal":
+        return await log_writer.confirm_meal(user_id)
+
+    if name == "discard_meal":
+        return log_writer.discard_meal(user_id)
 
     if name == "remove_meal":
         mid = (args.get("meal_id") or "").strip()

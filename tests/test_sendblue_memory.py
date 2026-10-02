@@ -13,6 +13,7 @@ causes, both pinned here:
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -81,8 +82,7 @@ async def test_name_reply_goes_to_onboarding_not_the_assistant(monkeypatch, boun
     monkeypatch.setattr(onboarding, "handle",
                         lambda phone, text: (["You're in, Martin.", "What can I do?"], None))
 
-    out = await sendblue_webhook.sendblue_inbound(
-        _Req({"from_number": "+15550001111", "content": "Martin"}))
+    out = await sendblue_webhook.process_inbound({"from_number": "+15550001111", "content": "Martin"})
 
     assert out["status"] == "onboarding_name"
     dispatched.assert_not_called()
@@ -95,8 +95,7 @@ async def test_named_member_goes_to_the_assistant(monkeypatch, bound_number):
     _client, dispatched, _ = bound_number
     monkeypatch.setattr(onboarding, "is_awaiting_name", lambda phone: False)
 
-    out = await sendblue_webhook.sendblue_inbound(
-        _Req({"from_number": "+15550001111", "content": "2 glasses of water"}))
+    out = await sendblue_webhook.process_inbound({"from_number": "+15550001111", "content": "2 glasses of water"})
 
     assert out["status"] == "ok"
     dispatched.assert_awaited_once()
@@ -108,8 +107,7 @@ async def test_verification_is_remembered_without_the_code(monkeypatch, bound_nu
     monkeypatch.setattr(onboarding, "handle",
                         lambda phone, text: (["Last thing — what should I call you?"], "u-1"))
 
-    await sendblue_webhook.sendblue_inbound(
-        _Req({"from_number": "+15550001111", "content": "647391"}))
+    await sendblue_webhook.process_inbound({"from_number": "+15550001111", "content": "647391"})
 
     assert remembered == [("u-1", "[verification code]", "Last thing — what should I call you?")]
     assert "647391" not in str(remembered)
@@ -280,8 +278,7 @@ async def test_stop_revokes_vitals_links(monkeypatch, bound_number):
     monkeypatch.setattr(sendblue_webhook, "revoke_vitals_links", revoked)
     monkeypatch.setattr(sendblue_webhook, "deactivate_user", lambda uid, db: None)
 
-    out = await sendblue_webhook.sendblue_inbound(
-        _Req({"from_number": "+15550001111", "content": "STOP"}))
+    out = await sendblue_webhook.process_inbound({"from_number": "+15550001111", "content": "STOP"})
 
     assert out["status"] == "deactivated"
     revoked.assert_awaited_once_with("u-1")
@@ -302,3 +299,198 @@ def test_split_links_leaves_plain_text_alone():
 def test_split_links_link_only():
     u = "https://entropylifestyle.com/m/k3Pq9aZ2mN/sleep?d=2026-09-30"
     assert sendblue_webhook.split_links(f"Here you go: {u}") == ["Here you go", u]
+
+
+# ── links at the end of a reply ─────────────────────────────────────────────
+
+@pytest.fixture
+def code(monkeypatch):
+    monkeypatch.setattr(assistant, "_vitals_token", AsyncMock(return_value="k3Pq9aZ2mN"))
+
+
+async def test_a_log_always_ends_with_a_link_to_its_page(code):
+    out = await assistant._follow_up_link("Logged 500 ml.", "u-1", [("water", None)], False,
+                                          [{"role": "assistant", "content": "https://entropylifestyle.com/m#x"}])
+    assert out.endswith("See it on your day: https://entropylifestyle.com/m#k3Pq9aZ2mN/water")
+
+
+async def test_several_logs_link_the_whole_day_and_keep_the_date(code):
+    out = await assistant._follow_up_link("Done.", "u-1", [("water", None), ("food", "2026-09-30")], False, [])
+    assert out.endswith("https://entropylifestyle.com/m?d=2026-09-30#k3Pq9aZ2mN")
+
+
+async def test_a_data_question_gets_a_link_only_when_none_was_sent_recently(code):
+    fresh = await assistant._follow_up_link("You had 1.2 L.", "u-1", [], True, [])
+    assert "Your day: https://entropylifestyle.com/m#k3Pq9aZ2mN" in fresh
+    recent = [{"role": "assistant", "content": "Your day: https://entropylifestyle.com/m#[redacted]"}]
+    assert await assistant._follow_up_link("You had 1.2 L.", "u-1", [], True, recent) == "You had 1.2 L."
+
+
+async def test_chitchat_and_replies_with_a_link_are_left_alone(code):
+    assert await assistant._follow_up_link("Sure.", "u-1", [], False, []) == "Sure."
+    has = "Here: https://entropylifestyle.com/m#abc"
+    assert await assistant._follow_up_link(has, "u-1", [("water", None)], False, []) == has
+
+
+async def test_a_photo_is_never_logged_as_a_meal():
+    out = await assistant_tools.execute("log_meal", {"description": "[photo]"}, "u-1", can_write=True)
+    assert "error" in out and "photo" in out["error"]
+
+
+async def test_welcome_gets_a_real_link(monkeypatch):
+    monkeypatch.setattr(sendblue_webhook, "_vitals_token", AsyncMock(return_value="k3Pq9aZ2mN"))
+    msgs = onboarding.welcome_messages("Maya")
+    out = await sendblue_webhook._with_real_link(msgs, "u-1")
+    assert "Your vitals: https://entropylifestyle.com/m#k3Pq9aZ2mN\n" in out[0]
+    assert "entropylifestyle.com/v\n" not in out[0]
+
+
+async def test_welcome_drops_the_line_if_no_link_can_be_made(monkeypatch):
+    monkeypatch.setattr(sendblue_webhook, "_vitals_token", AsyncMock(return_value=None))
+    out = await sendblue_webhook._with_real_link(onboarding.welcome_messages("S"), "u-1")
+    assert "Your vitals" not in out[0]
+
+
+# ── once, in order, fast ────────────────────────────────────────────────────
+
+class _JsonReq:
+    def __init__(self, body):
+        self._b = body
+    async def json(self):
+        return self._b
+
+
+async def test_webhook_answers_at_once_and_ignores_redeliveries(monkeypatch):
+    seen = []
+    monkeypatch.setattr(sendblue_webhook, "_verify", lambda r: True)
+    monkeypatch.setattr(sendblue_webhook, "get_supabase", lambda: MagicMock())
+    sendblue_webhook._SEEN_LOCAL.clear()
+
+    async def fake_process(body):
+        seen.append(body["message_handle"])
+        return {"status": "ok"}
+    monkeypatch.setattr(sendblue_webhook, "process_inbound", fake_process)
+
+    body = {"from_number": "+15550001111", "content": "lunch", "message_handle": "H1"}
+    first = await sendblue_webhook.sendblue_inbound(_JsonReq(body))
+    again = await sendblue_webhook.sendblue_inbound(_JsonReq(body))
+    await asyncio.sleep(0)  # let the background task run
+    assert first == {"status": "accepted"}
+    assert again == {"status": "duplicate"}
+    assert seen == ["H1"]
+
+
+def test_another_instance_already_claimed_the_handle(monkeypatch):
+    db = MagicMock()
+    db.table.return_value.insert.return_value.execute.side_effect = Exception(
+        'duplicate key value violates unique constraint (23505)')
+    monkeypatch.setattr(sendblue_webhook, "get_supabase", lambda: db)
+    sendblue_webhook._SEEN_LOCAL.clear()
+    assert sendblue_webhook._first_delivery("H2") is False
+
+
+def test_dedupe_survives_a_missing_table(monkeypatch):
+    db = MagicMock()
+    db.table.return_value.insert.return_value.execute.side_effect = Exception("relation does not exist")
+    monkeypatch.setattr(sendblue_webhook, "get_supabase", lambda: db)
+    sendblue_webhook._SEEN_LOCAL.clear()
+    assert sendblue_webhook._first_delivery("H3") is True
+    assert sendblue_webhook._first_delivery("H3") is False   # the local set still catches it
+
+
+# ── a recipe and a share of it ──────────────────────────────────────────────
+
+from app.api.meal_routes import apply_portion  # noqa: E402
+
+
+def test_a_third_of_the_pan_is_a_third_of_the_numbers():
+    parsed = {"portion_eaten": 0.333, "estimated_calories": 1050, "protein_g": 24.0,
+              "items": [{"name": "basmati rice, 1 cup dry", "calories": 680, "protein_g": 13.0},
+                        {"name": "mixed veg, 2/3 cup", "calories": 70, "protein_g": 3.0}]}
+    out = apply_portion(parsed)
+    assert out["items"][0]["calories"] == pytest.approx(226.4)
+    assert out["estimated_calories"] == 350
+    assert out["protein_g"] == pytest.approx(8.0)
+
+
+@pytest.mark.parametrize("k", [None, 1.0, "nonsense", 3, 0.0])
+def test_no_share_means_no_change(k):
+    parsed = {"portion_eaten": k, "items": [{"calories": 500}], "estimated_calories": 500}
+    assert apply_portion(parsed)["items"][0]["calories"] == 500
+
+
+# ── food: estimate, confirm, then log ───────────────────────────────────────
+
+from app.services import log_writer  # noqa: E402
+from app.services.intent_router import IntentRouter  # noqa: E402
+
+PARSED = {"meal_type": "lunch", "portion_eaten": 0.333,
+          "assumptions": ["medium onion ≈ 110 g"], "questions": [],
+          "items": [{"name": "basmati rice", "portion": "1 cup dry (185 g)", "calories": 226, "protein_g": 4.4},
+                    {"name": "omelette", "portion": "2 eggs + 3 whites", "calories": 195, "protein_g": 23}]}
+
+
+@pytest.fixture
+def kitchen(monkeypatch):
+    """A session store and a fake log, so the flow runs end to end."""
+    store, posted, removed = {}, [], []
+    monkeypatch.setattr(log_writer, "get_supabase", lambda: MagicMock())
+    monkeypatch.setattr(log_writer, "get_pending", lambda uid, db: store.get(uid))
+    monkeypatch.setattr(log_writer, "set_pending", lambda uid, db, v: store.__setitem__(uid, v))
+    monkeypatch.setattr(log_writer, "_parse_meal", AsyncMock(side_effect=lambda uid, d: dict(PARSED)))
+
+    async def post(uid, day, meal):
+        posted.append(meal)
+        return {"logged": True, "this_meal": meal["totals"]}
+    monkeypatch.setattr(log_writer, "_post_meal", post)
+
+    async def remove(uid, mid, day=None):
+        removed.append(mid)
+        return {"removed": mid}
+    monkeypatch.setattr(log_writer, "remove_meal", remove)
+    return store, posted, removed
+
+
+async def test_estimate_logs_nothing_and_shows_portions(kitchen):
+    store, posted, _ = kitchen
+    view = await log_writer.estimate_meal("u-1", "fried rice, I had a third, plus an omelette")
+    assert posted == [] and view["pending"] is True
+    assert view["items"][0]["portion"] == "1 cup dry (185 g)"
+    assert view["total"]["calories"] == 421 and view["share_of_recipe"] == 0.333
+    assert store["u-1"]["meal"]["totals"]["calories"] == 421
+
+
+async def test_confirm_logs_exactly_what_was_shown(kitchen):
+    store, posted, _ = kitchen
+    shown = await log_writer.estimate_meal("u-1", "fried rice and omelette")
+    out = await log_writer.confirm_meal("u-1")
+    assert out["logged"] and posted[0]["totals"]["calories"] == shown["total"]["calories"]
+    assert store["u-1"] is None                       # nothing left waiting
+    assert log_writer._parse_meal.await_count == 1    # no second parse to drift
+
+
+async def test_confirm_replaces_an_already_logged_meal(kitchen):
+    _, posted, removed = kitchen
+    await log_writer.estimate_meal("u-1", "lunch with peas not prawns", replace_id="asst-1790898878")
+    out = await log_writer.confirm_meal("u-1")
+    assert removed == ["asst-1790898878"] and len(posted) == 1 and out["replaced"] == "asst-1790898878"
+
+
+async def test_confirm_with_nothing_waiting_is_refused(kitchen):
+    out = await log_writer.confirm_meal("u-2")
+    assert "error" in out
+
+
+async def test_discard(kitchen):
+    store, posted, _ = kitchen
+    await log_writer.estimate_meal("u-1", "a muffin")
+    log_writer.discard_meal("u-1")
+    assert store["u-1"] is None and posted == []
+
+
+def test_while_a_meal_waits_done_and_thumbs_up_are_answers():
+    router = IntentRouter()
+    waiting = {"pending_meal": True}
+    for reply in ("done", "👍", "yes", "skip the rice"):
+        assert router.classify_regex(reply, waiting) is None
+    assert router.classify_regex("stop", waiting) is not None   # STOP still means stop

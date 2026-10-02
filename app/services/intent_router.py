@@ -73,6 +73,14 @@ class IntentRouter:
             if 1 <= val <= 10:
                 return Intent.CHECKIN_RATING
 
+        # A meal is waiting for "yes". "done", "👍" and "ok" are answers to it,
+        # not task completions — only STOP keeps its meaning.
+        if session.get("pending_meal"):
+            for pattern, intent in _PATTERNS:
+                if intent == Intent.DEACTIVATE and pattern.search(text):
+                    return intent
+            return None
+
         for pattern, intent in _PATTERNS:
             if pattern.search(text):
                 return intent

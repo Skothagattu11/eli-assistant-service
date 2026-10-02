@@ -93,6 +93,8 @@ async def dispatch(
         session["pending_checkin"] = True
     if _lc.get("pending_swap"):
         session["pending_swap"] = True
+    if _lc.get("pending_meal"):
+        session["pending_meal"] = True
 
     intent = _intent_router.classify_regex(text, session)
 

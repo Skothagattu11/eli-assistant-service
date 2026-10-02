@@ -34,8 +34,10 @@ Docs: https://docs.sendblue.com/api-v2
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import re
+import time
 import structlog
 from fastapi import APIRouter, Request
 
@@ -43,7 +45,7 @@ from app.core.config import settings
 from app.core.database import get_supabase
 from app.crud.activations import deactivate_user
 from app.crud.sessions import append_exchange
-from app.services.assistant_tools import revoke_vitals_links
+from app.services.assistant_tools import _short_url, _vitals_token, revoke_vitals_links
 from app.services.message_dispatch import dispatch
 from app.services.sendblue_client import get_sendblue_client
 from app.services import onboarding
@@ -73,6 +75,18 @@ def split_links(msg: str) -> list[str]:
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip().rstrip(":").strip()
     return ([text] if text else []) + list(dict.fromkeys(links))
+
+
+async def _with_real_link(msgs: list[str], user_id: str) -> list[str]:
+    """The welcome lists "Your vitals: <url>". As written that is the bare /v,
+    which without a code shows "this link has expired" — a new member's first
+    link was a dead end. Mint theirs; drop the line if that fails."""
+    line = f"Your vitals: {onboarding.VITALS_URL}\n"
+    if not any(line in m for m in msgs):
+        return msgs
+    code = await _vitals_token(user_id)
+    real = f"Your vitals: {_short_url(code, None, [])}\n" if code else ""
+    return [m.replace(line, real) for m in msgs]
 
 
 def _remember(user_id: str, user_text: str, msgs: list[str], db) -> None:
@@ -148,6 +162,56 @@ async def sendblue_inbound_probe():
     return {"status": "ok", "channel": "sendblue"}
 
 
+# ── once, in order, and fast ────────────────────────────────────────────────
+#
+# A turn that logs a meal takes ~12s (several model rounds plus the parser).
+# Sendblue gave up waiting and redelivered the same message twice, 12s apart,
+# and each delivery re-ran the whole turn: three replies to one text, and the
+# lunch removed and re-logged three times with three different numbers.
+#
+# So the webhook acknowledges at once and does the work in the background
+# (Cloud Run runs with --no-cpu-throttling, so the task keeps its CPU), and
+# every message_handle is processed once. The handle is claimed in the
+# database, which holds across instances; a process-local set backs it up if
+# that table is unavailable. Messages from one number are handled in order.
+
+_SEEN_LOCAL: dict[str, float] = {}
+_SEEN_TTL = 600.0
+_PHONE_LOCKS: dict[str, asyncio.Lock] = {}
+_TASKS: set[asyncio.Task] = set()  # strong refs, or a running task can be collected
+
+
+def _first_delivery(handle: str | None) -> bool:
+    """True the first time a message handle is seen, False for a redelivery."""
+    if not handle:
+        return True  # nothing to key on; treat as new
+    now = time.monotonic()
+    for k, t in list(_SEEN_LOCAL.items()):
+        if now - t > _SEEN_TTL:
+            _SEEN_LOCAL.pop(k, None)
+    if handle in _SEEN_LOCAL:
+        return False
+    _SEEN_LOCAL[handle] = now
+    try:
+        get_supabase().table("sendblue_inbound_handles").insert({"handle": handle}).execute()
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        if "duplicate key" in msg or "23505" in msg:
+            return False  # another instance already has it
+        logger.info("sendblue.dedupe_store_unavailable", error=msg[:120])
+    return True
+
+
+async def _process_in_order(body: dict) -> None:
+    phone = (body.get("from_number") or "").strip()
+    lock = _PHONE_LOCKS.setdefault(phone, asyncio.Lock())
+    async with lock:
+        try:
+            await process_inbound(body)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("sendblue.process_failed", error=str(exc)[:200])
+
+
 @router.post("/webhooks/sendblue/inbound")
 async def sendblue_inbound(request: Request):
     if not _verify(request):
@@ -164,6 +228,19 @@ async def sendblue_inbound(request: Request):
     if body.get("is_outbound"):
         return {"status": "ignored_outbound"}
 
+    if not _first_delivery(body.get("message_handle")):
+        logger.info("sendblue.redelivery_ignored")
+        return {"status": "duplicate"}
+
+    task = asyncio.create_task(_process_in_order(body))
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return {"status": "accepted"}
+
+
+async def process_inbound(body: dict) -> dict:
+    """One inbound message, start to finish. Runs after the webhook has
+    already answered Sendblue."""
     from_number = (body.get("from_number") or "").strip()
     text = (body.get("content") or "").strip()
     media_url = body.get("media_url")
@@ -192,6 +269,8 @@ async def sendblue_inbound(request: Request):
         # That is gone: one path now, so everyone proves an email the same way
         # and there is no session state deciding what a text means.
         msgs, new_user_id = onboarding.handle(from_number, text)
+        if new_user_id:
+            msgs = await _with_real_link(msgs, new_user_id)
         if msgs:
             client = get_sendblue_client()
             for m in msgs:
@@ -223,6 +302,7 @@ async def sendblue_inbound(request: Request):
     # assistant, which had never seen the question.
     if onboarding.is_awaiting_name(from_number):
         msgs, _ = onboarding.handle(from_number, text)
+        msgs = await _with_real_link(msgs, user_id)
         for m in msgs:
             await client.send_message(from_number, m)
         _remember(user_id, text, msgs, db)
@@ -233,7 +313,9 @@ async def sendblue_inbound(request: Request):
     # images of here, and it saves asking "what is this?" for the one inbound
     # the meal pipeline already handles end to end.
     if media_url and not text:
-        text = "[photo]"
+        # Said plainly, so the model asks rather than guesses. log_meal refuses
+        # a "[photo]" description outright.
+        text = "[photo — you can't see it; ask what it shows, in words]"
 
     # dispatch calls this as (conversation_id, body) — see its docstring. Taking
     # a single argument raised TypeError on every reply, which never showed
