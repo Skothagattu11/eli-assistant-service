@@ -3,10 +3,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 import structlog
-from fastapi import FastAPI, Header
+from fastapi import Depends, FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
+from app.core.auth import assert_own, member_or_service, service_only
 from app.api.activation_routes import router as activation_router
 from app.api.sunshine_webhook import router as sunshine_router
 from app.api.sinch_webhook import router as sinch_router
@@ -70,8 +71,9 @@ async def health():
 
 
 @app.get("/api/history/{user_id}")
-async def get_history(user_id: str):
+async def get_history(user_id: str, caller: Optional[str] = Depends(member_or_service)):
     """Return the last N conversation messages for replaying in the chat UI (active session)."""
+    assert_own(caller, user_id)
     from app.crud.sessions import get_session, LLM_WINDOW
     db = get_supabase()
     session = get_session(user_id, db) or {}
@@ -84,8 +86,9 @@ async def get_history(user_id: str):
 # ── Multi-chat session endpoints ───────────────────────────────────────────────
 
 @app.get("/api/sessions/{user_id}/active")
-async def get_active_session(user_id: str):
+async def get_active_session(user_id: str, caller: Optional[str] = Depends(member_or_service)):
     """Return the current active session for a user, creating one if needed."""
+    assert_own(caller, user_id)
     from app.crud.sessions import get_or_create_session
     db = get_supabase()
     session = get_or_create_session(user_id, db)
@@ -101,8 +104,9 @@ async def get_active_session(user_id: str):
 
 
 @app.post("/api/sessions/{user_id}/new")
-async def create_new_session(user_id: str, payload: dict = {}):
+async def create_new_session(user_id: str, payload: dict = {}, caller: Optional[str] = Depends(member_or_service)):
     """Create a new chat session (user clicked 'New Chat')."""
+    assert_own(caller, user_id)
     from app.crud.sessions import create_session, deactivate_session, get_active_session
     db = get_supabase()
     user_tz = payload.get("user_tz")  # None → the profile's timezone
@@ -120,8 +124,9 @@ async def create_new_session(user_id: str, payload: dict = {}):
 
 
 @app.get("/api/sessions/{user_id}")
-async def list_sessions(user_id: str, limit: int = 20):
+async def list_sessions(user_id: str, limit: int = 20, caller: Optional[str] = Depends(member_or_service)):
     """List all sessions for a user (active + recently expired, not yet archived)."""
+    assert_own(caller, user_id)
     from app.crud.sessions import list_user_sessions
     db = get_supabase()
     sessions = list_user_sessions(user_id, db, limit=limit)
@@ -129,8 +134,9 @@ async def list_sessions(user_id: str, limit: int = 20):
 
 
 @app.get("/api/sessions/{user_id}/chat/{chat_id}/messages")
-async def get_session_messages(user_id: str, chat_id: str):
+async def get_session_messages(user_id: str, chat_id: str, caller: Optional[str] = Depends(member_or_service)):
     """Full message history for a specific active session."""
+    assert_own(caller, user_id)
     from app.crud.sessions import get_session_by_id
     db = get_supabase()
     session = get_session_by_id(chat_id, db)
@@ -150,16 +156,18 @@ async def get_session_messages(user_id: str, chat_id: str):
 # ── Archived history endpoints ─────────────────────────────────────────────────
 
 @app.get("/api/history/{user_id}/date/{date_str}")
-async def get_history_by_date(user_id: str, date_str: str):
+async def get_history_by_date(user_id: str, date_str: str, caller: Optional[str] = Depends(member_or_service)):
     """Archived sessions for a user on a specific date (YYYY-MM-DD)."""
+    assert_own(caller, user_id)
     from app.crud.chat_history import get_history_by_date as _get
     db = get_supabase()
     return {"date": date_str, "sessions": _get(user_id, date_str, db)}
 
 
 @app.get("/api/history/{user_id}/chat/{chat_id}")
-async def get_archived_chat(user_id: str, chat_id: str):
+async def get_archived_chat(user_id: str, chat_id: str, caller: Optional[str] = Depends(member_or_service)):
     """Full transcript of a specific archived chat."""
+    assert_own(caller, user_id)
     from app.crud.chat_history import get_chat_transcript
     from fastapi import HTTPException
     db = get_supabase()
@@ -170,23 +178,27 @@ async def get_archived_chat(user_id: str, chat_id: str):
 
 
 @app.get("/api/history/{user_id}/all")
-async def get_all_history(user_id: str, limit: int = 20):
+async def get_all_history(user_id: str, limit: int = 20, caller: Optional[str] = Depends(member_or_service)):
     """All archived sessions for a user, newest first."""
+    assert_own(caller, user_id)
     from app.crud.chat_history import get_user_history
     db = get_supabase()
     return {"sessions": get_user_history(user_id, db, limit=limit)}
 
 
 @app.post("/api/context/{user_id}/refresh")
-async def refresh_user_context(user_id: str):
+async def refresh_user_context(user_id: str, caller: Optional[str] = Depends(member_or_service)):
     """Invalidate cached context so the next fetch pulls fresh data."""
+    assert_own(caller, user_id)
     _context_service.invalidate(user_id)
     logger.info("Context cache invalidated", user_id=user_id)
     return {"status": "ok", "message": "Cache cleared — next fetch will pull fresh data"}
 
 
 @app.get("/api/context/{user_id}")
-async def get_user_context(user_id: str, authorization: Optional[str] = Header(None)):
+async def get_user_context(user_id: str, authorization: Optional[str] = Header(None),
+                           caller: Optional[str] = Depends(member_or_service)):
+    assert_own(caller, user_id)
     # Use user's timezone (fetched first) to determine "today"
     # Default to America/New_York; context_service will refine from profile
     from zoneinfo import ZoneInfo
@@ -256,7 +268,8 @@ async def get_user_context(user_id: str, authorization: Optional[str] = Header(N
 
 
 @app.post("/api/chat")
-async def chat_message(payload: dict):
+async def chat_message(payload: dict,
+                       caller: Optional[str] = Depends(member_or_service)):
     """
     Chat UI endpoint — no external messaging channel required.
     Accepts: {"user_id": "...", "message": "...", "chat_id": "..." (optional)}
@@ -265,7 +278,9 @@ async def chat_message(payload: dict):
     from app.services.message_dispatch import dispatch
     from app.crud.sessions import get_or_create_session
 
-    user_id = payload.get("user_id", "")
+    # A member bearer decides whose chat this is; the body cannot. Only a
+    # service-key caller may name someone else — see app/core/auth.py.
+    user_id = caller or payload.get("user_id", "")
     text = (payload.get("message") or "").strip()
     chat_id = payload.get("chat_id") or None
 
@@ -287,6 +302,9 @@ async def chat_message(payload: dict):
         send_fn=None,
         is_test=True,          # chat UI — reply returned in JSON, nothing sent externally
         chat_id=chat_id,
+        # A verified caller, either way: a member bearer (user_id came from the
+        # token, not the body) or a service key. Neither is a forwarded link.
+        can_write=True,
     )
 
     return {
@@ -329,7 +347,8 @@ class _LinkSunshineRequest(_BaseModel):
 
 
 @app.post("/api/link-sunshine")
-async def link_sunshine(req: _LinkSunshineRequest):
+async def link_sunshine(req: _LinkSunshineRequest,
+                        _: None = Depends(service_only)):
     """Link a Supabase user to their Sunshine conversation (replaces auto-registered ID)."""
     db = get_supabase()
     from app.crud.activations import save_activation, get_activation_by_conversation

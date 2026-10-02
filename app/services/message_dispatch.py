@@ -21,7 +21,7 @@ import httpx
 import structlog
 from supabase import Client
 
-from app.core.config import settings
+from app.core.config import settings, get_p_headers
 from app.crud.activations import deactivate_user
 from app.crud.sessions import append_exchange, get_session, save_session
 from app.handlers.task_handler import (
@@ -42,10 +42,19 @@ _context_service = ContextService()
 
 
 async def _fetch_plan(user_id: str, for_date: str) -> Optional[dict]:
+    """The member's plan for the day.
+
+    Carries the service key. Without it this is an anonymous request, which the
+    personalization API accepts today only because ENABLE_AUTH is false there —
+    and the failure mode when that is fixed is the quiet one: a 401 is caught
+    below, returns None, and dispatch substitutes an empty plan. The assistant
+    then loses the protocol name, the energy zone and the day's tasks on every
+    single message, with nothing raised anywhere to say so.
+    """
     base = settings.PERSONALIZATION_API_URL
     url = f"{base}/api/v1/personalization/daily-plan/{user_id}/{for_date}"
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with httpx.AsyncClient(timeout=8.0, headers=get_p_headers()) as client:
             r = await client.get(url)
             if r.status_code == 200:
                 data = r.json()
@@ -60,7 +69,7 @@ async def _fetch_plan(user_id: str, for_date: str) -> Optional[dict]:
 async def _patch_checkin_rating(user_id: str, date_str: str, rating: int) -> None:
     base = settings.PERSONALIZATION_API_URL
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=5.0, headers=get_p_headers()) as client:
             await client.patch(
                 f"{base}/api/v1/checkins/{user_id}/{date_str}",
                 json={"energy_rating": rating},
@@ -77,12 +86,19 @@ async def dispatch(
     send_fn: Callable,            # async (conversation_id: str, body: str) -> None
     is_test: bool = False,        # if True, skip the actual send
     chat_id: Optional[str] = None,
+    can_write: bool = False,
 ) -> tuple[Optional[str], str]:
     """
     Route an inbound message through intent classification and handlers.
 
     Returns (reply_text, intent_value_string).
     Calls send_fn(conversation_id, reply) unless is_test=True.
+
+    `can_write` says whether THIS caller established who it is talking to. It
+    used to be hardcoded True here, which handed the logging tools to every
+    caller including `/api/chat`, where the user_id arrived in an
+    unauthenticated request body. Defaults to False so a new caller has to state
+    its case; see log_writer's module docstring for what counts.
     """
     today, _ = get_user_local_date(user_id, db)
     session = get_session(user_id, db, chat_id=chat_id) or {}
@@ -188,15 +204,14 @@ async def dispatch(
             if settings.ASSISTANT_ENABLED:
                 # user_ctx was already fetched above for the QA path, so the
                 # assistant costs no extra round trip to know who it is talking to.
-                # can_write: this message arrived on a channel that already
-                # established who the member is — the Sendblue webhook resolved
-                # a paired handset, or the app supplied the session's user_id.
-                # Neither is a forwarded link, which is the thing the action
-                # tokens defend against. See log_writer's module docstring.
+                # can_write comes from the caller now. The webhooks pass True
+                # because they resolved an activation row; /api/chat passes it
+                # only for an authenticated caller. Neither is a forwarded link,
+                # which is what the action tokens defend against.
                 history = session.get("history") or []
                 reply, _urls = await assistant.run(
                     user_id, text, history,
-                    ctx=user_ctx, can_write=True,
+                    ctx=user_ctx, can_write=can_write,
                     memory=assistant.build_memory(user_id, history, db),
                 )
                 assistant_answered = bool(reply)

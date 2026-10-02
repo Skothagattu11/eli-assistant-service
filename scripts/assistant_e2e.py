@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -67,12 +68,25 @@ SCRIPT = [
 ACTIONS_API = "https://hos-personalization-api-000000000000.us-central1.run.app"
 UA = "entropy-assistant-e2e/1.0"
 
+# /api/chat and the session endpoints require a credential. This script has no
+# member session and legitimately drives a conversation as a named member, so it
+# authenticates as a service. Set PERSONALIZATION_SERVICE_KEY (or SERVICE_API_KEY)
+# in the environment — the same value both services already share.
+SERVICE_KEY = (
+    os.environ.get("PERSONALIZATION_SERVICE_KEY")
+    or os.environ.get("SERVICE_API_KEY")
+    or ""
+)
+
 
 def _req(url: str, data: dict | None = None, method: str = "GET", timeout: int = 60):
+    headers = {"Content-Type": "application/json", "User-Agent": UA}
+    if SERVICE_KEY:
+        headers["x-service-key"] = SERVICE_KEY
     req = urllib.request.Request(
         url,
         data=json.dumps(data).encode() if data is not None else None,
-        headers={"Content-Type": "application/json", "User-Agent": UA},
+        headers=headers,
         method=method,
     )
     try:

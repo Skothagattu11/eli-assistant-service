@@ -122,6 +122,7 @@ async def sinch_inbound(request: Request):
         db=db,
         send_fn=_send,
         is_test=False,
+        can_write=True,   # resolved from an activation row, as Sendblue does
     )
 
     # dispatch already sent it through send_fn.

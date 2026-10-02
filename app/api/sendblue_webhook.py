@@ -331,6 +331,9 @@ async def process_inbound(body: dict) -> dict:
         db=db,
         send_fn=_send,
         is_test=False,
+        # The activation row resolved above IS the identity: it exists only
+        # because this handset returned an emailed code.
+        can_write=True,
     )
 
     # No send here: dispatch already sent through send_fn. Doing it again is how

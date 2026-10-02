@@ -1,3 +1,4 @@
+import pytest
 """
 Integration test — multi-turn chat session flow.
 
@@ -26,10 +27,20 @@ import os
 import sys
 import time
 
+# Needs a live server on :8004 — see pytest.ini.
+pytestmark = pytest.mark.integration
+
 import httpx
 
 TEST_API_URL = os.getenv("TEST_API_URL", "http://localhost:8004")
 TEST_USER_ID = os.getenv("TEST_USER_ID", "test-user-session-integration")
+
+# /api/chat and the session endpoints require a credential now, and derive the
+# user from a member token rather than the body. This suite has no member session
+# and legitimately drives a conversation as a named user, so it authenticates as
+# a service — the same way scripts/assistant_e2e.py does.
+SERVICE_KEY = os.getenv("PERSONALIZATION_SERVICE_KEY") or os.getenv("SERVICE_API_KEY") or ""
+SVC = {"x-service-key": SERVICE_KEY} if SERVICE_KEY else {}
 
 TURN_DELAY = 0.5   # seconds between messages (avoid hammering Gemini)
 
@@ -91,7 +102,7 @@ def fail(label: str, detail: str = ""):
 async def test_multi_turn_session():
     print("\n--- Test: multi-turn conversation in a single session ---")
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(headers=SVC) as client:
         # Health check
         r = await client.get(f"{TEST_API_URL}/health", timeout=5)
         if r.status_code != 200:
@@ -159,7 +170,7 @@ async def test_multi_turn_session():
 async def test_new_chat():
     print("\n--- Test: new chat creates a separate session ---")
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(headers=SVC) as client:
         # Get current session
         session_before = await get_active_session(client)
         old_chat_id = session_before.get("chat_id")
@@ -192,7 +203,7 @@ async def test_new_chat():
 async def test_session_list():
     print("\n--- Test: session list shows multiple sessions ---")
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(headers=SVC) as client:
         sessions = await list_sessions(client)
         if not sessions:
             fail("session list", "no sessions returned")
@@ -208,7 +219,7 @@ async def test_history_without_chat_id():
     """Verify /api/history/{user_id} still works (backward compat for chat UI)."""
     print("\n--- Test: /api/history backward compat ---")
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(headers=SVC) as client:
         r = await client.get(f"{TEST_API_URL}/api/history/{TEST_USER_ID}", timeout=10)
         if r.status_code != 200:
             fail("/api/history", f"status {r.status_code}")

@@ -17,7 +17,7 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, Header
 from pydantic import BaseModel
 
-from app.core.config import settings
+from app.core.config import settings, get_p_headers
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH, FLASH_LITE
 
 logger = structlog.get_logger(__name__)
@@ -126,10 +126,29 @@ def _current_hour(user_id: str = "") -> int:
     return datetime.now(timezone.utc).hour
 
 
+def _p_headers_for(auth_token: Optional[str]) -> dict:
+    """Credentials for a personalization call made on a member's behalf.
+
+    The member's own bearer when we have one — that is what lets the
+    personalization API check the token against the user_id in the path and 403
+    a mismatch. The service key is NOT added alongside it: `require_user_or_service`
+    checks the key first and returns None for it, which skips
+    `verify_user_authorization` entirely. Sending both would quietly downgrade an
+    authenticated member request to a trusted-service one.
+
+    The service key is for the case where there is no member session at all —
+    the vitals page, which authenticates with a link code against the
+    personalization API and then reaches these routes through its proxy.
+    """
+    if auth_token:
+        return {"Authorization": f"Bearer {auth_token}"}
+    return get_p_headers()
+
+
 async def _fetch_existing_meals(user_id: str, date_str: str,
                                  auth_token: Optional[str] = None) -> list:
     base = settings.PERSONALIZATION_API_URL
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    headers = _p_headers_for(auth_token)
     try:
         async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
             r = await client.get(f"{base}/api/v1/checkins/{user_id}/{date_str}")
@@ -145,7 +164,7 @@ async def _fetch_existing_meals(user_id: str, date_str: str,
 async def _post_meal_to_api(user_id: str, date_str: str, meal_payload: dict,
                              auth_token: Optional[str] = None) -> dict:
     base = settings.PERSONALIZATION_API_URL
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    headers = _p_headers_for(auth_token)
     async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
         r = await client.post(
             f"{base}/api/v1/checkins/{user_id}/{date_str}/nutrition/meal",
@@ -158,8 +177,16 @@ async def _post_meal_to_api(user_id: str, date_str: str, meal_payload: dict,
 
 async def _delete_meal_from_api(user_id: str, date_str: str, meal_id: str,
                                  auth_token: Optional[str] = None) -> None:
+    """Remove a meal, on the replace path.
+
+    Carries the service key underneath the member's bearer (get_p_headers adds
+    both). The bearer alone was not enough: this runs inside a background task
+    whose except only logs, so an app request that arrived without a usable
+    token would fail here silently — leaving the old meal in place while the new
+    one is added, and double-counting the day.
+    """
     base = settings.PERSONALIZATION_API_URL
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    headers = _p_headers_for(auth_token)
     try:
         async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
             await client.delete(
@@ -499,7 +526,7 @@ async def get_today_meals(user_id: str, date: Optional[str] = None,
     auth_token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
 
     base = settings.PERSONALIZATION_API_URL
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    headers = _p_headers_for(auth_token)
 
     try:
         async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:

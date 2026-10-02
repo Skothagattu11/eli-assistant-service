@@ -27,9 +27,16 @@ def test_why_variants(router):
         assert router.classify_regex(text, {}) == Intent.TASK_WHY
 
 
-def test_meal_variants(router):
+def test_food_is_not_a_regex_intent(router):
+    """There is no Intent.MEAL_LOG any more, and that is the design.
+
+    Food used to be matched here and handed to a meal handler. It now goes to the
+    assistant, which calls estimate_meal and asks "Good to log?" before anything
+    is written — a regex cannot do the estimate-confirm round trip. So these must
+    fall through (None) rather than being claimed by any intent.
+    """
     for text in ["had oatmeal", "just ate eggs", "eating salad", "ate yogurt for breakfast"]:
-        assert router.classify_regex(text, {}) == Intent.MEAL_LOG
+        assert router.classify_regex(text, {}) is None, text
 
 
 def test_relay_yes_when_pending(router):

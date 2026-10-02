@@ -38,13 +38,9 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/messaging", tags=["messaging-admin"])
 
 
-def _service_only(x_service_key: Optional[str] = Header(None, alias="x-service-key")) -> None:
-    expected = getattr(settings, "PERSONALIZATION_SERVICE_KEY", "") or ""
-    if not expected:
-        logger.error("messaging_admin.no_service_key_configured")
-        raise HTTPException(status_code=503, detail="Service key not configured")
-    if not x_service_key or not secrets.compare_digest(x_service_key, expected):
-        raise HTTPException(status_code=401, detail="Service key required")
+# The shared one — it accepts any entry of a comma-separated key, so a rotation
+# does not need every service to cut over at the same instant.
+from app.core.auth import service_only as _service_only  # noqa: E402
 
 
 class DeregisterRequest(BaseModel):

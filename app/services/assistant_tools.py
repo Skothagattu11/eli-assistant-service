@@ -45,6 +45,7 @@ import httpx
 import structlog
 from google.genai import types
 
+from app.core.auth import primary_service_key
 from app.core.config import settings
 from app.services import log_writer
 
@@ -398,7 +399,7 @@ async def _mint(user_id: str, action: str, params: Dict[str, Any], ttl: int = 24
         async with httpx.AsyncClient(timeout=10.0) as c:
             r = await c.post(
                 f"{base}/api/v1/actions/mint",
-                headers={"x-service-key": settings.PERSONALIZATION_SERVICE_KEY},
+                headers={"x-service-key": primary_service_key()},
                 json={
                     "user_id": user_id,
                     "action": action,
@@ -440,7 +441,7 @@ async def revoke_vitals_links(user_id: str) -> None:
         async with httpx.AsyncClient(timeout=10.0) as c:
             r = await c.post(
                 f"{base}/api/v1/vitals/link/revoke",
-                headers={"x-service-key": settings.PERSONALIZATION_SERVICE_KEY},
+                headers={"x-service-key": primary_service_key()},
                 json={"user_id": user_id},
             )
         if r.status_code != 200:
@@ -464,7 +465,7 @@ async def _vitals_token(user_id: str) -> Optional[str]:
         async with httpx.AsyncClient(timeout=10.0) as c:
             r = await c.post(
                 f"{base}/api/v1/vitals/link",
-                headers={"x-service-key": settings.PERSONALIZATION_SERVICE_KEY},
+                headers={"x-service-key": primary_service_key()},
                 json={"user_id": user_id},
             )
         if r.status_code != 200:

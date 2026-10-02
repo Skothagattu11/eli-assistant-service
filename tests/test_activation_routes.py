@@ -1,8 +1,37 @@
-import pytest
-from fastapi.testclient import TestClient
+"""
+Activation routes — the gate, and the one live handler.
+
+WHAT WAS REMOVED FROM THIS FILE
+
+Two tests posted to `/activate` and patched `get_twilio_client`. Neither exists:
+the route is `/activate/sunshine` and the Twilio client was deleted. They had
+been failing for as long as that was true, which nobody saw because two unrelated
+Twilio test modules were aborting collection and taking the whole suite with
+them.
+
+WHAT THESE COVER
+
+`imessage_activations` is the only table this service treats as proof of
+identity — `sendblue_webhook` resolves a member by matching a phone number
+against it. Both of these handlers write it for a `user_id` they are handed, and
+both were unauthenticated, so `DELETE /activate/{user_id}` switched off any
+member's messaging and the POST bound a handset to any account.
+"""
 from unittest.mock import MagicMock, patch
+
+import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 from app.api.activation_routes import router
+from app.core.config import settings
+
+KEY = "svc-key-for-tests"
+
+
+@pytest.fixture(autouse=True)
+def _keyed(monkeypatch):
+    monkeypatch.setattr(settings, "PERSONALIZATION_SERVICE_KEY", KEY)
 
 
 def make_app():
@@ -11,49 +40,48 @@ def make_app():
     return app
 
 
-def test_activate_creates_conversation_and_saves():
-    mock_db = MagicMock()
-    mock_db.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
-    mock_db.table.return_value.upsert.return_value.execute.return_value.data = [{"user_id": "u1"}]
-
-    mock_twilio = MagicMock()
-    mock_twilio.create_conversation_for_user.return_value = "CHnew"
-    mock_twilio.send_message.return_value = True
-
-    with patch("app.api.activation_routes.get_supabase", return_value=mock_db), \
-         patch("app.api.activation_routes.get_twilio_client", return_value=mock_twilio):
-        client = TestClient(make_app())
-        resp = client.post("/activate", json={"user_id": "u1", "phone_number": "+15555550100"})
-
-    assert resp.status_code == 200
-    assert resp.json()["activated"] is True
-    assert resp.json()["already_existed"] is False
-
-
-def test_activate_skips_if_already_active():
-    mock_db = MagicMock()
-    existing = {"user_id": "u1", "conversation_sid": "CHexisting", "active": True}
-    mock_db.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [existing]
-
-    mock_twilio = MagicMock()
-
-    with patch("app.api.activation_routes.get_supabase", return_value=mock_db), \
-         patch("app.api.activation_routes.get_twilio_client", return_value=mock_twilio):
-        client = TestClient(make_app())
-        resp = client.post("/activate", json={"user_id": "u1", "phone_number": "+15555550100"})
-
-    assert resp.status_code == 200
-    assert resp.json()["already_existed"] is True
-    mock_twilio.create_conversation_for_user.assert_not_called()
-
-
-def test_deactivate():
+def test_deactivate_as_a_service():
     mock_db = MagicMock()
     mock_db.table.return_value.update.return_value.eq.return_value.execute.return_value.data = []
 
     with patch("app.api.activation_routes.get_supabase", return_value=mock_db):
         client = TestClient(make_app())
-        resp = client.delete("/activate/u1")
+        resp = client.delete("/activate/u1", headers={"x-service-key": KEY})
 
     assert resp.status_code == 200
     assert resp.json()["deactivated"] is True
+
+
+def test_deactivate_is_refused_without_credentials():
+    """The gate. Unauthenticated, this turned off any member's messaging by id."""
+    with patch("app.api.activation_routes.get_supabase", return_value=MagicMock()):
+        resp = TestClient(make_app()).delete("/activate/u1")
+    assert resp.status_code == 401
+
+
+def test_deactivate_is_refused_for_another_member(monkeypatch):
+    from app.core import auth as auth_mod
+
+    monkeypatch.setattr(auth_mod, "_user_from_bearer", lambda t: "u-someone-else")
+    with patch("app.api.activation_routes.get_supabase", return_value=MagicMock()):
+        resp = TestClient(make_app()).delete(
+            "/activate/u1", headers={"Authorization": "Bearer tok"}
+        )
+    assert resp.status_code == 403
+
+
+def test_activate_sunshine_is_refused_without_credentials():
+    """Binds `imessage_activations` for an arbitrary user_id — the table the
+    Sendblue path reads to decide who a phone number belongs to."""
+    resp = TestClient(make_app()).post("/activate/sunshine", json={"user_id": "u1"})
+    assert resp.status_code == 401
+
+
+def test_activate_sunshine_is_refused_for_another_member(monkeypatch):
+    from app.core import auth as auth_mod
+
+    monkeypatch.setattr(auth_mod, "_user_from_bearer", lambda t: "u-someone-else")
+    resp = TestClient(make_app()).post(
+        "/activate/sunshine", json={"user_id": "u1"}, headers={"Authorization": "Bearer tok"}
+    )
+    assert resp.status_code == 403

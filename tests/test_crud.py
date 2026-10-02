@@ -5,10 +5,27 @@ from app.crud.sessions import get_session, save_session
 
 
 def make_supabase(return_data):
+    """A Supabase double that survives a query builder growing a link.
+
+    The old version stubbed exactly `.select().eq().execute()`. `get_active_session`
+    chains `.select().eq().eq().gt().order().limit().execute()`, so the extra
+    links returned a bare MagicMock whose `.data` was a truthy Mock rather than
+    the empty list the test passed in — and "returns None when missing" asserted
+    against a Mock that could never be None.
+
+    Every builder method now returns the same object and only `execute()` is
+    terminal, so the double does not care what order or how many filters a query
+    uses.
+    """
+    builder = MagicMock()
+    for link in ("select", "insert", "upsert", "update", "delete",
+                 "eq", "neq", "gt", "gte", "lt", "lte", "is_", "in_",
+                 "order", "limit", "single", "maybe_single", "not_"):
+        getattr(builder, link).return_value = builder
+    builder.execute.return_value.data = return_data
+
     mock = MagicMock()
-    mock.table.return_value.select.return_value.eq.return_value.execute.return_value.data = return_data
-    mock.table.return_value.upsert.return_value.execute.return_value.data = return_data
-    mock.table.return_value.update.return_value.eq.return_value.execute.return_value.data = return_data
+    mock.table.return_value = builder
     return mock
 
 
@@ -40,7 +57,11 @@ def test_get_session_returns_none_when_missing():
 
 
 def test_save_session_upserts():
-    db = make_supabase([{"user_id": "user-1"}])
+    # chat_id matters: save_session resolves the active session and reads its
+    # chat_id, falling back to creating one. The old test double returned a Mock
+    # for any key, so a row without chat_id still "worked" — this row is the
+    # shape the real query returns.
+    db = make_supabase([{"user_id": "user-1", "chat_id": "chat-abc"}])
     context = {"type": "task_reminder", "task_id": "breathwork_10"}
     result = save_session("user-1", last_context=context, db=db)
     assert result is not None

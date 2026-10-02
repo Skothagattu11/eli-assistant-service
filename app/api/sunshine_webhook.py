@@ -455,6 +455,7 @@ async def sunshine_inbound(request: Request):
             db=db,
             send_fn=_send,
             is_test=is_test,
+            can_write=True,   # resolved from an activation row
         )
 
         logger.info("Sunshine message dispatched",

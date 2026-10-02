@@ -104,8 +104,13 @@ settings = Settings()
 def get_p_headers(user_auth_token: Optional[str] = None) -> dict:
     """Headers for personalization API calls. Adds X-Service-Key + optional user JWT."""
     headers: dict = {}
-    if settings.PERSONALIZATION_SERVICE_KEY:
-        headers["X-Service-Key"] = settings.PERSONALIZATION_SERVICE_KEY
+    # The first key only. During a rotation the setting holds two and sending the
+    # raw string would send both as one value that matches nothing.
+    from app.core.auth import primary_service_key  # noqa: PLC0415
+
+    key = primary_service_key()
+    if key:
+        headers["X-Service-Key"] = key
     if user_auth_token:
         headers["Authorization"] = f"Bearer {user_auth_token}"
     return headers
