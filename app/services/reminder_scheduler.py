@@ -13,7 +13,7 @@ from app.crud.activations import get_active_activations, update_last_reminder_se
 from app.crud.sessions import get_session, save_session
 from app.services.context_service import ContextService, UserContext
 from app.services.gemini_client import get_client, make_config, FLASH
-from app.services import digest, log_writer
+from app.services import activity_checkin, digest, log_writer
 from app.services.sendblue_client import get_sendblue_client
 
 logger = structlog.get_logger(__name__)
@@ -666,6 +666,115 @@ def _already_sent(session: dict, kind: str, date_str: str) -> bool:
     return last.get("type") == kind and last.get("date") == date_str
 
 
+#: Members who get post-workout check-ins. Same lever as the morning summary, and
+#: unset means nobody — this sends a message every time a session is detected,
+#: which is the one new message type whose VOLUME is set by the member's
+#: behaviour rather than by us.
+_ACTIVITY_ALLOWLIST = "ACTIVITY_CHECKIN_USER_IDS"
+
+#: Optional ceiling per member per day. Unset means no cap, which is the chosen
+#: behaviour — but the observed data is 2.17 sessions on an active day, 4+ on 13%
+#: of them and 8 on the worst. If that turns into a muted thread, setting this
+#: caps it without a deploy.
+_ACTIVITY_DAILY_CAP = "ACTIVITY_CHECKIN_DAILY_CAP"
+
+
+def _gets_activity_checkins(user_id: str) -> bool:
+    raw = (os.environ.get(_ACTIVITY_ALLOWLIST) or "").strip()
+    if not raw:
+        return False
+    return raw == "*" or str(user_id) in {p.strip() for p in raw.split(",") if p.strip()}
+
+
+def _sent_today(user_id: str, db) -> int:
+    try:
+        rows = (
+            db.table("activity_checkins_sent").select("event_id")
+            .eq("user_id", user_id)
+            .gte("sent_at", f"{date.today().isoformat()}T00:00:00+00:00")
+            .execute()
+        ).data or []
+        return len(rows)
+    except Exception:  # noqa: BLE001
+        # Unknown, so do not block on it. The per-event dedupe below is what
+        # actually prevents repeats; this is only the optional ceiling.
+        return 0
+
+
+def _claim_event(event_id: str, user_id: str, db) -> bool:
+    """True the first time this session is claimed, False for a repeat.
+
+    The claim is the dedupe. The poll runs every 5 minutes and a session stays
+    inside its window for hours, so without this one run would produce roughly 60
+    identical messages.
+
+    Claimed BEFORE sending, deliberately: a crash between claim and send costs
+    one missed check-in, and the other order costs a member sixty texts.
+    """
+    try:
+        db.table("activity_checkins_sent").insert(
+            {"event_id": event_id, "user_id": user_id}).execute()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        if "duplicate key" in msg or "23505" in msg:
+            return False
+        logger.warning("activity.claim_failed", error=msg[:140])
+        return False
+
+
+async def _run_activity_checkins(activations: list, db) -> None:
+    """One message per finished workout, to members who are opted in.
+
+    Timed from the session's END rather than from when we heard about it: those
+    are hours apart in real data, and "how did that go?" is only right relative to
+    when the member actually finished.
+    """
+    opted = [a for a in activations
+             if a.get("phone_number") and _gets_activity_checkins(a["user_id"])]
+    if not opted:
+        return
+
+    try:
+        cap = int(os.environ.get(_ACTIVITY_DAILY_CAP) or 0)
+    except ValueError:
+        cap = 0
+
+    since = (datetime.now(timezone.utc) - timedelta(
+        hours=activity_checkin.STALE_AFTER_HOURS + 1)).isoformat()
+
+    for act in opted:
+        user_id, number = act["user_id"], act["phone_number"]
+        try:
+            events = (
+                db.table("user_detected_events")
+                .select("id, name, start_time, end_time, duration_seconds, raw")
+                .eq("user_id", user_id).eq("category", "workout")
+                .gte("end_time", since)
+                .order("end_time", desc=True).limit(10).execute()
+            ).data or []
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("activity.events_read_failed", error=str(exc)[:140])
+            continue
+
+        for ev in events:
+            if not activity_checkin.is_due(ev):
+                continue
+            if cap and _sent_today(user_id, db) >= cap:
+                logger.info("activity.capped", cap=cap)
+                break
+            if not _claim_event(ev["id"], user_id, db):
+                continue
+
+            msg = activity_checkin.build_checkin(ev)
+            if not msg:
+                continue
+            if await _send_text(number, {"text": msg}):
+                logger.info("activity.checkin_sent", name=ev.get("name"))
+            else:
+                logger.warning("activity.checkin_send_failed")
+
+
 async def _run_reminders():
     """Called every 5 minutes. Sends due task reminders and morning briefs."""
     db = get_supabase()
@@ -678,6 +787,11 @@ async def _run_reminders():
         return
 
     logger.info("Reminder check", active_users=len(activations))
+
+    # Post-workout check-ins run first and separately from the digests: they are
+    # timed off a session's own end, not off the member's day, so they do not
+    # belong in the three-window loop below.
+    await _run_activity_checkins(activations, db)
 
     for act in activations:
         user_id = act["user_id"]
@@ -782,9 +896,19 @@ async def _run_reminders():
                 # fire again at 14:50 every day forever.
                 if not rem.get("recurring") and rem.get("id"):
                     try:
-                        db.table("user_task_reminders").update(
-                            {"is_active": False}
-                        ).eq("id", rem["id"]).execute()
+                        # updated_at as well as is_active.
+                        #
+                        # Writing only is_active left the row carrying the
+                        # timestamp from when it was armed, so a reminder that
+                        # had fired and closed read as "nothing has happened
+                        # since 15:16". That cost a real debugging session
+                        # chasing a bug that did not exist while the member
+                        # waited for an answer. A row that changed should say
+                        # when.
+                        db.table("user_task_reminders").update({
+                            "is_active": False,
+                            "updated_at": datetime.now(timezone.utc).isoformat(),
+                        }).eq("id", rem["id"]).execute()
                     except Exception as e:  # noqa: BLE001
                         logger.warning("reminder.deactivate_failed",
                                        error=str(e)[:160])
