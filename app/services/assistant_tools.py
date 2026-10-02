@@ -38,8 +38,8 @@ those are genuine reads.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
-from typing import Any, Dict
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Optional
 
 import re
 
@@ -48,7 +48,7 @@ import structlog
 from google.genai import types
 
 from app.core.auth import primary_service_key
-from app.core.config import settings
+from app.core.config import settings, get_p_headers
 from app.services import log_writer
 
 logger = structlog.get_logger(__name__)
@@ -205,6 +205,36 @@ DECLARATIONS = [
             },
             required=["metric_a", "metric_b"],
         ),
+    ),
+    types.FunctionDeclaration(
+        name="activity_vitamin_d",
+        description=(
+            "Estimate the vitamin D a member synthesised during an outdoor activity, "
+            "and show it for confirmation. Use it when they confirm a workout was "
+            "OUTSIDE, or ask what vitamin D they got from one. It logs nothing - it "
+            "returns the estimate so you can show it and ask. Only for outdoor "
+            "sessions: indoors synthesises nothing, so do not call it for one."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "activity": types.Schema(
+                    type=types.Type.STRING,
+                    description=("Which session. 'last' for the most recent one, which "
+                                 "is almost always what they mean after being asked "
+                                 "about it. Or its name, e.g. 'run'."),
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="log_sun_from_activity",
+        description=(
+            "Save the vitamin D from an outdoor activity to their sun log, after they "
+            "have SEEN the estimate from activity_vitamin_d and said yes. Never call it "
+            "before showing them the number, and never for an indoor session."
+        ),
+        parameters=types.Schema(type=types.Type.OBJECT, properties={}),
     ),
     types.FunctionDeclaration(
         name="share_card",
@@ -571,7 +601,11 @@ DECLARATIONS = [
 _WRITE_TOOLS = {"log_water", "log_weight", "log_sleep", "log_workout",
                 "create_reminder", "cancel_reminder",
                 "log_meal", "estimate_meal", "confirm_meal",
-                "discard_meal", "remove_meal", "clear_log"}
+                "discard_meal", "remove_meal", "clear_log",
+                # Writes a row to sun_exposure_sessions. activity_vitamin_d is
+                # deliberately NOT here: it only estimates, the same split as
+                # estimate_meal and confirm_meal.
+                "log_sun_from_activity"}
 
 
 def tools_for(can_write: bool) -> list:
@@ -757,6 +791,139 @@ async def _readiness_window(user_id: str, days: int) -> Optional[Dict[str, Any]]
     return None
 
 
+# ── vitamin D from an outdoor session ────────────────────────────────────────
+#
+# The app does this on the workout detail screen: toggle outdoor, it computes the
+# IU for that window and offers to add it to the sun log. Same two steps here,
+# split across two tools because the member has to SEE the number before it is
+# written — the same estimate-then-confirm the meal path uses, for the same
+# reason.
+#
+# The estimate is held in the session's pending slot, so "yes" writes exactly the
+# number they were shown. Recomputing on confirmation would let it drift between
+# the question and the answer.
+
+def _recent_activity(user_id: str, hint: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Their most recent workout, or the most recent matching a name.
+
+    Bounded to today and yesterday: "the run" means a run they remember, and
+    silently reaching back a week would attach vitamin D to the wrong day.
+    """
+    from app.core.database import get_supabase  # noqa: PLC0415
+
+    since = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    try:
+        rows = (
+            get_supabase().table("user_detected_events")
+            .select("id, name, start_time, end_time, duration_seconds, raw")
+            .eq("user_id", user_id).eq("category", "workout")
+            .gte("end_time", since)
+            .order("end_time", desc=True).limit(10).execute()
+        ).data or []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.activity_lookup_failed", error=str(exc)[:160])
+        return None
+
+    if not rows:
+        return None
+    h = (hint or "").strip().lower()
+    if h and h not in ("last", "latest", "that", "it"):
+        for r in rows:
+            if h in (r.get("name") or "").lower():
+                return r
+    return rows[0]
+
+
+async def _activity_vitamin_d(user_id: str, hint: Optional[str]) -> Dict[str, Any]:
+    event = _recent_activity(user_id, hint)
+    if not event:
+        return {"error": "no workout in the last couple of days to work from"}
+
+    base = settings.PERSONALIZATION_API_URL.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=20.0, headers=get_p_headers()) as c:
+            r = await c.post(f"{base}/api/v1/vitamin-d/activity-iu", json={
+                "user_id": user_id,
+                "started_at": event["start_time"],
+                "ended_at": event["end_time"],
+            })
+        if r.status_code != 200:
+            logger.warning("assistant.activity_iu_failed", status=r.status_code)
+            return {"error": "could not work out the vitamin D just now"}
+        out = r.json() or {}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.activity_iu_error", error=str(exc)[:160])
+        return {"error": "could not work out the vitamin D just now"}
+
+    if not out.get("available"):
+        # Every reason is something they can act on, so it is passed through
+        # rather than flattened into a generic failure.
+        return {"no_estimate": True, "reason": out.get("reason"),
+                "message": out.get("message") or "No estimate available for that one."}
+
+    # Held so the confirmation writes the number they were shown.
+    try:
+        from app.crud.sessions import set_pending  # noqa: PLC0415
+        from app.core.database import get_supabase  # noqa: PLC0415
+
+        set_pending(user_id, get_supabase(), {"sun": {
+            "event_id": event["id"],
+            "started_at": event["start_time"],
+            "ended_at": event["end_time"],
+            "iu": out["iu"],
+            "avg_uv": out.get("avg_uv"),
+            "minutes": out.get("minutes"),
+        }})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.sun_pending_failed", error=str(exc)[:160])
+        return {"error": "could not hold that estimate — ask them to try again"}
+
+    return {
+        "pending": True,
+        "not_logged_yet": "show this and ask whether to add it to their sun log",
+        "activity": event.get("name") or "session",
+        "minutes": out.get("minutes"),
+        "iu": out["iu"],
+        "avg_uv": out.get("avg_uv"),
+        "note": ("Estimated from the UV at their saved home area, not measured where "
+                 "they were — say it is an estimate, once. Then ask whether to add it."),
+    }
+
+
+async def _log_sun_from_activity(user_id: str) -> Dict[str, Any]:
+    from app.core.database import get_supabase  # noqa: PLC0415
+    from app.crud.sessions import get_pending, set_pending  # noqa: PLC0415
+
+    pending = (get_pending(user_id, get_supabase()) or {}).get("sun")
+    if not pending:
+        return {"error": "there is no estimate waiting — work it out first"}
+
+    db = get_supabase()
+    try:
+        # Same table and status the app writes from its workout detail screen, so
+        # a session logged here and one logged there are the same row.
+        db.table("sun_exposure_sessions").insert({
+            "user_id": user_id,
+            "started_at": pending["started_at"],
+            "ended_at": pending["ended_at"],
+            "duration_seconds": int((pending.get("minutes") or 0) * 60),
+            "estimated_iu": pending["iu"],
+            "avg_uv_index": pending.get("avg_uv"),
+            "status": "completed",
+        }).execute()
+    except Exception as exc:  # noqa: BLE001
+        logger.error("assistant.sun_log_failed", error=str(exc)[:200])
+        return {"error": "could not save that to their sun log"}
+
+    try:
+        set_pending(user_id, db, None)
+    except Exception:  # noqa: BLE001
+        pass
+
+    logger.info("assistant.sun_logged_from_activity", iu=pending["iu"])
+    return {"logged": True, "iu": pending["iu"], "minutes": pending.get("minutes")}
+
+
 async def _clubs(user_id: str) -> list[dict]:
     """The member's clubs, read with the service key.
 
@@ -842,6 +1009,12 @@ async def execute(
             return trends.summarise(payload, days, only=(args.get("metric") or None))
         return trends.correlate(payload, args.get("metric_a") or "",
                                 args.get("metric_b") or "", days)
+
+    if name == "activity_vitamin_d":
+        return await _activity_vitamin_d(user_id, args.get("activity"))
+
+    if name == "log_sun_from_activity":
+        return await _log_sun_from_activity(user_id)
 
     if name == "share_card":
         # The card kinds the website draws, keyed by what the model may ask for.
