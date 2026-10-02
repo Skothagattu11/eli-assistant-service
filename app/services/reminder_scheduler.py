@@ -448,6 +448,34 @@ async def _digest_link(user_id: str) -> Optional[str]:
         return None
 
 
+def _due_reminders(user_id: str, db) -> list:
+    """This member's own reminders — the ones they set, not plan tasks.
+
+    Only non-plan prefixes. A CPT_ reminder belongs to the generated day and
+    deep-links into the app, so it stays on push; `custom_`, `SUPP_` and
+    `foundation_` are the member's own and belong in the thread they set them
+    from.
+    """
+    try:
+        res = (
+            db.table("user_task_reminders")
+            .select("task_name, remind_at_time, current_task_id")
+            .eq("user_id", user_id)
+            .eq("is_active", True)
+            .execute()
+        )
+        rows = getattr(res, "data", None) or []
+    except Exception as e:  # noqa: BLE001
+        logger.warning("digest.reminder_read_failed", error=str(e)[:160])
+        return []
+    prefixes = ("custom_", "SUPP_", "foundation_")
+    return [
+        {"what": r.get("task_name"), "at": r.get("remind_at_time")}
+        for r in rows
+        if str(r.get("current_task_id") or "").startswith(prefixes)
+    ]
+
+
 def _profile_times(user_id: str, db) -> dict:
     """wake_time and sleep_time as the PROFILE holds them — absent if absent.
 
@@ -595,36 +623,45 @@ async def _run_reminders():
                 # times may be one onboarding screen away.
                 continue
 
-            due = next(
+            due_name = next(
                 (name for name, minute in windows.as_dict().items()
                  if window_start <= minute < window_end),
                 None,
             )
-            if due is None:
+            if due_name is None:
                 continue
-            if _already_sent(existing_session, f"digest_{due}", today):
+            if _already_sent(existing_session, f"digest_{due_name}", today):
                 continue
 
             day = log_writer.get_day(user_id, today)
             totals = day.get("day_totals") or {}
             link = await _digest_link(user_id)
+            # Member-set reminders, claimed by the window that fires next after
+            # each one. A reminder too far from any digest to batch is not
+            # dropped — it rides the next window anyway rather than going
+            # missing, which is the lesser of the two wrongs until the
+            # standalone path exists.
+            due = _due_reminders(user_id, db)
+            mine = digest.reminders_for_window(due, windows.as_dict()[due_name],
+                                               windows.as_dict()) if due else []
 
-            if due == "morning":
+            if due_name == "morning":
                 content = digest.build_morning(
                     sleep_hours=ctx.sleep_duration_hours,
                     weight_logged=day.get("weight_kg") is not None,
-                    link=link,
+                    link=link, reminders=mine,
                 )
-            elif due == "afternoon":
+            elif due_name == "afternoon":
                 content = digest.build_afternoon(
                     totals=totals, water_ml=day.get("water_ml"), link=link,
+                    reminders=mine,
                 )
             else:
                 content = digest.build_evening(
                     totals=totals,
                     water_ml=day.get("water_ml"),
                     workout_logged=bool(ctx.workout_duration_min),
-                    link=link,
+                    link=link, reminders=mine,
                 )
 
             if not content:
@@ -634,13 +671,13 @@ async def _run_reminders():
 
             save_session(
                 user_id, db=db,
-                last_context={"type": f"digest_{due}", "date": today},
+                last_context={"type": f"digest_{due_name}", "date": today},
                 pending_relay=pending_relay,
                 pending_message=pending_message,
             )
             update_last_reminder_sent(user_id, db)
-            logger.info("digest.sent", user_id=user_id, window=due,
-                        source=windows.source)
+            logger.info("digest.sent", user_id=user_id, window=due_name,
+                        source=windows.source, reminders=len(mine))
 
         except Exception as e:
             logger.error("Reminder failed for user", user_id=user_id, error=str(e))

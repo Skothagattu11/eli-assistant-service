@@ -464,6 +464,15 @@ def get_day(user_id: str, day: str | None = None) -> Dict[str, Any]:
         "day": log_date,
         "water_ml": int(water) if water is not None else None,
         "water_litres": round(int(water) / 1000, 2) if water is not None else None,
+        # Display string first, and deliberately.
+        #
+        # The model quotes whichever field it sees first, and with weight_kg
+        # leading it answered "74.12 kg" to a member who had typed 163.4 lbs —
+        # the same number, in a unit they never used, which makes them do
+        # arithmetic to check their own weight. The raw pair stays for anything
+        # that needs to compute; this is the one to say out loud, formatted the
+        # way the vitals page formats it so the two surfaces cannot disagree.
+        "weight": f"{round(float(kg) * LB_PER_KG, 1)} lbs" if kg is not None else None,
         "weight_kg": float(kg) if kg is not None else None,
         "weight_lbs": round(float(kg) * LB_PER_KG, 1) if kg is not None else None,
         "meals": meals,
