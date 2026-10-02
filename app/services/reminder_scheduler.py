@@ -1,6 +1,7 @@
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import os
 import httpx
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -448,6 +449,98 @@ async def _digest_link(user_id: str) -> Optional[str]:
         return None
 
 
+#: Members who get the full morning summary. Comma-separated user_ids, or "*"
+#: for everyone.
+#:
+#: Unset means nobody, and every member keeps the short morning text they get
+#: today. That is the deliberate default: this is the first proactive message
+#: whose CONTENT is new, it lands at the member's wake time, and a bad line
+#: reaches everyone at once with no way to recall it. So it opens on one number
+#: and widens by env var, with no deploy either way.
+_SUMMARY_ALLOWLIST = "MORNING_SUMMARY_USER_IDS"
+
+
+def _gets_full_summary(user_id: str) -> bool:
+    raw = (os.environ.get(_SUMMARY_ALLOWLIST) or "").strip()
+    if not raw:
+        return False
+    if raw == "*":
+        return True
+    return str(user_id) in {p.strip() for p in raw.split(",") if p.strip()}
+
+
+async def _morning_extras(user_id: str, day: str, ctx) -> dict:
+    """Readiness, yesterday and the week — the morning summary's inputs.
+
+    FAILS SOFT, ALWAYS
+
+    Every return path is a dict that `build_morning` accepts. On any failure that
+    dict is empty, and build_morning falls back to the two-line text it sent
+    before this existed — a path with its own test. The alternative is a member
+    getting silence at 07:00 because a snapshot call timed out, and silence is
+    the one outcome a daily digest cannot afford.
+
+    One extra HTTP call, morning only. The afternoon and evening digests are
+    unchanged, so this is one round trip per member per day rather than three.
+    """
+    if not _gets_full_summary(user_id):
+        return {}
+
+    extras: dict = {}
+
+    # The snapshot carries readiness AND the petals that explain it. Fetched the
+    # way a service must: mint the member's own short code with the service key,
+    # then present it — /api/v1/vitals/{date} is link-or-member authenticated and
+    # a scheduler is neither.
+    try:
+        from app.services.assistant_tools import _vitals_token  # noqa: PLC0415
+
+        token = await _vitals_token(user_id)
+        if token:
+            base = settings.PERSONALIZATION_API_URL.rstrip("/")
+            async with httpx.AsyncClient(timeout=10.0) as c:
+                r = await c.get(f"{base}/api/v1/vitals/{day}",
+                                headers={"x-vitals-token": token})
+            if r.status_code == 200:
+                snap = r.json() or {}
+                extras["readiness"] = snap.get("readiness")
+                extras["petals"] = snap.get("petals")
+            else:
+                logger.info("digest.vitals_unavailable", status=r.status_code)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("digest.vitals_failed", error=str(e)[:160])
+
+    # Yesterday, from what the assistant actually recorded.
+    try:
+        yday = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+        extras["yesterday"] = log_writer.get_day(user_id, yday)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("digest.yesterday_failed", error=str(e)[:160])
+
+    # Classes since Monday. None on failure rather than 0 — a read error must
+    # not be reported as "no classes", which is the zero-is-not-a-reading rule
+    # applied to a number nobody measured.
+    try:
+        d = date.fromisoformat(day)
+        monday = (d - timedelta(days=d.weekday())).isoformat()
+        rows = (
+            get_supabase().table("club_class_logs").select("log_date")
+            .eq("user_id", user_id).gte("log_date", monday).execute()
+        ).data or []
+        extras["classes_this_week"] = len(rows)
+    except Exception as e:  # noqa: BLE001
+        logger.info("digest.classes_failed", error=str(e)[:120])
+
+    # Today's plan, already in hand from the context fetch above.
+    extras["protocol_name"] = getattr(ctx, "protocol_name", "") or ""
+    tasks = getattr(ctx, "tasks", None) or []
+    extras["task_count"] = len(tasks)
+    mins = sum(int(t.get("duration_minutes") or 0) for t in tasks)
+    extras["total_minutes"] = mins or None
+
+    return extras
+
+
 def _due_reminders(user_id: str, db) -> list:
     """This member's own reminders — the ones they set, not plan tasks.
 
@@ -623,6 +716,36 @@ async def _run_reminders():
                 # times may be one onboarding screen away.
                 continue
 
+            all_reminders = _due_reminders(user_id, db)
+
+            # Reminders no digest can carry in time get their own text, at
+            # their own time. `reminders_for_window` only claims one within
+            # BATCHED_WITHIN_MINUTES of a window, so without this a 10:00
+            # stretch is classified as standalone and then sent by nobody —
+            # correctly excluded from every digest and silently dropped.
+            #
+            # Checked before the digest block, because a standalone reminder is
+            # due on its own clock and most ticks have no digest at all.
+            standalone = digest.send_separately(all_reminders, windows.as_dict())
+            for rem in standalone:
+                at = _parse_hhmm(rem.get("at") or "")
+                if at is None or not (window_start <= at < window_end):
+                    continue
+                key = f"reminder_{(rem.get('what') or '')[:40]}"
+                if _already_sent(existing_session, key, today):
+                    continue
+                text = digest.build_reminder_only(rem)
+                if not text or not await _send_text(number, {"text": text}):
+                    continue
+                save_session(
+                    user_id, db=db,
+                    last_context={"type": key, "date": today},
+                    pending_relay=pending_relay, pending_message=pending_message,
+                )
+                update_last_reminder_sent(user_id, db)
+                logger.info("reminder.sent_standalone", user_id=user_id,
+                            what=rem.get("what"))
+
             due_name = next(
                 (name for name, minute in windows.as_dict().items()
                  if window_start <= minute < window_end),
@@ -636,20 +759,19 @@ async def _run_reminders():
             day = log_writer.get_day(user_id, today)
             totals = day.get("day_totals") or {}
             link = await _digest_link(user_id)
-            # Member-set reminders, claimed by the window that fires next after
-            # each one. A reminder too far from any digest to batch is not
-            # dropped — it rides the next window anyway rather than going
-            # missing, which is the lesser of the two wrongs until the
-            # standalone path exists.
-            due = _due_reminders(user_id, db)
-            mine = digest.reminders_for_window(due, windows.as_dict()[due_name],
-                                               windows.as_dict()) if due else []
+            # Member-set reminders this window carries. The ones it cannot are
+            # sent standalone above, so between the two every reminder is
+            # delivered exactly once.
+            mine = digest.reminders_for_window(
+                all_reminders, windows.as_dict()[due_name], windows.as_dict(),
+            )
 
             if due_name == "morning":
                 content = digest.build_morning(
                     sleep_hours=ctx.sleep_duration_hours,
                     weight_logged=day.get("weight_kg") is not None,
                     link=link, reminders=mine,
+                    **await _morning_extras(user_id, today, ctx),
                 )
             elif due_name == "afternoon":
                 content = digest.build_afternoon(
