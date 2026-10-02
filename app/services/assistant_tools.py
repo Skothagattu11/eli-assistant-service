@@ -237,6 +237,55 @@ DECLARATIONS = [
         parameters=types.Schema(type=types.Type.OBJECT, properties={}),
     ),
     types.FunctionDeclaration(
+        name="save_photo",
+        description=(
+            "Keep the photo they just sent, permanently. Photos are kept for 90 days "
+            "on their own; this is for when the member asks to save, keep, remember or "
+            "hold on to one - 'save this', 'keep that for me', 'remember this label'. "
+            "Only ever applies to the most recent photo in the conversation. Do NOT "
+            "call it for a photo they have not asked you to keep, and do not offer to "
+            "save every photo - say it is saved only after this succeeds."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "note": types.Schema(
+                    type=types.Type.STRING,
+                    description="Optional few words on why they are keeping it, in "
+                                "their own terms. Helps them find it again later.",
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="find_my_photos",
+        description=(
+            "Look back through photos the member sent before, and what was read out of "
+            "them at the time. Use it for 'what did I eat at that restaurant', 'what "
+            "was that label I showed you', 'show me my run screenshots', or whenever "
+            "answering needs something from a photo earlier than this conversation. "
+            "Returns the READINGS, not the pictures - the food items and calories for a "
+            "meal, the dishes for a menu, the panel for a label. If it comes back empty "
+            "say you do not have it; never describe a photo this did not return."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "kind": types.Schema(
+                    type=types.Type.STRING,
+                    enum=["meal", "workout_screenshot", "menu", "ingredient_label",
+                          "body", "document", "other"],
+                    description="Narrow to one kind. Omit to search everything.",
+                ),
+                "days": types.Schema(
+                    type=types.Type.INTEGER,
+                    description="How far back to look. 7 for 'this week', 30 for 'last "
+                                "month'. Omit for everything still kept.",
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
         name="share_card",
         description=(
             "Get a link to the member's shareable card for today - an image they can "
@@ -605,7 +654,10 @@ _WRITE_TOOLS = {"log_water", "log_weight", "log_sleep", "log_workout",
                 # Writes a row to sun_exposure_sessions. activity_vitamin_d is
                 # deliberately NOT here: it only estimates, the same split as
                 # estimate_meal and confirm_meal.
-                "log_sun_from_activity"}
+                "log_sun_from_activity",
+                # Moves an object out of the expiring prefix, so it changes stored
+                # state. find_my_photos only reads and is deliberately not here.
+                "save_photo"}
 
 
 def tools_for(can_write: bool) -> list:
@@ -1016,6 +1068,12 @@ async def execute(
     if name == "log_sun_from_activity":
         return await _log_sun_from_activity(user_id)
 
+    if name == "save_photo":
+        return await _save_photo(user_id, args.get("note"))
+
+    if name == "find_my_photos":
+        return await _find_my_photos(user_id, args.get("kind"), args.get("days"))
+
     if name == "share_card":
         # The card kinds the website draws, keyed by what the model may ask for.
         # "day" is the member-facing word for the vitals card; `?share=` is the
@@ -1257,11 +1315,19 @@ async def execute(
         desc = (args.get("description") or "").strip()
         if not desc:
             return {"error": "nothing to estimate — ask what they ate"}
-        # "[photo …]" is what the webhook passes for an image with no caption.
-        # The model cannot see it; estimating it invented a 100 kcal "photo of
-        # food" from a picture of a water bottle.
+        # "[photo: …]" is the TRANSCRIPT line for a photo turn, not a description
+        # of food. Estimating from it invented a 100 kcal "photo of food" from a
+        # picture of a water bottle.
+        #
+        # Still refused now that photos are visible, and for a sharper reason: a
+        # real food photo never reaches the model at all — it is read, estimated
+        # and held as a pending draft before the model is asked anything. So a
+        # model reaching for estimate_meal with "[photo" in hand is working from
+        # history, not from an image, and the draft it wants already exists.
         if desc.lower().startswith("[photo"):
-            return {"error": "you cannot see photos here — ask them what it was, in words"}
+            return {"error": "that is a transcript line, not a meal. If a photo "
+                             "was estimated, the draft is already pending — "
+                             "confirm it. Otherwise ask what they ate, in words."}
         # log_meal is no longer offered; a stale call still only estimates, so
         # nothing reaches the log without a yes.
         return await log_writer.estimate_meal(
@@ -1366,3 +1432,113 @@ async def execute(
         }
 
     return {"error": f"unknown tool '{name}'"}
+
+# ── photos the member sent ────────────────────────────────────────────────────
+
+
+async def _save_photo(user_id: str, note: str | None = None) -> Dict[str, Any]:
+    """Keep the most recent photo past the 90-day expiry.
+
+    WHY THE MOST RECENT AND NOT AN ID
+
+    The member says "save that". They have no id and should never be asked for
+    one, and the model cannot invent a correct one. The newest photo IS the one
+    they mean — a photo is saved in the turn or two after it arrives, and if they
+    meant an older one they will say which, at which point find_my_photos finds it
+    and the conversation can be about that instead.
+    """
+    from app.services import photo_store  # noqa: PLC0415
+
+    recent = await photo_store.recall(user_id, limit=1)
+    if not recent:
+        return {"error": "there is no photo to save — ask them to send it again"}
+
+    photo = recent[0]
+    if photo.get("pinned"):
+        return {"saved": True, "already": True, "kind": photo.get("kind"),
+                "note": "already kept — say so rather than claiming to save it again"}
+
+    if not await photo_store.pin(user_id, photo["id"]):
+        return {"error": "could not save that photo just now"}
+
+    out = {"saved": True, "kind": photo.get("kind")}
+    if note:
+        out["their_note"] = note
+    return out
+
+
+#: Per-photo payload sent to the model. Twenty full readings would be most of the
+#: context window, and a meal with eight itemised entries is the bulk of it, so
+#: each record is cut to what a reply can actually use.
+_RECALL_ITEM_CAP = 6
+
+
+def _recall_view(photo: Dict[str, Any]) -> Dict[str, Any]:
+    """One stored photo, trimmed for a reply.
+
+    The whole extraction goes in for the small kinds and a summary for meals,
+    because "what did I eat at that restaurant" needs the dish names and roughly
+    what they cost, not every macro of every item.
+    """
+    kind = photo.get("kind") or "other"
+    ex = photo.get("extraction") or {}
+    view: Dict[str, Any] = {
+        "when": (photo.get("created_at") or "")[:10],
+        "kind": kind,
+        "kept": bool(photo.get("pinned")),
+    }
+    if photo.get("caption"):
+        view["they_said"] = photo["caption"]
+
+    if kind == "meal":
+        if ex.get("title"):
+            view["meal"] = ex["title"]
+        items = ex.get("items") or []
+        if items:
+            view["items"] = [
+                {k: i.get(k) for k in ("name", "portion", "calories") if i.get(k) is not None}
+                for i in items[:_RECALL_ITEM_CAP]
+            ]
+            if len(items) > _RECALL_ITEM_CAP:
+                view["more_items"] = len(items) - _RECALL_ITEM_CAP
+        total = ex.get("total") or {}
+        if total.get("calories") is not None:
+            view["total_calories"] = total["calories"]
+        return view
+
+    if ex.get("saw"):
+        view["saw"] = ex["saw"]
+    details = ex.get("details") or {}
+    if kind == "menu":
+        dishes = details.get("dishes") or []
+        view["restaurant"] = details.get("restaurant")
+        view["dishes"] = [d.get("name") for d in dishes[:12] if d.get("name")]
+    elif kind == "ingredient_label":
+        view["product"] = details.get("product_name")
+        view["per_serving"] = details.get("per_serving")
+        view["flags"] = details.get("flags")
+    elif kind == "workout_screenshot":
+        view["activity"] = details.get("activity")
+        view["as_shown"] = details.get("as_shown")
+        if ex.get("matched_event"):
+            view["from_their_account"] = ex["matched_event"]
+    elif details.get("description"):
+        view["description"] = details["description"]
+
+    return {k: v for k, v in view.items() if v not in (None, [], {})}
+
+
+async def _find_my_photos(user_id: str, kind: str | None = None,
+                          days: int | None = None) -> Dict[str, Any]:
+    """What they sent before, and what was read out of it. Never the images."""
+    from app.services import photo_store  # noqa: PLC0415
+
+    photos = await photo_store.recall(
+        user_id, kind=kind or None, days=days or None, limit=12)
+    if not photos:
+        return {
+            "photos": [],
+            "note": ("nothing stored matches. Say you do not have it — do not "
+                     "describe a photo that is not here."),
+        }
+    return {"photos": [_recall_view(p) for p in photos], "count": len(photos)}

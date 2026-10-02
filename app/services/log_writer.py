@@ -444,7 +444,16 @@ async def _parse_photo(user_id: str, image: bytes, mime: str,
                 types.Part(text=prompt),
                 types.Part.from_bytes(data=image, mime_type=mime),
             ])],
-            config=make_config(json_mode=True, temperature=0, max_tokens=4096),
+            # thinking_budget=0 is not a tuning knob here, it is the fix for a
+            # real failure: gemini-2.5-flash thinks by default and those tokens
+            # come OUT OF max_output_tokens, so a photo that provokes a long
+            # deliberation exhausts the budget part-way through the object and
+            # emits JSON cut off mid-string. Nothing can recover that, so the
+            # member gets "I could not read that photo" for a photo that was read
+            # perfectly well. Observed on a workout screenshot at 4096 tokens with
+            # 532 spent on thinking. Transcription gains nothing from thinking.
+            config=make_config(json_mode=True, temperature=0, max_tokens=4096,
+                               thinking_budget=0),
         )
         parsed = extract_json(resp.text) or {}
     except Exception as exc:  # noqa: BLE001
@@ -489,11 +498,27 @@ async def estimate_meal_from_photo(
     if len(image) > PHOTO_MAX_BYTES:
         return {"error": "that image is too large to read — send a smaller one"}
 
-    log_date = _day(day)
     try:
         parsed = await _parse_photo(user_id, image, mime, caption)
     except ValueError as exc:
         return {"error": str(exc)}
+
+    return draft_from_parsed(user_id, parsed, caption=caption, day=day)
+
+
+def draft_from_parsed(
+    user_id: str, parsed: Dict[str, Any],
+    caption: Optional[str] = None, day: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Everything after the model call: gate, itemise, hold for confirmation.
+
+    Split out so a caller that has ALREADY read the photo does not have to read
+    it again. `photo_reader` classifies and extracts in one call, and when the
+    answer is "meal" the meal object is right there in the same JSON — paying for
+    a second vision call to recover what we are already holding would double the
+    cost of every food photo.
+    """
+    log_date = _day(day)
 
     # The gate. False is a real answer, not a failure — the member gets told what
     # was in the frame and can send another, which is the whole point of asking.

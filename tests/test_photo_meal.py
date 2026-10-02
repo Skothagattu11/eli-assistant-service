@@ -187,7 +187,14 @@ class TestTheMessageTheMemberGets:
         assert "485 kcal" in out and "57g protein" in out
         # The exact phrase the system prompt answers with confirm_meal. A photo
         # turn and a text turn must leave the conversation in the same place.
-        assert out.endswith("Good to log?")
+        assert "Good to log?" in out
+        # It no longer ENDS there: logging is not the only thing a member wants
+        # from a photo of their lunch, and a reply offering only log/do-not-log
+        # teaches them that is all this can do.
+        assert "fits today" in out
+        # But there is still exactly ONE question, so "yes" is unambiguous. Two
+        # real questions in a confirmation is how "yes" stops meaning "log it".
+        assert out.count("?") == 1
 
     def test_it_says_the_numbers_came_from_a_photo(self):
         out = wh._photo_breakdown({"items": [], "total": {"calories": 400}})
@@ -203,9 +210,36 @@ class TestThePromptKnows:
         from app.services.assistant import SYSTEM
 
         assert "A PHOTO OF A MEAL" in SYSTEM
-        assert "You cannot see images" in SYSTEM
+        # The model CAN see photos now — but a photo of food still never reaches
+        # it. The breakdown is formatted by hand precisely so that no model gets
+        # to round, re-order or embellish a kcal figure on its way to the member,
+        # and that invariant has to survive vision being switched on.
+        assert "never reaches you" in SYSTEM
         # The whole point: their next message is an answer, not a new request.
         assert "confirm_meal" in SYSTEM
+
+    def test_the_prompt_covers_the_photos_that_do_reach_the_model(self):
+        """Every non-food kind needs its own instruction, because each one changes
+        what happens next — and the two that can do harm need theirs most."""
+        from app.services.assistant import SYSTEM
+
+        assert "A PHOTO OF ANYTHING ELSE" in SYSTEM
+        for section in ("A WORKOUT SCREENSHOT", "A MENU", "A NUTRITION LABEL",
+                        "A PHOTO OF THEMSELVES", "A MEDICAL DOCUMENT"):
+            assert section in SYSTEM, section
+
+    def test_the_prompt_forbids_quoting_pixels_over_the_stored_event(self):
+        """The one way this feature produces a confidently wrong answer: reading
+        numbers off a screenshot while the real row sits in their account."""
+        from app.services.assistant import SYSTEM
+
+        assert "never the ones in the image" in SYSTEM
+        assert "going by the screenshot" in SYSTEM
+
+    def test_the_prompt_forbids_assessing_a_body(self):
+        from app.services.assistant import SYSTEM
+
+        assert "Never assess their body" in SYSTEM
 
     def test_the_old_placeholder_guard_is_still_in_place(self):
         """estimate_meal must keep refusing a "[photo" description. The photo path

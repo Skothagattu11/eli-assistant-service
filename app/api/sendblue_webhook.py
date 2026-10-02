@@ -134,8 +134,7 @@ async def _fetch_media(url: str) -> tuple[bytes | None, str, str | None]:
             # read that" is not.
             kind = mime.split("/")[0] or "file"
             return None, mime, (f"I can only read photos — that came through as a "
-                                f"{kind}. Send a picture of the food, or just tell "
-                                f"me what you ate.")
+                                f"{kind}. Send a picture and I'll take a look.")
         if len(r.content) > PHOTO_MAX_BYTES:
             return None, mime, "That image is too large for me to read — send a smaller one?"
         return r.content, mime or "image/jpeg", None
@@ -148,16 +147,28 @@ async def _handle_photo(user_id: str, number: str, media_url: str,
                         caption: str | None, client, db) -> dict | None:
     """An inbound photo, start to finish. None means "not handled, carry on".
 
-    THREE OUTCOMES, AND THE MIDDLE ONE IS THE POINT
+    TWO BRANCHES, AND THEY ARE NOT THE SAME KIND OF REPLY
 
-      not food      say what was in the frame and ask for another photo. Nothing
-                    is held, nothing is logged, and the member is not made to
-                    feel they did something wrong.
-      unreadable    say so and invite a retry.
-      a meal        the same pending draft the text path produces, shown as a
-                    breakdown ending in "Good to log?".
+      food         a deterministic breakdown, then "what do you want to do with
+                   it". The numbers are formatted here, by hand, and never pass
+                   through a chatty model — a kcal figure a model got to re-phrase
+                   is one that can be rounded, re-ordered or embellished between
+                   the parser and the member.
+
+      anything     the assistant, with the image attached and a grounding block
+      else         saying what was read out of the frame. That path can call
+                   get_trends, compare_metrics and get_logged_day, so "why was my
+                   run bad?" is answered against their last week rather than from
+                   the picture alone.
+
+    ONE VISION CALL EITHER WAY
+
+    `photo_reader.read` classifies AND extracts in the same call. When the answer
+    is "meal" the meal object is already in that JSON, so the food path hands it
+    straight to `log_writer.draft_from_parsed` instead of paying to read the photo
+    a second time.
     """
-    from app.services import log_writer  # noqa: PLC0415
+    from app.services import log_writer, photo_reader, photo_store  # noqa: PLC0415
 
     image, mime, refusal = await _fetch_media(media_url)
     if refusal:
@@ -165,24 +176,151 @@ async def _handle_photo(user_id: str, number: str, media_url: str,
         _remember(user_id, "[photo]", [refusal], db)
         return {"status": "photo_refused"}
 
-    result = await log_writer.estimate_meal_from_photo(
-        user_id, image, mime, caption=caption)
+    try:
+        parsed = await photo_reader.read(image, mime, caption)
+    except ValueError:
+        msg = "I couldn't read that photo — send it again?"
+        await client.send_message(number, msg)
+        _remember(user_id, caption or "[photo]", [msg], db)
+        return {"status": "photo_unreadable"}
 
-    if result.get("not_food"):
-        saw = result.get("saw") or "no food"
-        msg = (f"That looks like {saw} rather than food. Send a photo of the meal "
-               f"and I'll break it down — or just tell me what you ate.")
-    elif result.get("error"):
-        msg = f"{result['error'].capitalize()}."
-    else:
-        msg = _photo_breakdown(result)
+    kind = parsed.get("kind") or "other"
 
-    await client.send_message(number, msg)
-    _remember(user_id, caption or "[photo]", [msg], db)
-    logger.info("sendblue.photo_handled",
-                outcome=("not_food" if result.get("not_food")
-                         else "error" if result.get("error") else "estimated"))
+    if kind == "meal":
+        result = log_writer.draft_from_parsed(user_id, parsed, caption=caption)
+        msg = (f"{result['error'].capitalize()}." if result.get("error")
+               else _photo_breakdown(result))
+        await client.send_message(number, msg)
+        _remember(user_id, caption or "[photo]", [msg], db)
+        # Stored AFTER the reply, so a slow bucket never delays an answer. The
+        # extraction is the breakdown the member just saw, which is what makes
+        # "what did I eat at that restaurant" answerable weeks later.
+        await photo_store.save(
+            user_id, image, mime, kind="meal", caption=caption,
+            extraction={k: result.get(k) for k in ("title", "items", "total")
+                        if result.get(k) is not None},
+        )
+        logger.info("sendblue.photo_handled", kind="meal",
+                    outcome="error" if result.get("error") else "estimated")
+        return {"status": "photo"}
+
+    # ── everything else goes to the assistant, which can see it ──────────────
+    details = parsed.get("details") or {}
+    saw = parsed.get("saw") or "a photo"
+
+    grounding = await _grounding_for(user_id, kind, details, db)
+    question = _photo_question(kind, saw, caption, grounding)
+
+    async def _send(_conversation_id: str, msg: str) -> None:
+        for part in split_links(msg):
+            await client.send_message(number, part)
+
+    reply, _intent = await dispatch(
+        user_id=user_id,
+        text=question,
+        conversation_id=number,
+        db=db,
+        send_fn=_send,
+        is_test=False,
+        can_write=True,
+        image=image,
+        image_mime=mime,
+        # What goes in the transcript. The briefing above is for the model; this
+        # is what the member actually did, so a later turn reading history sees
+        # "[photo: a Strava run screenshot] why was this run so slow?" rather than
+        # a paragraph describing them in the third person.
+        history_text=_photo_history_line(saw, caption),
+    )
+
+    # dispatch already sent through send_fn and wrote the exchange to history.
+    extraction = {"saw": saw, "details": details}
+    if grounding.get("event"):
+        extraction["matched_event"] = grounding["event"]
+    await photo_store.save(user_id, image, mime, kind=kind, caption=caption,
+                           extraction=extraction)
+    logger.info("sendblue.photo_handled", kind=kind, replied=bool(reply),
+                matched=bool(grounding.get("event")))
     return {"status": "photo"}
+
+
+def _photo_history_line(saw: str, caption: str | None) -> str:
+    """The transcript entry for a photo turn.
+
+    Short on purpose. History is replayed verbatim for twenty turns, so this is
+    paid for on every later message in the conversation.
+    """
+    head = f"[photo: {saw}]"
+    return f"{head} {caption}" if caption else head
+
+
+async def _grounding_for(user_id: str, kind: str, details: dict, db) -> dict:
+    """What the model should be told beyond the picture itself.
+
+    Only the workout case needs a lookup, and it is the case that most needs one:
+    the session in the screenshot is nearly always already in the member's account
+    with exact numbers, and answering from the pixels while the row exists is how
+    the assistant ends up disagreeing with the member's own app.
+    """
+    if kind != "workout_screenshot":
+        return {}
+
+    from app.services import screenshot_match  # noqa: PLC0415
+
+    events = screenshot_match.candidates(user_id, db)
+    event, why = screenshot_match.match(details, events)
+    if not event:
+        return {"event": None, "why": why}
+    return {"event": screenshot_match.describe(event), "why": why}
+
+
+#: What to tell the model about each kind of photo. The member's own words are
+#: appended separately — these describe the SITUATION only, and never put words in
+#: their mouth.
+_PHOTO_FRAME = {
+    "workout_screenshot": "They sent a screenshot of a workout from a fitness app.",
+    "menu": "They sent a photo of a menu.",
+    "ingredient_label": "They sent a photo of a nutrition label or ingredients list.",
+    "body": "They sent a photo of themselves.",
+    "document": "They sent a photo of a medical document.",
+    "other": "They sent a photo.",
+}
+
+
+def _photo_question(kind: str, saw: str, caption: str | None,
+                    grounding: dict) -> str:
+    """The turn the assistant actually receives.
+
+    A briefing rather than the bare caption, because the model needs three things
+    the image does not carry: what kind of photo this is, what was already read out
+    of it, and — for a workout — whether the real session was found in their
+    account. Without the last one it has no way to know that the numbers it can see
+    are not the numbers it should quote.
+    """
+    lines = [_PHOTO_FRAME.get(kind, _PHOTO_FRAME["other"]),
+             f"At a glance it is {saw}."]
+
+    if kind == "workout_screenshot":
+        ev = grounding.get("event")
+        if ev:
+            bits = ", ".join(f"{k}: {v}" for k, v in ev.items() if k != "source")
+            lines.append(
+                "This session IS in their account, matched by "
+                f"{grounding.get('why') or 'activity and duration'}. Use THESE "
+                f"figures, not the ones in the picture — {bits}. These came from "
+                "their device so they are exact; the screenshot's are read off "
+                "pixels and can be wrong.")
+        else:
+            lines.append(
+                f"This session is NOT in their account ({grounding.get('why')}). "
+                "Any number you use therefore comes from the picture, so say so, "
+                "and offer to log it rather than assuming it already is.")
+
+    if caption:
+        lines.append('They wrote: "' + caption + '"')
+    else:
+        lines.append("They wrote nothing with it. Say what you can see, then ask "
+                     "what they want to know about it.")
+    return "\n".join(lines)
 
 
 def _photo_breakdown(draft: dict) -> str:
@@ -193,6 +331,13 @@ def _photo_breakdown(draft: dict) -> str:
     Ends on "Good to log?" because that is the exact phrase the system prompt
     tells the model to answer with confirm_meal — a photo turn and a text turn
     must leave the conversation in the same place.
+
+    The second sentence exists because logging is not the only thing a member
+    wants from a photo of their lunch. Asking whether it fits their day is just as
+    common, and a reply that offers only "log / do not log" teaches them that is
+    all this can do. It is phrased as an aside and not a second question, so "yes"
+    still means log and nothing else — two real questions in one message is how a
+    confirmation becomes ambiguous.
     """
     lines = []
     title = (draft.get("title") or "").strip()
@@ -216,7 +361,8 @@ def _photo_breakdown(draft: dict) -> str:
 
     # The estimate is from a picture. Saying so once is honest; saying it twice
     # is hedging.
-    lines.append("Estimated from the photo. Good to log?")
+    lines.append("Estimated from the photo. Good to log? I can also tell you how "
+                 "it fits today, or what to pair it with.")
     return "\n".join(lines)
 
 
@@ -427,19 +573,22 @@ async def process_inbound(body: dict) -> dict:
 
     # ── a photo ──────────────────────────────────────────────────────────────
     #
-    # Read it, decide whether it is food, and if it is, estimate the meal and ask
-    # for confirmation. Handled HERE rather than through dispatch because the
-    # assistant is text-only: the model never sees the image, so it cannot be the
-    # thing that decides what is in it.
+    # Read it, decide WHAT IT IS, and route on that. Food gets the deterministic
+    # breakdown; everything else goes to the assistant with the image attached, so
+    # a Strava screenshot can be answered against their last week of sleep and
+    # training rather than from the picture alone.
     #
-    # Before this, a photo became the literal string "[photo — you can't see it]"
-    # and the assistant asked the member to type out what they had just
-    # photographed. That guard existed for a reason — the text parser once
-    # invented a 100 kcal "photo of food" from a picture of a water bottle — and
-    # it is kept for exactly that path: estimate_meal still refuses a "[photo"
-    # description outright.
+    # Intercepted here rather than left to dispatch because the classification has
+    # to happen before anything else can decide what the message means — and
+    # because the food branch must NOT go through the model. Its numbers are
+    # formatted by hand, which is the whole reason they can be trusted.
     #
-    # The result lands in the same pending draft the text path uses, so "yes"
+    # The text parser's old guard stays exactly where it was: estimate_meal still
+    # refuses a "[photo" description outright, because it once invented a 100 kcal
+    # "photo of food" from a picture of a water bottle. Nothing on this path feeds
+    # it one.
+    #
+    # The food result lands in the same pending draft the text path uses, so "yes"
     # reaches confirm_meal unchanged. A photo is another way to describe a meal,
     # not a second logging system.
     if media_url:

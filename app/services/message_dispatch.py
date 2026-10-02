@@ -89,12 +89,23 @@ async def dispatch(
     is_test: bool = False,        # if True, skip the actual send
     chat_id: Optional[str] = None,
     can_write: bool = False,
+    image: Optional[bytes] = None,
+    image_mime: str = "image/jpeg",
+    history_text: Optional[str] = None,
 ) -> tuple[Optional[str], str]:
     """
     Route an inbound message through intent classification and handlers.
 
     Returns (reply_text, intent_value_string).
     Calls send_fn(conversation_id, reply) unless is_test=True.
+
+    `history_text` is what gets WRITTEN TO HISTORY in place of `text`, for callers
+    whose `text` is a briefing rather than the member's own words. The photo path
+    is the one that needs it: the model is handed a block describing what kind of
+    photo arrived and what was read out of it, and recording that verbatim would
+    put a third-person narration of the member into their own side of the
+    transcript — which the next twenty turns then read back as something they
+    said. It also costs most of the history window.
 
     `can_write` says whether THIS caller established who it is talking to. It
     used to be hardcoded True here, which handed the logging tools to every
@@ -115,6 +126,17 @@ async def dispatch(
         session["pending_meal"] = True
 
     intent = _intent_router.classify_regex(text, session)
+
+    # A photo goes to the assistant, whatever the caption says.
+    #
+    # The regex router only ever sees the caption, and a caption is a terrible
+    # description of the message when there is an image attached to it. "done"
+    # under a picture of lunch is not a task completion; "this" is not a question
+    # about nothing; an empty caption is not silence. The only thing that can
+    # decide what a photo means is the model that can see it, so this skips
+    # straight to the branch that calls it.
+    if image is not None:
+        intent = Intent.QUESTION
 
     # STOP / deactivate
     if intent == Intent.DEACTIVATE:
@@ -232,7 +254,8 @@ async def dispatch(
         # descriptions can, so with the assistant on, it decides. The cart
         # handler stays as the fallback below, which is also what still answers
         # genuine shopping questions — it just no longer gets first refusal.
-        if llm_intent == Intent.CART_CHECK and not settings.ASSISTANT_ENABLED:
+        if (llm_intent == Intent.CART_CHECK and not settings.ASSISTANT_ENABLED
+                and image is None):
             reply = await handle_cart_check(user_id, text, user_ctx, db)
         else:
             # The assistant goes first because it is the only path that can
@@ -256,8 +279,16 @@ async def dispatch(
                     user_id, text, history,
                     ctx=user_ctx, can_write=can_write,
                     memory=assistant.build_memory(user_id, history, db),
+                    image=image, image_mime=image_mime,
                 )
                 assistant_answered = bool(reply)
+            if not reply and image is not None:
+                # The fallbacks below are text-only. handle_qa would answer a
+                # photo it cannot see, which reads as the assistant confidently
+                # discussing something else entirely — worse than admitting the
+                # read failed, because the member cannot tell it happened.
+                reply = ("I couldn't read that photo just now — send it again, "
+                         "or tell me what's in it?")
             if not reply:
                 # The last unguarded LLM call on this path. Vertex 429s here
                 # escaped as a 500, and a 500 on a messaging channel is not an
@@ -287,7 +318,8 @@ async def dispatch(
         # own, and doing it twice would feed the model the same turn twice.
         if assistant_answered and reply:
             try:
-                append_exchange(user_id, text, reply, db, chat_id=chat_id)
+                append_exchange(user_id, history_text or text, reply, db,
+                                chat_id=chat_id)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("dispatch.history_append_failed", error=str(exc)[:160])
 
