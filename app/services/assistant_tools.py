@@ -41,6 +41,8 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any, Dict
 
+import re
+
 import httpx
 import structlog
 from google.genai import types
@@ -64,6 +66,13 @@ METRICS = ("water", "sleep", "food", "weight", "sunlight")
 
 def _iso(d: date) -> str:
     return d.isoformat()
+
+
+def _log_day(day: str | None) -> str:
+    """An ISO date, always. `_resolve_day` returns None for today on purpose —
+    it builds URLs, where a bare /v/water beats /v/water?d=2026-10-02 — but a
+    write needs the date in the path or the body, and "None" is not one."""
+    return _resolve_day(day) or _iso(date.today())
 
 
 def _resolve_day(day: str | None) -> str | None:
@@ -231,6 +240,98 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="log_sleep",
+        description=(
+            "Record last night's sleep from what the member tells you. Pass the clock "
+            "times they went to bed and woke up - 'half eleven to seven' is bedtime "
+            "23:30 and wake 07:00. If they give a duration instead ('I got about 7 "
+            "hours'), work the times back from their usual wake time and say what you "
+            "assumed, so they can correct it. A night that ends after midnight is "
+            "normal: a wake time earlier on the clock than the bedtime means the next "
+            "morning."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "bedtime": types.Schema(type=types.Type.STRING, description="HH:MM, 24h"),
+                "wake_time": types.Schema(type=types.Type.STRING, description="HH:MM, 24h"),
+                "day": types.Schema(type=types.Type.STRING),
+            },
+            required=["bedtime", "wake_time"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="log_workout",
+        description=(
+            "Record a workout, run, class or any training the member did - in their own "
+            "words, with the minutes if they said any. Use this for exercise they DID; "
+            "it adds to whatever their watch already recorded rather than replacing it, "
+            "and duplicates of the same session are merged. Do not use it for steps: "
+            "those come from the phone and cannot be typed in. Repeat the activity name "
+            "back in your reply - phone keyboards produce 'Walkinh' and 'Strength "
+            "trainy', and the member is the only one who can catch it."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "activity": types.Schema(
+                    type=types.Type.STRING,
+                    description="What they did, their words: '45 min run', 'yoga', 'upper body'",
+                ),
+                "duration_minutes": types.Schema(type=types.Type.INTEGER),
+                "day": types.Schema(type=types.Type.STRING),
+            },
+            required=["activity"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="create_reminder",
+        description=(
+            "Set a reminder for something the member wants to be nudged about - a "
+            "supplement, medication, stretching, or anything at all including things "
+            "unrelated to health ('send that email', 'put the laundry on'). Pass the "
+            "time as they said it, on a 24h clock. Say 'every day' as repeat=true only "
+            "if they said something that means every day; a one-off is the default. "
+            "Repeat the name and time back in your reply so a mistyped 'Vitamond' is "
+            "caught now rather than arriving in a reminder every morning."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "what": types.Schema(
+                    type=types.Type.STRING,
+                    description="What to remind them about, their words: 'Zinc', 'laundry'",
+                ),
+                "at_time": types.Schema(type=types.Type.STRING, description="HH:MM, 24h"),
+                "repeat": types.Schema(type=types.Type.BOOLEAN),
+            },
+            required=["what", "at_time"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="list_reminders",
+        description=(
+            "Every reminder the member currently has set, with its time and whether it "
+            "repeats. Call this whenever they ask what is set, and before cancelling "
+            "anything so you can name the right one. Reminders set here do not appear "
+            "in the app, so this is the only way they can see the list."
+        ),
+        parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+    ),
+    types.FunctionDeclaration(
+        name="cancel_reminder",
+        description=(
+            "Stop a reminder. Pass the exact name list_reminders returned - call that "
+            "first if you are not certain, because cancelling the wrong one is silent "
+            "and they will only find out when the reminder they wanted does not arrive."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={"what": types.Schema(type=types.Type.STRING)},
+            required=["what"],
+        ),
+    ),
+    types.FunctionDeclaration(
         name="estimate_meal",
         description=(
             "Work out a meal from the member's own words - each item with its portion, and "
@@ -371,7 +472,9 @@ DECLARATIONS = [
 # Tools that write. Withheld entirely when the caller cannot vouch for who it
 # is talking to — a model cannot be trusted to decline on its own what it has
 # been handed the ability to do.
-_WRITE_TOOLS = {"log_water", "log_weight", "log_meal", "estimate_meal", "confirm_meal",
+_WRITE_TOOLS = {"log_water", "log_weight", "log_sleep", "log_workout",
+                "create_reminder", "cancel_reminder",
+                "log_meal", "estimate_meal", "confirm_meal",
                 "discard_meal", "remove_meal", "clear_log"}
 
 
@@ -477,11 +580,64 @@ async def _vitals_token(user_id: str) -> Optional[str]:
         return None
 
 
+async def _api_post(path: str, body: Dict[str, Any],
+                    headers: Dict[str, str] | None = None) -> Dict[str, Any]:
+    """POST to the personalization API as the service.
+
+    Returns {"error": ...} rather than raising: a tool result goes back to the
+    model, which needs something it can tell the member, not a traceback.
+    """
+    base = settings.PERSONALIZATION_API_URL.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as c:
+            r = await c.post(
+                f"{base}{path}",
+                headers=headers or {"x-service-key": primary_service_key()},
+                json=body,
+            )
+        if r.status_code >= 300:
+            logger.warning("assistant.api_post_failed", path=path, status=r.status_code)
+            return {"error": f"that did not save (status {r.status_code})"}
+        return r.json() if r.content else {"ok": True}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.api_post_error", path=path, error=str(exc)[:160])
+        return {"error": "could not reach the log right now"}
+
+
+async def _api_delete(path: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    """DELETE on the personalization API as the service."""
+    base = settings.PERSONALIZATION_API_URL.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as c:
+            r = await c.delete(
+                f"{base}{path}",
+                headers={"x-service-key": primary_service_key()},
+                params=params,
+            )
+        if r.status_code >= 300:
+            logger.warning("assistant.api_delete_failed", path=path, status=r.status_code)
+            return {"error": f"could not cancel that (status {r.status_code})"}
+        return r.json() if r.content else {"ok": True}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.api_delete_error", path=path, error=str(exc)[:160])
+        return {"error": "could not reach the reminders right now"}
+
+
 async def _api_get(path: str, params: Dict[str, Any] | None = None) -> Any:
+    """GET from the personalization API as the service.
+
+    The service key was missing here. It went unnoticed because the only two
+    callers were public community reads, which ignore it — the first
+    authenticated route to use this (reminder/active) returned 401.
+    """
     base = settings.PERSONALIZATION_API_URL.rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=10.0) as c:
-            r = await c.get(f"{base}{path}", params=params or {})
+            r = await c.get(
+                f"{base}{path}",
+                params=params or {},
+                headers={"x-service-key": primary_service_key()},
+            )
             if r.status_code != 200:
                 return {"error": f"HTTP {r.status_code}"}
             return r.json()
@@ -607,6 +763,136 @@ async def execute(
         return log_writer.set_weight(
             user_id, float(args.get("value") or 0), args.get("unit") or "lbs", args.get("day")
         )
+
+    if name == "log_sleep":
+        bed = (args.get("bedtime") or "").strip()
+        wake = (args.get("wake_time") or "").strip()
+        if not bed or not wake:
+            return {"error": "need both a bedtime and a wake time"}
+        day = _log_day(args.get("day"))
+        # The vitals endpoint owns the night: it writes manual_health_entries in
+        # the shape the resolver reads, so this shows up on the flower and in
+        # the digest rather than in a table only this service knows about.
+        #
+        # It authenticates with a vitals token, not the service key —
+        # `vitals_auth` takes x-vitals-token or a member bearer and nothing
+        # else, so a service-key POST gets "Sign in, or open your vitals link".
+        # Minting one here is the same call the links use.
+        token = await _vitals_token(user_id)
+        if not token:
+            return {"error": "could not reach the log right now"}
+        out = await _api_post(f"/api/v1/vitals/{day}/sleep",
+                              {"bedtime": bed, "wakeTime": wake},
+                              headers={"x-vitals-token": token})
+        if out.get("error"):
+            return out
+        petal = next((p for p in (out.get("petals") or [])
+                      if p.get("id") == "sleep"), {})
+        return {"logged": "sleep", "day": day, "bedtime": bed,
+                "wake_time": wake, "duration": petal.get("value")}
+
+    if name == "log_workout":
+        activity = (args.get("activity") or "").strip()
+        if not activity:
+            return {"error": "ask what they did before logging it"}
+        day = _log_day(args.get("day"))
+        minutes = args.get("duration_minutes")
+        out = await _api_post(
+            "/api/v2/entropy/manual-activity",
+            {"user_id": user_id, "date": day, "activity_name": activity,
+             "duration_minutes": int(minutes) if minutes else None},
+        )
+        if out.get("error"):
+            return out
+        # Echo the name back so the model repeats it: this is where "Walkinh"
+        # and "Strength trainy" get caught, while the member is still looking.
+        return {"logged": "workout", "day": day, "activity": activity,
+                "duration_minutes": minutes,
+                "counted_toward": out.get("goal_id") or "nothing specific",
+                "note": "merged with any matching session the watch recorded"}
+
+    if name == "create_reminder":
+        what = (args.get("what") or "").strip()
+        at = (args.get("at_time") or "").strip()
+        if not what or not at:
+            return {"error": "need both what to remind them about and a time"}
+
+        # The `custom_` prefix is what keeps this alive.
+        #
+        # user_task_reminders is shared with plan-driven reminders, and
+        # rearm_recurring_reminders deliberately skips anything plan-backed
+        # because plan generation owns those. A reminder created here has no
+        # plan task behind it, so with a CPT_ id it would go inactive at the
+        # first bedtime cutoff and never come back — which is exactly why 14 of
+        # the 21 existing reminders are dead and only 1 is active. The prefix
+        # puts it in the class that re-arms on its own, every day, whatever the
+        # protocol engine schedules.
+        task_id = "custom_" + re.sub(r"[^a-z0-9]+", "_", what.lower()).strip("_")[:40]
+
+        out = await _api_post(
+            "/api/v2/tasks/reminder/set",
+            {
+                "user_id": user_id,
+                "task_id": task_id,
+                "task_name": what,
+                "anchor": "custom",
+                "remind_at_time": at,
+                "apply_to_recurring": bool(args.get("repeat")),
+            },
+        )
+        if out.get("error"):
+            return out
+        return {"created": what, "at": at,
+                "repeats": "every day" if args.get("repeat") else "once",
+                "note": "read the name and time back so a typo is caught now"}
+
+    if name == "list_reminders":
+        out = await _api_get(f"/api/v2/tasks/reminder/active/{user_id}")
+        if isinstance(out, dict) and out.get("error"):
+            return out
+        rows = (out or {}).get("reminders") or []
+        if not rows:
+            return {"reminders": [], "note": "nothing set"}
+        return {
+            "reminders": [
+                {
+                    "what": r.get("task_name"),
+                    "at": r.get("remind_at_time"),
+                    "repeats": "every day" if r.get("apply_to_recurring") else "once",
+                    "next": r.get("next_fire_at"),
+                }
+                for r in rows
+            ]
+        }
+
+    if name == "cancel_reminder":
+        what = (args.get("what") or "").strip()
+        if not what:
+            return {"error": "which reminder? call list_reminders first"}
+
+        # Matched by name against what is actually set, not by rebuilding the
+        # id from their words. "cancel the zinc one" and the stored "Zinc
+        # supplement" produce different slugs, and a DELETE on a guessed id
+        # succeeds silently while the reminder keeps firing.
+        listed = await _api_get(f"/api/v2/tasks/reminder/active/{user_id}")
+        rows = (listed or {}).get("reminders") or [] if isinstance(listed, dict) else []
+        want = what.lower()
+        match = next(
+            (r for r in rows if want in (r.get("task_name") or "").lower()
+             or (r.get("task_name") or "").lower() in want),
+            None,
+        )
+        if not match:
+            return {"error": f"nothing set matching '{what}'",
+                    "currently_set": [r.get("task_name") for r in rows]}
+
+        out = await _api_delete(
+            "/api/v2/tasks/reminder",
+            {"user_id": user_id, "task_id": match.get("current_task_id") or ""},
+        )
+        if out.get("error"):
+            return out
+        return {"cancelled": match.get("task_name")}
 
     if name in ("log_meal", "estimate_meal"):
         desc = (args.get("description") or "").strip()
