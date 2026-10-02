@@ -146,6 +146,32 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="share_card",
+        description=(
+            "Get a link to the member's shareable card for today - an image they can "
+            "save to their photos or post. Use it when they ask for their card, ask to "
+            "share their day, say yes to being offered one, or ask how to post their "
+            "progress. Pick the kind from what the day holds: 'nutrition' when the "
+            "conversation is about food they logged, 'sunlight' for a sun session, and "
+            "'day' for everything else - the whole day on one card. The link opens the "
+            "card ready to save or share, so do not explain how; just send it."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "kind": types.Schema(
+                    type=types.Type.STRING,
+                    enum=["day", "nutrition", "sunlight"],
+                    description="Which card. 'day' is the whole day and the safe default.",
+                ),
+                "day": types.Schema(
+                    type=types.Type.STRING,
+                    description="'today', 'yesterday' or YYYY-MM-DD. Defaults to today.",
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
         name="class_log_link",
         description=(
             "Get a one-tap link for the member to log a class they attended at their "
@@ -717,6 +743,32 @@ async def execute(
         return {
             "url": _short_url(token, None, [f"d={day}"] if day else []),
             "note": "Opens their whole day. The link works for a week.",
+        }
+
+    if name == "share_card":
+        # The card kinds the website draws, keyed by what the model may ask for.
+        # "day" is the member-facing word for the vitals card; `?share=` is the
+        # param the three pages read to open the share sheet themselves, and the
+        # metric segment is what /m maps to a page.
+        CARDS = {
+            "day": (None, "vitals"),
+            "nutrition": ("food", "nutrition"),
+            "sunlight": ("sunlight", "sunlight"),
+        }
+        kind = (args.get("kind") or "day").strip().lower()
+        metric, share = CARDS.get(kind, CARDS["day"])
+        token = await _vitals_token(user_id)
+        if not token:
+            return {"error": "could not make their card link just now"}
+        q = [f"share={share}"]
+        day = _resolve_day(args.get("day"))
+        if day:
+            q.append(f"d={day}")
+        return {
+            "url": _short_url(token, metric, q),
+            "card": kind,
+            "note": "Opens with the card drawn and the share button ready. Send the "
+                    "link on its own and say nothing about how to save it.",
         }
 
     if name == "class_log_link":

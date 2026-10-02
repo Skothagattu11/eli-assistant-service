@@ -572,14 +572,62 @@ def build_afternoon(*, totals: Dict[str, Any], water_ml: Any,
     return _with_link(lines, link)
 
 
+#: A card is worth offering once the day has enough on it to look like a day.
+#: Below this the flower is mostly empty petals, and a member who asks for the
+#: card gets something they would not want to post.
+_CARD_WORTH_OFFERING_KCAL = 400
+
+
+def card_offer(*, totals: Optional[Dict[str, Any]] = None, water_ml: Any = None,
+               sun_logged: bool = False, meals: int = 0) -> Optional[str]:
+    """`Want today's card to share?` — or None when the day has nothing on it.
+
+    OFFERED, NOT SENT
+
+    The link itself is not in this text. The member replies, the assistant calls
+    `share_card`, and the link arrives then.
+
+    That is one more round trip than attaching it here, and it is the right
+    trade twice over: a link nobody asked for is the thing that makes a daily
+    text feel like marketing, and the card is only worth the tap on a day that
+    actually has something to show. Asking also tells us whether anyone wants
+    this at all, which attaching it never would.
+    """
+    kcal = 0.0
+    try:
+        kcal = float((totals or {}).get("calories") or 0)
+    except (TypeError, ValueError):
+        kcal = 0.0
+    try:
+        ml = int(water_ml or 0)
+    except (TypeError, ValueError):
+        ml = 0
+
+    substantial = (
+        meals > 0
+        or kcal >= _CARD_WORTH_OFFERING_KCAL
+        or ml >= 1000
+        or sun_logged
+    )
+    if not substantial:
+        return None
+    return "Want today's card to share?"
+
+
 def build_evening(*, totals: Dict[str, Any], water_ml: Any,
                   workout_logged: bool, link: Optional[str],
-                  reminders: Optional[list] = None) -> Optional[str]:
+                  reminders: Optional[list] = None,
+                  offer_card: bool = False, meals: int = 0,
+                  sun_logged: bool = False) -> Optional[str]:
     """The close of the day. Always sent, even when empty.
 
     The other two can be skipped; this one is the member's daily point of
     contact, and a channel that goes quiet on a quiet day is a channel people
     stop checking.
+
+    `offer_card` is off by default so a caller that has not been wired for cards
+    behaves exactly as before — the same degrade-to-old-text rule the morning
+    summary follows.
     """
     parts = [p for p in (_kcal(totals or {}), _litres(water_ml)) if p]
     lines = [f"Today: {' and '.join(parts)}." if parts
@@ -587,6 +635,15 @@ def build_evening(*, totals: Dict[str, Any], water_ml: Any,
 
     if not workout_logged:
         lines.append("Did you train? Reply and I will log it.")
+
+    # Before the reminders, which are the member's own business and belong last.
+    # Only one ask per text: "did you train" is already a question, so the card
+    # offer waits for a day that did not need asking.
+    if offer_card and workout_logged:
+        offer = card_offer(totals=totals, water_ml=water_ml,
+                           sun_logged=sun_logged, meals=meals)
+        if offer:
+            lines.append(offer)
 
     lines.extend(_reminder_lines(reminders))
     return _with_link(lines, link)

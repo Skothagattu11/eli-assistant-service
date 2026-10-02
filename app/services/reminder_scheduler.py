@@ -469,6 +469,33 @@ def _gets_full_summary(user_id: str) -> bool:
     return str(user_id) in {p.strip() for p in raw.split(",") if p.strip()}
 
 
+def _sun_logged(user_id: str, day: str) -> bool:
+    """Did they complete a sun session today?
+
+    Read here rather than off UserContext, which has no sun field at all — a
+    `getattr(ctx, "sun_exposure_min", 0)` looked right, compiled, and would have
+    returned 0 forever. The table is the same one the vitals page sums
+    (`_sun` in vitals_routes): sessions carry a timestamp, so the window is the
+    day in UTC and a session straddling midnight counts to the day it started.
+
+    False on any failure. This only gates whether a card is OFFERED, so a read
+    error costs one missed offer rather than a wrong claim.
+    """
+    try:
+        start = f"{day}T00:00:00+00:00"
+        end = f"{(date.fromisoformat(day) + timedelta(days=1)).isoformat()}T00:00:00+00:00"
+        rows = (
+            get_supabase().table("sun_exposure_sessions").select("status")
+            .eq("user_id", user_id)
+            .gte("started_at", start).lt("started_at", end)
+            .execute()
+        ).data or []
+        return any((r.get("status") or "").lower() == "completed" for r in rows)
+    except Exception as e:  # noqa: BLE001
+        logger.info("digest.sun_read_failed", error=str(e)[:120])
+        return False
+
+
 async def _morning_extras(user_id: str, day: str, ctx) -> dict:
     """Readiness, yesterday and the week — the morning summary's inputs.
 
@@ -784,6 +811,13 @@ async def _run_reminders():
                     water_ml=day.get("water_ml"),
                     workout_logged=bool(ctx.workout_duration_min),
                     link=link, reminders=mine,
+                    # Behind the same allowlist as the morning summary: this adds
+                    # a line to a message every consented member already gets,
+                    # and the reply path it invites is new. The offer carries no
+                    # link — saying yes is what fetches one, via share_card.
+                    offer_card=_gets_full_summary(user_id),
+                    meals=len(day.get("meals") or []),
+                    sun_logged=_sun_logged(user_id, today),
                 )
 
             if not content:
