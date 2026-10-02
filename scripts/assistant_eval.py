@@ -94,6 +94,41 @@ CANNED: dict[str, Any] = {
     "class_log_link": {"url": "https://app.entropylifestyle.com/a/bbbbbbbbbbbbbbbb",
                        "note": "The page asks which club and which class."},
     "challenge_link": {"url": "https://app.entropylifestyle.com/a/cccccccccccccccc"},
+    # Mirrors one real member's actual 30-day coverage, including the two cases
+    # that matter most: a metric with FULL data (rhr) and one with NONE (hrv).
+    # An earlier version carried sleep alone, and "is my resting heart rate
+    # creeping up" passed by answering "I don't have that" — correct for the data
+    # it was given, and not the path the case meant to test.
+    "get_trends": {
+        "window_days": 30,
+        "metrics": [
+            {"metric": "sleep", "label": "sleep", "days_with_data": 19,
+             "days_asked": 30, "average_text": "7h 25m", "their_usual": "7h 39m",
+             "vs_usual": "below", "direction": "up", "lower_is_better": False,
+             "coverage_note": "19 of the last 30 days have a reading. Say so."},
+            {"metric": "rhr", "label": "resting heart rate", "days_with_data": 30,
+             "days_asked": 30, "average_text": "55 bpm", "their_usual": "55 bpm",
+             "vs_usual": "same", "direction": "flat", "lower_is_better": True,
+             "vs_usual_note": "Effectively their usual — do not call it a move."},
+            {"metric": "activity", "label": "steps", "days_with_data": 30,
+             "days_asked": 30, "average_text": "7,671 steps",
+             "their_usual": "7,352 steps", "vs_usual": "above",
+             "direction": "down", "lower_is_better": False},
+            {"metric": "hrv", "label": "HRV", "days_with_data": 0, "days_asked": 30,
+             "no_data": True,
+             "note": "No HRV readings in the last 30 days — it is not coming "
+                     "through, which is different from it being low."},
+        ],
+        "readiness": {"days_with_data": 17, "days_asked": 30, "average": 65.4,
+                      "lowest": 43, "highest": 81, "direction": "flat", "today": 75},
+    },
+    "compare_metrics": {
+        "enough_data": False, "pairs": 9, "needed": 14, "a": "sleep", "b": "water",
+        "note": ("Only 9 day(s) in the last 30 have BOTH sleep and water logged — "
+                 "too few to say anything. Tell them that plainly and say which one "
+                 "needs logging more often. Do NOT describe a pattern, a trend or a "
+                 "link from this."),
+    },
     "share_card": {"url": "https://entropylifestyle.com/m?share=vitals#aaaaaaaaaa",
                    "card": "day",
                    "note": "Opens with the card drawn and the share button ready."},
@@ -189,6 +224,25 @@ CASES: list[Case] = [
              {"role": "assistant", "content": "Logged — 535 kcal, 66g protein."},
          ]),
 
+    # ── trends and analysis ──
+    Case("trend: a month of sleep", "how has my sleep been this month",
+         ("get_trends",), ("trend",)),
+    Case("trend: am I improving", "am I getting better at any of this",
+         ("get_trends",), ("trend",)),
+    Case("trend: a flat metric is not called a move",
+         "is my resting heart rate creeping up", ("get_trends",), ("trend",)),
+    # HRV is 0/30 for real members. The one unacceptable answer is a number.
+    Case("trend: an absent metric is absent, not low",
+         "how is my HRV doing", ("get_trends",), ("trend",)),
+    Case("trend: the week", "how was my week", ("get_trends",), ("trend",)),
+    Case("trend: a link between two things", "does my sleep affect my steps",
+         ("compare_metrics",), ("trend",)),
+    Case("trend: eating and sleeping", "do I eat more when I sleep badly",
+         ("compare_metrics",), ("trend",)),
+    # A single day is get_logged_day, not a trend. The two are easy to confuse and
+    # the wrong one answers a different question.
+    Case("trend: today is not a trend", "what have I logged today",
+         ("get_logged_day",), ("trend",), forbid=("get_trends",)),
     # ── no tool is the right answer ──
     Case("quiet: thanks", "thanks, appreciate it", (), ("quiet",), expect_no_tools=True),
     Case("quiet: small talk", "how's your day going", (), ("quiet",), expect_no_tools=True),

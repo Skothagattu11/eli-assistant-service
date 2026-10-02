@@ -146,6 +146,67 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="get_trends",
+        description=(
+            "How a metric has been going over days or weeks, against the member's OWN "
+            "usual. Use it for 'how has my sleep been', 'am I improving', 'how was my "
+            "week', 'what's my average', 'is my resting heart rate up' - anything about "
+            "a stretch of time rather than one day. Covers sleep, hrv, rhr (resting "
+            "heart rate), activity (steps), water, food and sun, plus the readiness "
+            "score. Returns real averages against their own baseline, the direction of "
+            "travel, and HOW MANY DAYS actually have a reading - say that number "
+            "whenever it is less than the window, because a 30-day average over 9 days "
+            "is not a 30-day average. Leave metric out to get all of them."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "metric": types.Schema(
+                    type=types.Type.STRING,
+                    enum=["sleep", "hrv", "rhr", "activity", "water", "food", "sun"],
+                    description="One metric, or omit for all of them plus readiness.",
+                ),
+                "days": types.Schema(
+                    type=types.Type.INTEGER,
+                    description="Window. 7 for 'this week', 30 for 'this month'. 7-30.",
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="compare_metrics",
+        description=(
+            "Whether two metrics moved together on the days the member logged both - "
+            "for 'does my sleep affect my steps', 'do I eat more when I sleep badly', "
+            "'is there a link between X and Y'. It compares only days that have BOTH, "
+            "and REFUSES when there are too few, which is common because water and food "
+            "are logged on about a third of days. When it refuses, tell them which one "
+            "needs logging more often and describe no pattern at all. When it answers, "
+            "you may describe what the days show and must give the number of days - but "
+            "never say one causes, drives, improves or affects the other, and never turn "
+            "it into advice."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "metric_a": types.Schema(
+                    type=types.Type.STRING,
+                    enum=["sleep", "hrv", "rhr", "activity", "water", "food", "sun"],
+                ),
+                "metric_b": types.Schema(
+                    type=types.Type.STRING,
+                    enum=["sleep", "hrv", "rhr", "activity", "water", "food", "sun"],
+                ),
+                "days": types.Schema(
+                    type=types.Type.INTEGER,
+                    description="Window to compare over. Default 30, which gives the "
+                                "best chance of clearing the minimum.",
+                ),
+            },
+            required=["metric_a", "metric_b"],
+        ),
+    ),
+    types.FunctionDeclaration(
         name="share_card",
         description=(
             "Get a link to the member's shareable card for today - an image they can "
@@ -319,7 +380,16 @@ DECLARATIONS = [
             "time as they said it, on a 24h clock. Say 'every day' as repeat=true only "
             "if they said something that means every day; a one-off is the default. "
             "Repeat the name and time back in your reply so a mistyped 'Vitamond' is "
-            "caught now rather than arriving in a reminder every morning."
+            "caught now rather than arriving in a reminder every morning.\n"
+            "THIS IS ALSO HOW YOU EDIT ONE. Reminders are keyed on their name, so "
+            "calling this again with the EXACT SAME name and a new time or repeat "
+            "replaces it in place - there is no separate edit tool and no second "
+            "copy is created. When they ask to move or change a reminder, call "
+            "list_reminders yourself to get the exact stored name, then call this "
+            "with that name. Do not ask them to tell you the name; you can look it "
+            "up, and asking makes them do your work. A DIFFERENT name creates a "
+            "second reminder, so match the stored one exactly - 'zinc' and 'Zinc "
+            "supplement' are two reminders, not one."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
@@ -671,6 +741,22 @@ async def _api_get(path: str, params: Dict[str, Any] | None = None) -> Any:
         return {"error": str(exc)[:120]}
 
 
+async def _readiness_window(user_id: str, days: int) -> Optional[Dict[str, Any]]:
+    """The readiness detail payload: 30 days of score plus 7 metrics with the
+    member's own baseline on each.
+
+    One endpoint for every trend question, which is why the trend tools are cheap
+    to add. `days` is clamped by the API to 7-30.
+    """
+    data = await _api_get(f"/api/v1/ow/readiness/{user_id}/{date.today().isoformat()}",
+                          {"days": days})
+    if isinstance(data, dict) and not data.get("error"):
+        return data
+    logger.warning("assistant.readiness_window_failed",
+                   error=str((data or {}).get("error"))[:120])
+    return None
+
+
 async def _clubs(user_id: str) -> list[dict]:
     """The member's clubs, read with the service key.
 
@@ -744,6 +830,18 @@ async def execute(
             "url": _short_url(token, None, [f"d={day}"] if day else []),
             "note": "Opens their whole day. The link works for a week.",
         }
+
+    if name in ("get_trends", "compare_metrics"):
+        from app.services import trends  # noqa: PLC0415
+
+        days = max(7, min(int(args.get("days") or 30), 30))
+        payload = await _readiness_window(user_id, days)
+        if payload is None:
+            return {"error": "could not read their history just now"}
+        if name == "get_trends":
+            return trends.summarise(payload, days, only=(args.get("metric") or None))
+        return trends.correlate(payload, args.get("metric_a") or "",
+                                args.get("metric_b") or "", days)
 
     if name == "share_card":
         # The card kinds the website draws, keyed by what the model may ask for.
