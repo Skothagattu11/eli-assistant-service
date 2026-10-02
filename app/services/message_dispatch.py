@@ -15,7 +15,7 @@ Usage:
         session=...,
     )
 """
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Callable, Optional
 import httpx
 import structlog
@@ -133,6 +133,28 @@ async def dispatch(
     reply: Optional[str] = None
 
     if intent == Intent.TASK_COMPLETE:
+        # A "done" answering a reminder ends that reminder, and nothing else.
+        #
+        # Standalone reminders repeat every 20 minutes until stopped, and the
+        # message tells the member to reply done. Without this that reply fell
+        # through to the plan-task handler, which would mark some unrelated
+        # task complete — or nothing — while the reminder carried on
+        # repeating, with the member having done exactly what it asked.
+        #
+        # "STOP" is deliberately not the word: it maps to DEACTIVATE, switches
+        # off the whole channel, and is the SMS unsubscribe keyword. Silencing
+        # a vitamin nudge must not unsubscribe anyone from the assistant.
+        last = (session or {}).get("last_context") or {}
+        if last.get("type") == "reminder" and last.get("reminder_id"):
+            try:
+                db.table("user_task_reminders").update({
+                    "is_active": False,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }).eq("id", last["reminder_id"]).execute()
+                return (f"Done — I'll stop reminding you about "
+                        f"{last.get('what') or 'that'}."), intent.value
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("reminder.stop_failed", error=str(exc)[:160])
         reply = await handle_task_complete(user_id, session, plan, db)
     elif intent == Intent.TASK_SKIP:
         reply = await handle_task_skip(user_id, session, plan, db)

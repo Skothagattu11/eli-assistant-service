@@ -428,6 +428,33 @@ def _parse_hhmm(time_str: str) -> Optional[int]:
 #: the same window the push side enforces. A reminder is not worth a 4am buzz.
 _WAKING_START, _WAKING_END = 6, 23
 
+#: How long a reminder waits before saying it again.
+#:
+#: A reminder repeats until the member stops it, which is what makes it a
+#: reminder rather than an announcement. 20 minutes is long enough not to
+#: hector and short enough to still be about the thing.
+#:
+#: It is bounded by the waking window above, so an unanswered reminder goes
+#: quiet overnight instead of repeating into the small hours — the member's
+#: silence at 23:00 is not consent to be woken at 03:00.
+_SNOOZE_MINUTES = 20
+
+
+def _snooze_due(rem: dict, now_utc: datetime) -> bool:
+    """Whether a reminder that has already fired should say itself again."""
+    if not rem.get("fires"):
+        return False
+    last = rem.get("last_sent")
+    if not last:
+        return True
+    try:
+        sent = datetime.fromisoformat(str(last).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return True
+    if sent.tzinfo is None:
+        sent = sent.replace(tzinfo=timezone.utc)
+    return (now_utc - sent) >= timedelta(minutes=_SNOOZE_MINUTES)
+
 
 async def _digest_link(user_id: str) -> Optional[str]:
     """A /m link that opens this member's own day.
@@ -579,7 +606,8 @@ def _due_reminders(user_id: str, db) -> list:
     try:
         res = (
             db.table("user_task_reminders")
-            .select("id, task_name, remind_at_time, current_task_id, apply_to_recurring")
+            .select("id, task_name, remind_at_time, current_task_id, "
+                    "apply_to_recurring, fires_today, updated_at")
             .eq("user_id", user_id)
             .eq("is_active", True)
             .execute()
@@ -595,6 +623,8 @@ def _due_reminders(user_id: str, db) -> list:
             "at": r.get("remind_at_time"),
             "id": r.get("id"),
             "recurring": bool(r.get("apply_to_recurring")),
+            "fires": int(r.get("fires_today") or 0),
+            "last_sent": r.get("updated_at"),
         }
         for r in rows
         if str(r.get("current_task_id") or "").startswith(prefixes)
@@ -873,48 +903,50 @@ async def _run_reminders():
             # Checked before the digest block, because a standalone reminder is
             # due on its own clock and most ticks have no digest at all.
             standalone = digest.send_separately(all_reminders, windows.as_dict())
+            now_utc = datetime.now(timezone.utc)
             for rem in standalone:
                 at = _parse_hhmm(rem.get("at") or "")
-                if at is None or not (window_start <= at < window_end):
+                first_fire = at is not None and window_start <= at < window_end and not rem.get("fires")
+                # A reminder repeats until the member stops it. That is the
+                # difference between a reminder and an announcement, and with
+                # an explicit way out it is the member's choice how long it
+                # goes on — unlike the push side, which re-nagged 165 times in
+                # a week with no way to answer it.
+                repeat = _snooze_due(rem, now_utc)
+                if not (first_fire or repeat):
                     continue
-                key = f"reminder_{(rem.get('what') or '')[:40]}"
-                if _already_sent(existing_session, key, today):
-                    continue
+
                 text = digest.build_reminder_only(rem)
                 if not text or not await _send_text(number, {"text": text}):
                     continue
+
+                # The thread is now about this reminder, so a bare "done"
+                # closes it rather than guessing at a plan task.
                 save_session(
                     user_id, db=db,
-                    last_context={"type": key, "date": today},
+                    last_context={
+                        "type": "reminder",
+                        "reminder_id": rem.get("id"),
+                        "what": rem.get("what"),
+                        "date": today,
+                    },
                     pending_relay=pending_relay, pending_message=pending_message,
                 )
                 update_last_reminder_sent(user_id, db)
 
-                # A one-off is done. This pipeline owns the bookkeeping for
-                # these now — fire_due_reminders skips Sendblue members
-                # entirely — so without this a "remind me at 14:50 today" would
-                # fire again at 14:50 every day forever.
-                if not rem.get("recurring") and rem.get("id"):
+                # fires_today counts the repeats and updated_at times them, so
+                # the next tick knows both that it has gone out and when.
+                if rem.get("id"):
                     try:
-                        # updated_at as well as is_active.
-                        #
-                        # Writing only is_active left the row carrying the
-                        # timestamp from when it was armed, so a reminder that
-                        # had fired and closed read as "nothing has happened
-                        # since 15:16". That cost a real debugging session
-                        # chasing a bug that did not exist while the member
-                        # waited for an answer. A row that changed should say
-                        # when.
                         db.table("user_task_reminders").update({
-                            "is_active": False,
-                            "updated_at": datetime.now(timezone.utc).isoformat(),
+                            "fires_today": int(rem.get("fires") or 0) + 1,
+                            "updated_at": now_utc.isoformat(),
                         }).eq("id", rem["id"]).execute()
                     except Exception as e:  # noqa: BLE001
-                        logger.warning("reminder.deactivate_failed",
-                                       error=str(e)[:160])
+                        logger.warning("reminder.mark_failed", error=str(e)[:160])
 
                 logger.info("reminder.sent_standalone", user_id=user_id,
-                            what=rem.get("what"), recurring=rem.get("recurring"))
+                            what=rem.get("what"), repeat=bool(repeat))
 
             due_name = next(
                 (name for name, minute in windows.as_dict().items()

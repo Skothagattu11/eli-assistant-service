@@ -683,11 +683,34 @@ def _reminder_lines(reminders: Optional[list]) -> list[str]:
 
 
 def build_reminder_only(reminder: Dict[str, Any]) -> Optional[str]:
-    """A reminder too far from any digest to batch, sent on its own."""
+    """A reminder too far from any digest to batch, sent on its own.
+
+    IT SAYS HOW TO STOP IT, AND THE WORD IS NOT "STOP"
+
+    These repeat every 20 minutes until the member ends them, so the way out
+    has to travel with the message — a repeating notification that does not
+    say how to stop is the definition of nagging.
+
+    "STOP" is unavailable and must stay that way. `^stop$` already maps to
+    Intent.DEACTIVATE and switches off the entire channel, the onboarding
+    message promises exactly that ("Reply STOP any time to turn these off"),
+    and it is the legally required unsubscribe keyword for the SMS half of
+    Sendblue. A member who sent STOP to silence a vitamin nudge would
+    unsubscribe from the assistant entirely.
+
+    "Done" is the word: it already routes to Intent.TASK_COMPLETE, it is what
+    the push buttons have always said, and it means the true thing — the
+    reminder is finished because the task is.
+    """
     what = (reminder.get("what") or "").strip()
     if not what:
         return None
-    return f"Reminder: {what}"
+    # Only on the first send. Repeating the instruction every 20 minutes is
+    # its own kind of nagging, and by the second message they have read it.
+    if reminder.get("fires"):
+        return f"Still: {what}"
+    return ("Reminder: " + what + chr(10)
+            + "Reply done when it is, or I will say it again in 20 minutes.")
 
 
 def _with_link(lines: list[str], link: Optional[str]) -> Optional[str]:
