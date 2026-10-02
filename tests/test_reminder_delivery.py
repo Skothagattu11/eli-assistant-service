@@ -119,3 +119,61 @@ class TestOnlySendblueIsAddressable:
         ])
         out = get_active_activations(db)
         assert [r["user_id"] for r in out] == ["u1"]
+
+
+class TestEveryReminderIsDeliveredExactlyOnce:
+    """The partition between batched and standalone must be total.
+
+    `reminders_for_window` only claims a reminder within
+    BATCHED_WITHIN_MINUTES of a digest, and `send_separately` takes the rest.
+    If the two disagree, a reminder is either sent twice or — the failure that
+    actually happened — classified as standalone, excluded from every digest,
+    and then sent by nobody.
+    """
+
+    WINDOWS = {"morning": 7 * 60, "afternoon": 12 * 60 + 45, "evening": 21 * 60 + 30}
+
+    REMINDERS = [
+        {"what": "Vit D", "at": "06:45"},    # 15m before morning
+        {"what": "Zinc", "at": "21:00"},     # 30m before evening
+        {"what": "Stretch", "at": "10:00"},  # 165m from the nearest
+        {"what": "Airport", "at": "14:20"},  # far from everything
+        {"what": "Creatine", "at": "06:45"}, # same minute as Vit D
+    ]
+
+    def _batched(self):
+        from app.services.digest import reminders_for_window
+
+        out = []
+        for minute in self.WINDOWS.values():
+            out += [r["what"] for r in
+                    reminders_for_window(self.REMINDERS, minute, self.WINDOWS)]
+        return out
+
+    def test_nothing_is_delivered_twice(self):
+        assert len(self._batched()) == len(set(self._batched()))
+
+    def test_nothing_is_dropped(self):
+        from app.services.digest import send_separately
+
+        covered = set(self._batched()) | {
+            r["what"] for r in send_separately(self.REMINDERS, self.WINDOWS)
+        }
+        assert covered == {r["what"] for r in self.REMINDERS}
+
+    def test_batched_and_standalone_never_overlap(self):
+        from app.services.digest import send_separately
+
+        alone = {r["what"] for r in send_separately(self.REMINDERS, self.WINDOWS)}
+        assert alone.isdisjoint(set(self._batched()))
+
+    def test_two_at_the_same_time_share_one_line(self):
+        """Six supplements at 07:30 used to be six lines. The whole premise is
+        that a seventh costs words, not a line."""
+        from app.services.digest import _reminder_lines
+
+        lines = _reminder_lines([{"what": "Vit D", "at": "07:30"},
+                                 {"what": "Creatine", "at": "07:30"},
+                                 {"what": "Zinc", "at": "21:00"}])
+        assert len(lines) == 2
+        assert any("Vit D and Creatine (07:30)" in ln for ln in lines)
