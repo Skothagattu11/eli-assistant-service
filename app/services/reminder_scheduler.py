@@ -12,7 +12,7 @@ from app.crud.activations import get_active_activations, update_last_reminder_se
 from app.crud.sessions import get_session, save_session
 from app.services.context_service import ContextService, UserContext
 from app.services.gemini_client import get_client, make_config, FLASH
-from app.services.sinch_client import get_sinch_client
+from app.services.sendblue_client import get_sendblue_client
 
 logger = structlog.get_logger(__name__)
 # misfire_grace_time defaults to ONE second. Cloud Run throttles CPU between
@@ -410,10 +410,56 @@ def _parse_hhmm(time_str: str) -> Optional[int]:
         return None
 
 
+#: Local hours a proactive message may land in. Outside this, nothing sends —
+#: the same window the push side enforces. A reminder is not worth a 4am buzz.
+_WAKING_START, _WAKING_END = 6, 23
+
+
+async def _send_text(number: str, content: dict) -> bool:
+    """Send one proactive message, and say whether it left the building.
+
+    The content builders return Sunshine-shaped dicts — `{"type", "text",
+    "actions"}` — because that is what the AMB channel wanted. Sendblue takes
+    plain text, so the text is what travels and the quick-reply actions are
+    dropped; they have no Sendblue equivalent and a half-rendered button is
+    worse than a sentence.
+
+    Returns False rather than raising. The caller uses the result to decide
+    whether to record the send, which is the whole point of this function
+    existing: every send used to be wrapped in `if sunshine:` while the
+    bookkeeping ran unconditionally, so the scheduler recorded morning briefs
+    it had never sent.
+    """
+    text = (content or {}).get("text")
+    if not text:
+        logger.warning("reminder.empty_content", number_len=len(number or ""))
+        return False
+    try:
+        res = await get_sendblue_client().send_message(number, text)
+        if not res:
+            logger.warning("reminder.send_rejected", number_len=len(number or ""))
+            return False
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.error("reminder.send_failed", error=str(e)[:200])
+        return False
+
+
+def _already_sent(session: dict, kind: str, date_str: str) -> bool:
+    """Whether this member already got this message today.
+
+    Reads the session's own last_context, which the sends already write, so
+    this needs no new table. Guards against the 5-minute loop overlapping
+    itself across Cloud Run revisions — max_instances=1 holds within one
+    instance and not between two.
+    """
+    last = (session or {}).get("last_context") or {}
+    return last.get("type") == kind and last.get("date") == date_str
+
+
 async def _run_reminders():
     """Called every 5 minutes. Sends due task reminders and morning briefs."""
     db = get_supabase()
-    sunshine = get_sinch_client() if settings.SINCH_APP_ID else None
     today = date.today().isoformat()
     from datetime import timedelta
     yesterday = (date.today() - timedelta(days=1)).isoformat()
@@ -426,8 +472,13 @@ async def _run_reminders():
 
     for act in activations:
         user_id = act["user_id"]
-        conversation_sid = act.get("conversation_sid")
-        if not conversation_sid:
+        # Sendblue addresses by number. The old guard here was
+        # `if not conversation_sid: continue` — a Sinch concept that Sendblue
+        # rows do not carry — so every Sendblue member was dropped before
+        # reaching a send. get_active_activations now filters to
+        # channel='sendblue' with a phone_number, so this is belt and braces.
+        number = act.get("phone_number")
+        if not number:
             continue
 
         try:
@@ -447,6 +498,15 @@ async def _run_reminders():
 
             # Compute current time in user's local timezone
             now_local = _now_in_timezone(ctx.timezone or "UTC")
+
+            # Nothing proactive outside waking hours, whatever the member's
+            # configured times say. A wake_time of 04:30 is a real answer to
+            # "when do you get up" and not permission to text at 04:30; and a
+            # null timezone resolves to UTC above, which for a member in
+            # Kolkata is 05:30 off. The push side enforces the same window.
+            if not (_WAKING_START <= now_local.hour < _WAKING_END):
+                continue
+
             now_minutes = _minutes_since_midnight(now_local)
             window_start = now_minutes
             window_end = now_minutes + 5
@@ -459,9 +519,11 @@ async def _run_reminders():
             # Morning brief — fires at wake_time
             wake_minutes = _parse_hhmm(ctx.wake_time)
             if wake_minutes is not None and window_start <= wake_minutes < window_end:
+                if _already_sent(existing_session, "morning_brief", today):
+                    continue
                 content = await _morning_brief_content(ctx, yesterday)
-                if sunshine:
-                    await sunshine.send_rich(conversation_sid, content)
+                if not await _send_text(number, content):
+                    continue  # nothing sent, so nothing recorded — retry next tick
                 save_session(
                     user_id, db=db,
                     last_context={"type": "morning_brief", "date": today},
@@ -477,9 +539,11 @@ async def _run_reminders():
             if sleep_minutes is not None:
                 checkin_minutes = sleep_minutes - 30
                 if window_start <= checkin_minutes < window_end:
+                    if _already_sent(existing_session, "evening_checkin", today):
+                        continue
                     content = await _evening_checkin_content(ctx, today)
-                    if sunshine:
-                        await sunshine.send_rich(conversation_sid, content)
+                    if not await _send_text(number, content):
+                        continue
                     save_session(
                         user_id, db=db,
                         last_context={"type": "evening_checkin", "pending_checkin": True, "date": today},
@@ -497,8 +561,8 @@ async def _run_reminders():
                     continue
                 if window_start <= task_minutes < window_end:
                     content = _task_reminder_content(task)
-                    if sunshine:
-                        await sunshine.send_rich(conversation_sid, content)
+                    if not await _send_text(number, content):
+                        break
                     save_session(
                         user_id, db=db,
                         last_context={
