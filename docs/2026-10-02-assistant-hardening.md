@@ -456,8 +456,24 @@ rediscovered and re-panicked over.
 
 #### Two risks to plan for
 
-**Brute-force lockout.** `task_reminder_api_service.dart:28` and
-`lab_document_service.dart:15` build the header unconditionally:
+**Brute-force lockout — WRONG, corrected 2026-10-02 by testing production.**
+
+The risk below cannot occur. HTTP strips leading and trailing whitespace from
+header values (RFC 7230), so `Authorization: Bearer ` arrives at the server as
+`Bearer`. That fails `startswith("Bearer ")`, the JWT branch is skipped entirely,
+and `verify_jwt_token` is never called — so no brute-force attempt is ever
+recorded. Verified against the live API: `Bearer ` returns 200 (pre-flip),
+`Bearer not.a.jwt` returns 401 and does count, which is correct.
+
+Consequences: the Dart change is a tidiness fix, not a lockout fix, and does
+**not** need to ship in the same release as the flip. The `verify_jwt_token`
+empty-token guard stays — it is correct and cheap — but it is defensive, not
+load-bearing, since the wire cannot deliver the input it guards against.
+
+The original (incorrect) reasoning is kept below so the correction is legible.
+
+~~**Brute-force lockout.** `task_reminder_api_service.dart:28` and
+`lab_document_service.dart:15` build the header unconditionally:~~
 
 ```dart
 'Authorization': 'Bearer ${_token ?? ''}'
