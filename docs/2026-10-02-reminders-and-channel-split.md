@@ -7,6 +7,47 @@ Date: 2026-10-02
 
 ---
 
+## Constraint: Sendblue is the only channel
+
+Sinch and Sunshine are **not** extended, repaired, or routed to by any of this.
+Their clients, webhooks and activation route stay on disk and stay registered —
+nothing is deleted — but no work here touches them and nothing new sends
+through them.
+
+What that means concretely:
+
+- `reminder_scheduler` is the only live outbound path still importing
+  `get_sinch_client`. Phase 4 replaces that import and its 3 call sites with
+  `get_sendblue_client().send_message(phone_number, text)`. Nothing else in
+  the repo changes channel.
+- `activation_routes./activate/sunshine`, `sunshine_webhook`, `sinch_webhook`
+  and both clients are left exactly as they are.
+- A member is iMessage-reachable only on `channel='sendblue'`. A `sunshine` or
+  `twilio` activation is not a Sendblue opt-in and must never be sent to.
+
+### Which rows are actually reachable
+
+4 active `imessage_activations`, and only **2** are Sendblue:
+
+| channel | rows | phone_number | conversation_sid | reachable |
+|---|---|---|---|---|
+| `sendblue` | 2 | yes | **no** | yes |
+| `sunshine` | 1 | yes | yes | no |
+| `twilio` | 1 | yes | yes | no |
+
+Two consequences, both already bitten:
+
+1. **`has_active_imessage` had no channel filter** (shipped that way in
+   281f39a). It returned True for the sunshine and twilio rows, so flipping
+   `route_loggable_to_imessage` would have withheld their push and left them
+   with nothing — no push, and no Sendblue path to deliver the replacement on.
+   Fixed: the lookup now requires `channel='sendblue'`.
+2. **The scheduler skips Sendblue members entirely.** `_run_reminders` does
+   `if not conversation_sid: continue`, and Sendblue rows have no
+   `conversation_sid` — it is a Sinch concept. So even with `SINCH_APP_ID` set,
+   the 2 real Sendblue members would never have received a reminder. Phase 4
+   must select on `channel='sendblue'` and address by `phone_number`.
+
 ## The problem, in numbers
 
 Every figure here was measured against production, not estimated.
@@ -40,9 +81,9 @@ happens to schedule zinc".
 `Walkinh`. The push title is the raw task name, so a real notification said
 "Vitamond". Nothing reads these back to the member.
 
-**iMessage reach is 4.** 4 active `imessage_activations` against 93
-push-reachable members. Any routing rule must treat push as the default and
-iMessage as the upgrade, not the reverse.
+**iMessage reach is 2.** 4 active `imessage_activations`, of which 2 are
+`channel='sendblue'`, against 93 push-reachable members. Any routing rule must
+treat push as the default and iMessage as the upgrade, not the reverse.
 
 ---
 
@@ -239,9 +280,11 @@ The gate on everything above actually reaching a phone.
 So it records morning briefs, evening check-ins and task reminders that were
 never sent. Fixing this is not optional before any of the above ships.
 
-1. `get_active_activations` must select `phone_number` — it currently returns
-   only `user_id, conversation_sid, twilio_identity`, so the scheduler has no
-   way to address a Sendblue message.
+1. `get_active_activations` must select `phone_number` and filter
+   `channel='sendblue'`. It currently returns only
+   `user_id, conversation_sid, twilio_identity` — so the scheduler has no way
+   to address a Sendblue message, and the loop's `if not conversation_sid:
+   continue` discards every Sendblue row before it gets near a send.
 2. Send via `get_sendblue_client().send_message(phone_number, text)`.
 3. Move `save_session` / `update_last_reminder_sent` **inside** the success
    branch.
@@ -280,6 +323,10 @@ evening fold alone.
 - **A type joins `LOGGABLE_TYPES` only after its tool exists.** `workout` and
   `sunlight` stay on push until Phase 2 lands; routing them first would ask a
   question on a channel that cannot take the answer.
+- **Sendblue only.** Sinch and Sunshine stay on disk and stay registered;
+  nothing here modifies or routes to them. `channel='sendblue'` is the test for
+  reachability, because a sunshine or twilio registration never opted into
+  Sendblue.
 - **The digest replaces individual sends only for activated members.** The 89
   keep their push schedule until the digest has proven itself on the 4.
 
