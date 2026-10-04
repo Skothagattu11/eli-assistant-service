@@ -1025,12 +1025,26 @@ async def _run_archival():
         logger.error("Session archival failed", error=str(e))
 
 
+async def _run_pc_pipeline():
+    from app.services.pc_rule_pipeline import run_once
+    try:
+        await run_once()
+    except Exception as e:
+        logger.error("pc_rule_pipeline failed", error=str(e))
+
+
 def start_scheduler():
     _scheduler.add_job(_run_reminders, IntervalTrigger(minutes=5), id="reminders", replace_existing=True)
     # Late is harmless — it archives whatever has expired by then. Skipped costs
     # an hour of members' memory, so it gets the whole interval as grace.
     _scheduler.add_job(_run_archival, IntervalTrigger(hours=1), id="archival",
                        replace_existing=True, misfire_grace_time=3600)
+    # Unknown personal care ingredients → rule proposals (spec §8.2). An
+    # interval, not a 3am cron: Cloud Run may not be awake at a fixed minute,
+    # and with the whole interval as grace a late run still happens. Safe on
+    # every instance — each ingredient is claimed before it is processed.
+    _scheduler.add_job(_run_pc_pipeline, IntervalTrigger(hours=6), id="pc_rule_pipeline",
+                       replace_existing=True, misfire_grace_time=6 * 3600)
     _scheduler.start()
     logger.info("Reminder scheduler started")
 

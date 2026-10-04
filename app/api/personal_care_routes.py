@@ -7,6 +7,8 @@ Routes:
   POST /api/personal-care/ruleset/publish          service only
   GET  /api/personal-care/obf/{barcode}            member or service
   POST /api/personal-care/extract                  member or service
+  POST /api/personal-care/unknowns                 member or service
+  POST /api/personal-care/pipeline/run             service only
 
 The app downloads the snapshot and scores on-device, so this endpoint is the
 only way rules reach a phone. It answers 304 when the caller already holds the
@@ -26,8 +28,10 @@ from pydantic import BaseModel, Field
 
 from app.core.auth import member_or_service, service_only
 from app.core import database
-from app.services import obf_client, pc_extract, pc_ruleset
-from app.services.pc_normalizer import parse
+import hashlib
+
+from app.services import obf_client, pc_extract, pc_rule_pipeline, pc_ruleset
+from app.services.pc_normalizer import RulesetIndex, parse
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/personal-care", tags=["personal-care"])
@@ -201,3 +205,78 @@ async def extract_ingredients(
     elif r["panel"] == "front" and r["name"]:
         out["match"] = await asyncio.to_thread(_find_by_name, r["name"], r["brand"])
     return out
+
+
+# ── Unknown ingredients (spec §8.1) ─────────────────────────────────────────
+
+class UnknownItem(BaseModel):
+    normalized: str = Field(..., min_length=1, max_length=80)
+    raw: Optional[str] = Field(None, max_length=200)
+    position: Optional[int] = Field(None, ge=1, le=500)
+    category: Optional[str] = Field(None, max_length=40)
+    product_name: Optional[str] = Field(None, max_length=200)
+    brand: Optional[str] = Field(None, max_length=120)
+
+
+class UnknownReport(BaseModel):
+    items: list[UnknownItem] = Field(..., max_length=80)
+    user_id: Optional[str] = None  # services only; a member is identified by their token
+    tracking_consented: bool = True
+
+
+_index_cache: Optional[tuple[int, RulesetIndex]] = None
+
+
+def _current_index() -> Optional[RulesetIndex]:
+    global _index_cache
+    snap = pc_ruleset.latest()
+    if not snap:
+        return None
+    if _index_cache is None or _index_cache[0] != snap["version"]:
+        _index_cache = (snap["version"], RulesetIndex(snap))
+    return _index_cache[1]
+
+
+def _user_hash(user_id: str) -> str:
+    # Never store the raw id in the unknowns table; the hash only needs to tell
+    # "same person again" from "a new person".
+    return hashlib.sha256(f"pc-unknowns:{user_id}".encode()).hexdigest()
+
+
+@router.post("/unknowns", status_code=202)
+async def report_unknowns(body: UnknownReport, caller: Optional[str] = Depends(member_or_service)):
+    """The app reports ingredients its ruleset could not rate. Fire-and-forget
+    from the client's side: 202 even when nothing new was recorded."""
+    user_id = caller or body.user_id
+    if not user_id:
+        raise HTTPException(status_code=422, detail="user_id required for service calls")
+
+    index = await asyncio.to_thread(_current_index)
+    items = []
+    for it in body.items:
+        # The phone may hold an older ruleset than the server: skip names the
+        # current version already knows, or they would queue forever.
+        parsed = parse(it.normalized)
+        if index and parsed and index.resolve_one(parsed[0]).known:
+            continue
+        item = {"normalized": parsed[0].normalized if parsed else it.normalized,
+                "position": it.position, "category": it.category}
+        if body.tracking_consented:
+            item.update(product_name=it.product_name, brand=it.brand)
+        items.append(item)
+
+    if not items:
+        return {"accepted": True, "recorded": 0}
+    try:
+        res = await asyncio.to_thread(lambda: database.get_supabase().rpc(
+            "report_pc_unknowns", {"p_user_hash": _user_hash(user_id), "p_items": items}).execute())
+        return {"accepted": True, "recorded": res.data if isinstance(res.data, int) else len(items)}
+    except Exception as e:  # noqa: BLE001 — the scan already succeeded; never fail it over this
+        logger.warning("pc_unknowns.record_failed", error=str(e))
+        return {"accepted": True, "recorded": 0}
+
+
+@router.post("/pipeline/run")
+async def run_pipeline(_: None = Depends(service_only)):
+    """Run the unknown-ingredient pipeline now (it also runs every 6 hours)."""
+    return await pc_rule_pipeline.run_once()
