@@ -19,6 +19,7 @@ from app.api.fatsecret_routes import router as fatsecret_router
 from app.api.product_routes import router as product_router
 from app.api.scan_routes import router as scan_router
 from app.api.january_routes import router as january_router
+from app.api.personal_care_routes import router as personal_care_router
 from app.services.reminder_scheduler import start_scheduler, stop_scheduler
 from app.services.context_service import ContextService
 from app.core.database import get_supabase
@@ -63,6 +64,7 @@ app.include_router(fatsecret_router)
 app.include_router(product_router)
 app.include_router(scan_router)
 app.include_router(january_router)
+app.include_router(personal_care_router)
 
 
 @app.get("/health")
