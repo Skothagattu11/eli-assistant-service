@@ -168,6 +168,7 @@ Read the packaging in this photo and return ONLY what is printed on it.
 
 Return ONLY valid JSON - no markdown:
 {
+  "domain": "food" | "personal_care" | "other",
   "product_name": "string or null",
   "brand": "string or null",
   "barcode_digits": "the UPC/EAN digits if a barcode is legible, else null",
@@ -188,6 +189,10 @@ Return ONLY valid JSON - no markdown:
 }
 
 Rules:
+- domain: "food" for anything eaten or drunk (including supplements);
+  "personal_care" for products applied to skin, hair, teeth or mouth
+  (cosmetics, toiletries, toothpaste, mouthwash, sunscreen, deodorant);
+  "other" if neither. Always set it, even when nothing else is readable.
 - Transcribe, do not infer. If a value is not printed, return null. Never estimate.
 - All nutrient values are PER SERVING exactly as printed, with serving_grams as
   the serving weight in grams. Do not convert to per-100g.
@@ -653,9 +658,15 @@ async def extract_label(
     for banned in ("overall_rating", "verdict", "rating", "score", "healthiness"):
         parsed.pop(banned, None)
 
+    # Top-level, not inside facts: it describes the photo, not the product's
+    # nutrition. Lets the app say "This looks like a personal care product.
+    # Switch?" instead of a dead-end "not food" (spec §3.2).
+    domain = parsed.pop("domain", None)
+
     return {
         "status": "ok",
         "facts": parsed,
+        "domain": domain if domain in ("food", "personal_care", "other") else "food",
         "model": FLASH,
         "latency_ms": latency_ms,
     }
