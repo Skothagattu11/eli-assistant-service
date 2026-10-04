@@ -60,7 +60,7 @@ class ScanEventRequest(BaseModel):
     # 60 days to 2026-10-04). Normalising here fixes builds already installed.
     verdict: Optional[str]          = Field(None, max_length=16)
     personalized_score: Optional[float] = Field(None, ge=0.0, le=100.0)
-    action_taken: Optional[str]     = Field(None, pattern="^(logged|added_to_list|dismissed|snap_label)$")
+    action_taken: Optional[str]     = Field(None, pattern="^(logged|added_to_list|dismissed|snap_label|switched_domain)$")
     app_version: Optional[str]      = Field(None, max_length=20)
 
     # Personal care (spec §11). All optional: older builds omit them.

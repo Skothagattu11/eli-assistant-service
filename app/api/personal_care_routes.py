@@ -31,6 +31,8 @@ from app.core import database
 import hashlib
 
 from app.services import obf_client, pc_extract, pc_rule_pipeline, pc_ruleset
+from app.services.pc_products import MIN_INGREDIENTS, find_by_name as _find_by_name, tokens as _tokens
+from app.services.pc_products import write_back as _write_back
 from app.services.pc_normalizer import RulesetIndex, parse
 
 logger = structlog.get_logger(__name__)
@@ -83,41 +85,8 @@ async def publish_ruleset(body: PublishRequest = PublishRequest(), _: None = Dep
 
 _BARCODE = re.compile(r"^\d{8,14}$")
 
-# Fewer parsed ingredients than this is not a list, it is junk. Live OBF data
-# has entries whose "ingredients" are just "Toothpaste". Treat those as missing
-# so the app asks for a photo instead of scoring nonsense.
-MIN_INGREDIENTS = 3
-
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 ATTRIBUTION_OBF = "Open Beauty Facts"
-
-
-def _tokens(text: Optional[str]) -> list[str]:
-    return [p.raw for p in parse(text)] if text else []
-
-
-def _write_back(barcode: str, name, brand, category: str, text: str, tokens: list[str], source: str) -> bool:
-    """Cache the product so the next scan of this barcode is a Supabase hit.
-    Best-effort: a failed write must not fail the scan that triggered it."""
-    try:
-        database.get_supabase().rpc("upsert_pc_product", {
-            "p_barcode": barcode, "p_name": name, "p_brand": brand, "p_category": category,
-            "p_ingredients_raw": text, "p_ingredients": tokens, "p_source": source,
-        }).execute()
-        return True
-    except Exception as e:  # noqa: BLE001
-        logger.warning("pc_products.write_back_failed", barcode=barcode, source=source, error=str(e))
-        return False
-
-
-def _find_by_name(name: str, brand: Optional[str]) -> Optional[dict]:
-    try:
-        res = database.get_supabase().rpc("find_pc_product_by_name", {"p_name": name, "p_brand": brand}).execute()
-        rows = res.data or []
-        return rows[0] if rows else None
-    except Exception as e:  # noqa: BLE001
-        logger.warning("pc_products.name_lookup_failed", error=str(e))
-        return None
 
 
 @router.get("/obf/{barcode}")

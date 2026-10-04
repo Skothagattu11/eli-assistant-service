@@ -183,6 +183,8 @@ Return ONLY valid JSON - no markdown:
   "sugars_g": number or null,
   "sodium_mg": number or null,
   "ingredients_text": "the ingredient list verbatim, or null",
+  "ingredients_legible": true or false,
+  "pc_category": "only when domain is personal_care: face_leave_on | face_rinse_off | body_leave_on | body_rinse_off | hair_leave_on | hair_rinse_off | oral_paste | oral_rinse | lip | sunscreen | deodorant | other; else null",
   "additives_e_numbers": ["E471", "E330"],
   "organic": true or false,
   "nova_group": 1-4 or null
@@ -193,6 +195,13 @@ Rules:
   "personal_care" for products applied to skin, hair, teeth or mouth
   (cosmetics, toiletries, toothpaste, mouthwash, sunscreen, deodorant);
   "other" if neither. Always set it, even when nothing else is readable.
+- For a personal_care product the nutrition fields are null. ingredients_text
+  is its INCI / Drug Facts list exactly as printed, in order, keeping
+  percentages, "Active ingredients:" / "Inactive ingredients:" and any
+  "May contain" / "[+/-]" section. If only the front of the pack is visible,
+  ingredients_text is null. Never fill a list in from what you know about
+  the product.
+- ingredients_legible: false if the list is cut off, blurred or partly hidden.
 - Transcribe, do not infer. If a value is not printed, return null. Never estimate.
 - All nutrient values are PER SERVING exactly as printed, with serving_grams as
   the serving weight in grams. Do not convert to per-100g.
@@ -605,8 +614,11 @@ async def extract_label(
     # deliberation truncated the JSON mid-object and the parse failed.
     # max_tokens=512: the label JSON is ~200-300 tokens; 4096 reserved headroom
     # that Vertex held open and never used.
+    # 1536, not 512: a cosmetic's full INCI list rides in this same call
+    # (one Gemini call per photo, whatever the product turns out to be), and
+    # 60 ingredients is ~600 tokens on its own.
     config = make_config(
-        json_mode=True, temperature=0, max_tokens=512, thinking_budget=0
+        json_mode=True, temperature=0, max_tokens=1536, thinking_budget=0
     )
 
     started = datetime.now(timezone.utc)
@@ -662,14 +674,50 @@ async def extract_label(
     # nutrition. Lets the app say "This looks like a personal care product.
     # Switch?" instead of a dead-end "not food" (spec §3.2).
     domain = parsed.pop("domain", None)
+    domain = domain if domain in ("food", "personal_care", "other") else "food"
+    legible = parsed.pop("ingredients_legible", None) is not False
+    pc_category = parsed.pop("pc_category", None)
 
-    return {
+    out = {
         "status": "ok",
         "facts": parsed,
-        "domain": domain if domain in ("food", "personal_care", "other") else "food",
+        "domain": domain,
         "model": FLASH,
         "latency_ms": latency_ms,
     }
+    if domain == "personal_care":
+        # Same call, so a cosmetic photographed from the food scanner costs
+        # nothing extra: the app scores it as personal care from this block.
+        out["personal_care"] = await _personal_care_block(parsed, pc_category, legible)
+    return out
+
+
+async def _personal_care_block(facts: dict, category: Optional[str], legible: bool) -> dict:
+    """Shape a label read of a cosmetic like /api/personal-care/extract does,
+    and cache it in pc_products (never in foods)."""
+    from app.services import pc_products  # local: keeps media_routes import-light
+
+    text = facts.get("ingredients_text") if isinstance(facts.get("ingredients_text"), str) else None
+    toks = pc_products.tokens(text)
+    usable = len(toks) >= pc_products.MIN_INGREDIENTS
+    category = category if category in pc_products.CATEGORIES else "other"
+    name, brand = facts.get("product_name"), facts.get("brand")
+    block = {
+        "panel": "ingredients" if usable else ("front" if name else "none"),
+        "category": category,
+        "ingredients_raw": text if usable else None,
+        "ingredients": toks if usable else [],
+        "legible": legible,
+        "match": None,
+        "saved": False,
+    }
+    barcode = pc_products.valid_barcode(facts.get("barcode_digits"))
+    if usable and barcode and legible:
+        block["saved"] = await asyncio.to_thread(
+            pc_products.write_back, barcode, name, brand, category, text, toks, "gemini")
+    elif not usable and name:
+        block["match"] = await asyncio.to_thread(pc_products.find_by_name, name, brand)
+    return block
 
 
 @router.post("/estimate-item")
