@@ -1,0 +1,3432 @@
+{
+    "goals": [
+        {
+            "key": "acne_prone",
+            "label": "Acne-prone",
+            "domain": "skin"
+        },
+        {
+            "key": "anti_aging",
+            "label": "Anti-aging",
+            "domain": "skin"
+        },
+        {
+            "key": "canker_sores",
+            "label": "Canker sores",
+            "domain": "oral"
+        },
+        {
+            "key": "cavity_prone",
+            "label": "Cavity-prone",
+            "domain": "oral"
+        },
+        {
+            "key": "dandruff",
+            "label": "Dandruff",
+            "domain": "hair"
+        },
+        {
+            "key": "dry_mouth",
+            "label": "Dry mouth",
+            "domain": "oral"
+        },
+        {
+            "key": "eczema_prone",
+            "label": "Eczema-prone",
+            "domain": "skin"
+        },
+        {
+            "key": "gum_health",
+            "label": "Gum health",
+            "domain": "oral"
+        },
+        {
+            "key": "hair_color_treated",
+            "label": "Color-treated hair",
+            "domain": "hair"
+        },
+        {
+            "key": "hair_curly",
+            "label": "Curly / dry hair",
+            "domain": "hair"
+        },
+        {
+            "key": "hair_straight_fine",
+            "label": "Fine hair",
+            "domain": "hair"
+        },
+        {
+            "key": "hyperpigmentation",
+            "label": "Dark spots",
+            "domain": "skin"
+        },
+        {
+            "key": "pregnancy",
+            "label": "Pregnant or nursing",
+            "domain": "any"
+        },
+        {
+            "key": "rosacea",
+            "label": "Rosacea",
+            "domain": "skin"
+        },
+        {
+            "key": "scalp_oily",
+            "label": "Oily scalp",
+            "domain": "hair"
+        },
+        {
+            "key": "sensitive_skin",
+            "label": "Sensitive skin",
+            "domain": "skin"
+        },
+        {
+            "key": "sensitive_teeth",
+            "label": "Sensitive teeth",
+            "domain": "oral"
+        },
+        {
+            "key": "skin_combination",
+            "label": "Combination skin",
+            "domain": "skin"
+        },
+        {
+            "key": "skin_dry",
+            "label": "Dry skin",
+            "domain": "skin"
+        },
+        {
+            "key": "skin_normal",
+            "label": "Normal skin",
+            "domain": "skin"
+        },
+        {
+            "key": "skin_oily",
+            "label": "Oily skin",
+            "domain": "skin"
+        }
+    ],
+    "rules": [
+        {
+            "id": "seed_acne_adapalene",
+            "goal": "acne_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Retinoid that prevents new breakouts",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "adapalene"
+        },
+        {
+            "id": "seed_acne_azelaic",
+            "goal": "acne_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Calms breakouts and redness",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "azelaic_acid"
+        },
+        {
+            "id": "seed_acne_bpo",
+            "goal": "acne_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Targets acne bacteria",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "benzoyl_peroxide"
+        },
+        {
+            "id": "seed_acne_cocoa",
+            "goal": "acne_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Often reported to clog pores",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.6,
+            "ingredient": "cocoa_butter"
+        },
+        {
+            "id": "seed_acne_coconut",
+            "goal": "acne_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Often reported to clog pores",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.6,
+            "ingredient": "coconut_oil"
+        },
+        {
+            "id": "seed_acne_glycolic",
+            "goal": "acne_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Exfoliates to keep pores clear",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": "glycolic_acid"
+        },
+        {
+            "id": "seed_acne_ipm",
+            "goal": "acne_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Often reported to clog pores",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.6,
+            "ingredient": "isopropyl_myristate"
+        },
+        {
+            "id": "seed_acne_ipp",
+            "goal": "acne_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Often reported to clog pores",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.6,
+            "ingredient": "isopropyl_palmitate"
+        },
+        {
+            "id": "seed_acne_niacinamide",
+            "goal": "acne_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Helps control oil and breakouts",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.8,
+            "ingredient": "niacinamide"
+        },
+        {
+            "id": "seed_acne_sa",
+            "goal": "acne_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Unclogs pores — helps acne-prone skin",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "salicylic_acid"
+        },
+        {
+            "id": "seed_age_avobenzone",
+            "goal": "anti_aging",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "UVA protection — prevents photoaging",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "avobenzone"
+        },
+        {
+            "id": "seed_age_glycolic",
+            "goal": "anti_aging",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Exfoliates for smoother texture",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": "glycolic_acid"
+        },
+        {
+            "id": "seed_age_peptide",
+            "goal": "anti_aging",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": "peptide",
+            "reason": "Peptides support firmer-looking skin",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.7,
+            "ingredient": null
+        },
+        {
+            "id": "seed_age_retinal",
+            "goal": "anti_aging",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Retinoid — well studied for fine lines",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "retinal"
+        },
+        {
+            "id": "seed_age_retinol",
+            "goal": "anti_aging",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Retinoid — well studied for fine lines",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "retinol"
+        },
+        {
+            "id": "seed_age_retinyl",
+            "goal": "anti_aging",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Mild retinoid",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.7,
+            "ingredient": "retinyl_palmitate"
+        },
+        {
+            "id": "seed_age_tio2",
+            "goal": "anti_aging",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Sun protection — prevents photoaging",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.9,
+            "ingredient": "titanium_dioxide"
+        },
+        {
+            "id": "seed_age_vitc",
+            "goal": "anti_aging",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Antioxidant vitamin C",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "ascorbic_acid"
+        },
+        {
+            "id": "seed_age_zno",
+            "goal": "anti_aging",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Sun protection — prevents photoaging",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "zinc_oxide"
+        },
+        {
+            "id": "seed_base_butylparaben",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on",
+                "rinse_off",
+                "ingested"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Paraben with EU concentration limits",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "butylparaben"
+        },
+        {
+            "id": "seed_base_colorant",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on",
+                "ingested"
+            ],
+            "effect": "penalty",
+            "family": "colorant",
+            "reason": "Added synthetic colorant",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": null
+        },
+        {
+            "id": "seed_base_drying_alcohol",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": "drying_alcohol",
+            "reason": "Drying alcohol in a leave-on product",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_base_formaldehyde",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on",
+                "rinse_off",
+                "ingested"
+            ],
+            "effect": "cap",
+            "family": "formaldehyde_releaser",
+            "reason": "Formaldehyde-releasing preservative",
+            "verified": true,
+            "magnitude": 49,
+            "confidence": 1.0,
+            "ingredient": null
+        },
+        {
+            "id": "seed_base_fragrance",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on",
+                "rinse_off",
+                "ingested"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Undisclosed fragrance blend",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "fragrance"
+        },
+        {
+            "id": "seed_base_hydroquinone",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "cap",
+            "family": null,
+            "reason": "No longer allowed in US over-the-counter products",
+            "verified": true,
+            "magnitude": 49,
+            "confidence": 1.0,
+            "ingredient": "hydroquinone"
+        },
+        {
+            "id": "seed_base_isobutylparaben",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on",
+                "rinse_off",
+                "ingested"
+            ],
+            "effect": "cap",
+            "family": null,
+            "reason": "Paraben banned in EU cosmetics",
+            "verified": true,
+            "magnitude": 49,
+            "confidence": 1.0,
+            "ingredient": "isobutylparaben"
+        },
+        {
+            "id": "seed_base_isopropylparaben",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on",
+                "rinse_off",
+                "ingested"
+            ],
+            "effect": "cap",
+            "family": null,
+            "reason": "Paraben banned in EU cosmetics",
+            "verified": true,
+            "magnitude": 49,
+            "confidence": 1.0,
+            "ingredient": "isopropylparaben"
+        },
+        {
+            "id": "seed_base_mci",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Common contact allergen in leave-on products",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "methylchloroisothiazolinone"
+        },
+        {
+            "id": "seed_base_mi",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Common contact allergen in leave-on products",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "methylisothiazolinone"
+        },
+        {
+            "id": "seed_base_oxybenzone",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "UV filter with tightened EU limits",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "oxybenzone"
+        },
+        {
+            "id": "seed_base_propylparaben",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on",
+                "rinse_off",
+                "ingested"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Paraben with EU concentration limits",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "propylparaben"
+        },
+        {
+            "id": "seed_base_sls_leave_on",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Irritating cleanser left on the skin",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 1.0,
+            "ingredient": "sodium_lauryl_sulfate"
+        },
+        {
+            "id": "seed_base_triclosan",
+            "goal": null,
+            "scope": "base",
+            "usage": [
+                "leave_on",
+                "rinse_off",
+                "ingested"
+            ],
+            "effect": "cap",
+            "family": null,
+            "reason": "Antibacterial the FDA removed from soaps",
+            "verified": true,
+            "magnitude": 49,
+            "confidence": 1.0,
+            "ingredient": "triclosan"
+        },
+        {
+            "id": "seed_canker_sls",
+            "goal": "canker_sores",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "SLS — linked to more frequent canker sores",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 0.9,
+            "ingredient": "sodium_lauryl_sulfate"
+        },
+        {
+            "id": "seed_cavity_mfp",
+            "goal": "cavity_prone",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Fluoride protects against cavities",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "sodium_monofluorophosphate"
+        },
+        {
+            "id": "seed_cavity_naf",
+            "goal": "cavity_prone",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Fluoride protects against cavities",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "sodium_fluoride"
+        },
+        {
+            "id": "seed_cavity_snf2",
+            "goal": "cavity_prone",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Fluoride protects against cavities",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "stannous_fluoride"
+        },
+        {
+            "id": "seed_cavity_xylitol",
+            "goal": "cavity_prone",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Xylitol may reduce cavity bacteria",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.7,
+            "ingredient": "xylitol"
+        },
+        {
+            "id": "seed_color_sulfate",
+            "goal": "hair_color_treated",
+            "scope": "goal",
+            "usage": [
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": "sulfate_harsh",
+            "reason": "Harsh sulfate — fades hair color faster",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_combo_niacinamide",
+            "goal": "skin_combination",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Balances oily and dry zones",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": "niacinamide"
+        },
+        {
+            "id": "seed_curly_alcohol",
+            "goal": "hair_curly",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": "drying_alcohol",
+            "reason": "Drying alcohol — dries out curls",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_curly_argan",
+            "goal": "hair_curly",
+            "scope": "goal",
+            "usage": [
+                "rinse_off",
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Oil that reduces frizz",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": "argan_oil"
+        },
+        {
+            "id": "seed_curly_coconut",
+            "goal": "hair_curly",
+            "scope": "goal",
+            "usage": [
+                "rinse_off",
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Oil that helps reduce protein loss",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.9,
+            "ingredient": "coconut_oil"
+        },
+        {
+            "id": "seed_curly_glycerin",
+            "goal": "hair_curly",
+            "scope": "goal",
+            "usage": [
+                "rinse_off",
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Humectant that hydrates curls",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.9,
+            "ingredient": "glycerin"
+        },
+        {
+            "id": "seed_curly_shea",
+            "goal": "hair_curly",
+            "scope": "goal",
+            "usage": [
+                "rinse_off",
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Rich butter that softens curls",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.9,
+            "ingredient": "shea_butter"
+        },
+        {
+            "id": "seed_curly_silicone",
+            "goal": "hair_curly",
+            "scope": "goal",
+            "usage": [
+                "rinse_off",
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": "silicone_insoluble",
+            "reason": "Non-soluble silicone — builds up on curls",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.8,
+            "ingredient": null
+        },
+        {
+            "id": "seed_curly_sulfate",
+            "goal": "hair_curly",
+            "scope": "goal",
+            "usage": [
+                "rinse_off",
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": "sulfate_harsh",
+            "reason": "Harsh sulfate — strips moisture from curls",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_dand_fragrance",
+            "goal": "dandruff",
+            "scope": "goal",
+            "usage": [
+                "rinse_off",
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Fragrance can irritate a flaky scalp",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.6,
+            "ingredient": "fragrance"
+        },
+        {
+            "id": "seed_dand_keto",
+            "goal": "dandruff",
+            "scope": "goal",
+            "usage": [
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Anti-dandruff antifungal",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "ketoconazole"
+        },
+        {
+            "id": "seed_dand_piroctone",
+            "goal": "dandruff",
+            "scope": "goal",
+            "usage": [
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Anti-dandruff active",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": "piroctone_olamine"
+        },
+        {
+            "id": "seed_dand_sa",
+            "goal": "dandruff",
+            "scope": "goal",
+            "usage": [
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Loosens flakes",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "salicylic_acid"
+        },
+        {
+            "id": "seed_dand_selenium",
+            "goal": "dandruff",
+            "scope": "goal",
+            "usage": [
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Anti-dandruff active",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "selenium_sulfide"
+        },
+        {
+            "id": "seed_dand_zpt",
+            "goal": "dandruff",
+            "scope": "goal",
+            "usage": [
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Anti-dandruff active",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "zinc_pyrithione"
+        },
+        {
+            "id": "seed_dry_alcohol",
+            "goal": "skin_dry",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": "drying_alcohol",
+            "reason": "Drying alcohol — works against dry skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_dry_ceramide",
+            "goal": "skin_dry",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": "ceramide",
+            "reason": "Ceramides restore the skin barrier",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": null
+        },
+        {
+            "id": "seed_dry_glycerin",
+            "goal": "skin_dry",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Humectant that draws in moisture",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 1.0,
+            "ingredient": "glycerin"
+        },
+        {
+            "id": "seed_dry_ha",
+            "goal": "skin_dry",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Hydrating humectant for dry skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "sodium_hyaluronate"
+        },
+        {
+            "id": "seed_dry_ha2",
+            "goal": "skin_dry",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Hydrating humectant for dry skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "hyaluronic_acid"
+        },
+        {
+            "id": "seed_dry_petrolatum",
+            "goal": "skin_dry",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Seals in moisture for dry skin",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 1.0,
+            "ingredient": "petrolatum"
+        },
+        {
+            "id": "seed_dry_shea",
+            "goal": "skin_dry",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Rich emollient for dry skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "shea_butter"
+        },
+        {
+            "id": "seed_dry_squalane",
+            "goal": "skin_dry",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Lightweight emollient for dry skin",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.9,
+            "ingredient": "squalane"
+        },
+        {
+            "id": "seed_dry_sulfate",
+            "goal": "skin_dry",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": "sulfate_harsh",
+            "reason": "Harsh cleanser — strips dry skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_dry_urea",
+            "goal": "skin_dry",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Hydrates and softens dry skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "urea"
+        },
+        {
+            "id": "seed_drymouth_alcohol",
+            "goal": "dry_mouth",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "penalty",
+            "family": "drying_alcohol",
+            "reason": "Alcohol can worsen dry mouth",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_drymouth_sls",
+            "goal": "dry_mouth",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "SLS can irritate a dry mouth",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.7,
+            "ingredient": "sodium_lauryl_sulfate"
+        },
+        {
+            "id": "seed_drymouth_xylitol",
+            "goal": "dry_mouth",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Xylitol helps stimulate saliva",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": "xylitol"
+        },
+        {
+            "id": "seed_ecz_ceramide",
+            "goal": "eczema_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": "ceramide",
+            "reason": "Ceramides repair the skin barrier",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": null
+        },
+        {
+            "id": "seed_ecz_fragrance",
+            "goal": "eczema_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Fragrance — common eczema trigger",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "fragrance"
+        },
+        {
+            "id": "seed_ecz_oat",
+            "goal": "eczema_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Colloidal oatmeal soothes eczema-prone skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "colloidal_oatmeal"
+        },
+        {
+            "id": "seed_ecz_petrolatum",
+            "goal": "eczema_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Seals in moisture for eczema-prone skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "petrolatum"
+        },
+        {
+            "id": "seed_ecz_sulfate",
+            "goal": "eczema_prone",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": "sulfate_harsh",
+            "reason": "Harsh cleanser — can strip eczema-prone skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_fine_silicone",
+            "goal": "hair_straight_fine",
+            "scope": "goal",
+            "usage": [
+                "rinse_off",
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": "silicone_insoluble",
+            "reason": "Silicone build-up can weigh down fine hair",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.6,
+            "ingredient": null
+        },
+        {
+            "id": "seed_gum_alcohol",
+            "goal": "gum_health",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "penalty",
+            "family": "drying_alcohol",
+            "reason": "Alcohol can irritate gums",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.7,
+            "ingredient": null
+        },
+        {
+            "id": "seed_gum_cpc",
+            "goal": "gum_health",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Antibacterial that helps fight gingivitis",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "cetylpyridinium_chloride"
+        },
+        {
+            "id": "seed_gum_snf2",
+            "goal": "gum_health",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Helps fight gingivitis",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "stannous_fluoride"
+        },
+        {
+            "id": "seed_hyp_arbutin",
+            "goal": "hyperpigmentation",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Helps fade dark spots",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": "alpha_arbutin"
+        },
+        {
+            "id": "seed_hyp_azelaic",
+            "goal": "hyperpigmentation",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Helps even out dark spots",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "azelaic_acid"
+        },
+        {
+            "id": "seed_hyp_kojic",
+            "goal": "hyperpigmentation",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Helps fade dark spots",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": "kojic_acid"
+        },
+        {
+            "id": "seed_hyp_niacinamide",
+            "goal": "hyperpigmentation",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Helps fade dark spots",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": "niacinamide"
+        },
+        {
+            "id": "seed_hyp_txa",
+            "goal": "hyperpigmentation",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Helps fade discoloration",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": "tranexamic_acid"
+        },
+        {
+            "id": "seed_hyp_vitc",
+            "goal": "hyperpigmentation",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Vitamin C brightens dark spots",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "ascorbic_acid"
+        },
+        {
+            "id": "seed_hyp_zno",
+            "goal": "hyperpigmentation",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Sun protection keeps spots from darkening",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "zinc_oxide"
+        },
+        {
+            "id": "seed_oily_mineral",
+            "goal": "skin_oily",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Heavy occlusive — may feel greasy on oily skin",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.7,
+            "ingredient": "mineral_oil"
+        },
+        {
+            "id": "seed_oily_niacinamide",
+            "goal": "skin_oily",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Helps regulate oil",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.8,
+            "ingredient": "niacinamide"
+        },
+        {
+            "id": "seed_oily_petrolatum",
+            "goal": "skin_oily",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Heavy occlusive — may feel greasy on oily skin",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.7,
+            "ingredient": "petrolatum"
+        },
+        {
+            "id": "seed_oily_sa",
+            "goal": "skin_oily",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Oil-soluble exfoliant for oily skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "salicylic_acid"
+        },
+        {
+            "id": "seed_oily_zinc",
+            "goal": "skin_oily",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Helps balance oil",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.7,
+            "ingredient": "zinc_pca"
+        },
+        {
+            "id": "seed_preg_hq",
+            "goal": "pregnancy",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "hard_stop",
+            "family": null,
+            "reason": "Usually avoided in pregnancy",
+            "verified": true,
+            "magnitude": 25,
+            "confidence": 1.0,
+            "ingredient": "hydroquinone"
+        },
+        {
+            "id": "seed_preg_retinoid",
+            "goal": "pregnancy",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "hard_stop",
+            "family": "retinoid",
+            "reason": "Retinoid — usually avoided in pregnancy",
+            "verified": true,
+            "magnitude": 25,
+            "confidence": 1.0,
+            "ingredient": null
+        },
+        {
+            "id": "seed_preg_sa",
+            "goal": "pregnancy",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Check with your doctor about leave-on salicylic acid",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.6,
+            "ingredient": "salicylic_acid"
+        },
+        {
+            "id": "seed_ros_alcohol",
+            "goal": "rosacea",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": "drying_alcohol",
+            "reason": "Alcohol — common rosacea trigger",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_ros_azelaic",
+            "goal": "rosacea",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Reduces rosacea bumps and redness",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "azelaic_acid"
+        },
+        {
+            "id": "seed_ros_eo",
+            "goal": "rosacea",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": "essential_oil",
+            "reason": "Essential oil — can trigger flushing",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_ros_fragrance",
+            "goal": "rosacea",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Fragrance — common rosacea trigger",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "fragrance"
+        },
+        {
+            "id": "seed_ros_menthol",
+            "goal": "rosacea",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Menthol — common rosacea trigger",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": "menthol"
+        },
+        {
+            "id": "seed_ros_niacinamide",
+            "goal": "rosacea",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Supports a calmer skin barrier",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": "niacinamide"
+        },
+        {
+            "id": "seed_scalp_sa",
+            "goal": "scalp_oily",
+            "scope": "goal",
+            "usage": [
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Clears oil and buildup from the scalp",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": "salicylic_acid"
+        },
+        {
+            "id": "seed_scalp_silicone",
+            "goal": "scalp_oily",
+            "scope": "goal",
+            "usage": [
+                "rinse_off",
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": "silicone_insoluble",
+            "reason": "Silicone build-up on an oily scalp",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.6,
+            "ingredient": null
+        },
+        {
+            "id": "seed_sens_alcohol",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": "drying_alcohol",
+            "reason": "Drying alcohol — can sting sensitive skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_sens_allantoin",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Soothing skin protectant",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": "allantoin"
+        },
+        {
+            "id": "seed_sens_allergen",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": "fragrance_allergen",
+            "reason": "Labelled fragrance allergen",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 1.0,
+            "ingredient": null
+        },
+        {
+            "id": "seed_sens_centella",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Calming botanical for sensitive skin",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": "centella_asiatica_extract"
+        },
+        {
+            "id": "seed_sens_ceramide",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": "ceramide",
+            "reason": "Ceramides support the skin barrier",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": null
+        },
+        {
+            "id": "seed_sens_eo",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": "essential_oil",
+            "reason": "Essential oil — can irritate sensitive skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 0.9,
+            "ingredient": null
+        },
+        {
+            "id": "seed_sens_fragrance",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Fragrance — common trigger for sensitive skin",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "fragrance"
+        },
+        {
+            "id": "seed_sens_glycolic",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Exfoliating acid — may sting sensitive skin",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.7,
+            "ingredient": "glycolic_acid"
+        },
+        {
+            "id": "seed_sens_madecassoside",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Calming ingredient for sensitive skin",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.8,
+            "ingredient": "madecassoside"
+        },
+        {
+            "id": "seed_sens_mi",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "penalty",
+            "family": null,
+            "reason": "Common allergen for sensitive skin",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "methylisothiazolinone"
+        },
+        {
+            "id": "seed_sens_oat",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Colloidal oatmeal soothes irritated skin",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "colloidal_oatmeal"
+        },
+        {
+            "id": "seed_sens_panthenol",
+            "goal": "sensitive_skin",
+            "scope": "goal",
+            "usage": [
+                "leave_on",
+                "rinse_off"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Soothes and supports the skin barrier",
+            "verified": true,
+            "magnitude": 5,
+            "confidence": 0.9,
+            "ingredient": "panthenol"
+        },
+        {
+            "id": "seed_sens_teeth_kno3",
+            "goal": "sensitive_teeth",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Desensitizing ingredient for sensitive teeth",
+            "verified": true,
+            "magnitude": 15,
+            "confidence": 1.0,
+            "ingredient": "potassium_nitrate"
+        },
+        {
+            "id": "seed_sens_teeth_snf2",
+            "goal": "sensitive_teeth",
+            "scope": "goal",
+            "usage": [
+                "ingested"
+            ],
+            "effect": "bonus",
+            "family": null,
+            "reason": "Helps block sensitivity",
+            "verified": true,
+            "magnitude": 10,
+            "confidence": 1.0,
+            "ingredient": "stannous_fluoride"
+        }
+    ],
+    "aliases": {
+        "cpc": "cetylpyridinium_chloride",
+        "eau": "water",
+        "sls": "sodium_lauryl_sulfate",
+        "aqua": "water",
+        "cica": "centella_asiatica_extract",
+        "sles": "sodium_laureth_sulfate",
+        "aroma": "flavor",
+        "parfum": "fragrance",
+        "ethanol": "alcohol",
+        "flavour": "flavor",
+        "perfume": "fragrance",
+        "bronopol": "bronopol",
+        "ci 77019": "mica",
+        "ci 77891": "titanium_dioxide",
+        "ci 77947": "zinc_oxide",
+        "glycerol": "glycerin",
+        "argan oil": "argan_oil",
+        "glycerine": "glycerin",
+        "lemon oil": "lemon_peel_oil",
+        "vitamin c": "ascorbic_acid",
+        "vitamin e": "tocopherol",
+        "ceramide 1": "ceramide_eop",
+        "ceramide 3": "ceramide_np",
+        "hyaluronan": "hyaluronic_acid",
+        "jojoba oil": "jojoba_oil",
+        "sd alcohol": "alcohol_denat",
+        "sodium mfp": "sodium_monofluorophosphate",
+        "vitamin b3": "niacinamide",
+        "coconut oil": "coconut_oil",
+        "d-panthenol": "panthenol",
+        "isopropanol": "isopropyl_alcohol",
+        "shea butter": "shea_butter",
+        "cocoa butter": "cocoa_butter",
+        "dexpanthenol": "panthenol",
+        "lavender oil": "lavender_oil",
+        "nicotinamide": "niacinamide",
+        "rosemary oil": "rosemary_oil",
+        "tea tree oil": "tea_tree_oil",
+        "alcohol denat": "alcohol_denat",
+        "ceramide 6 ii": "ceramide_ap",
+        "ethyl alcohol": "alcohol",
+        "provitamin b5": "panthenol",
+        "retinaldehyde": "retinal",
+        "sd alcohol 40": "alcohol_denat",
+        "benzophenone-3": "oxybenzone",
+        "eucalyptus oil": "eucalyptus_oil",
+        "peppermint oil": "peppermint_oil",
+        "pro-vitamin b5": "panthenol",
+        "purified water": "water",
+        "l-ascorbic acid": "ascorbic_acid",
+        "liquid paraffin": "mineral_oil",
+        "petroleum jelly": "petrolatum",
+        "pyrithione zinc": "zinc_pyrithione",
+        "sd alcohol 40-b": "alcohol_denat",
+        "sweet orange oil": "orange_peel_oil",
+        "white petrolatum": "petrolatum",
+        "colloidal oatmeal": "colloidal_oatmeal",
+        "denatured alcohol": "alcohol_denat",
+        "vitamin e acetate": "tocopheryl_acetate",
+        "fragrance (parfum)": "fragrance",
+        "paraffinum liquidum": "mineral_oil",
+        "octyl methoxycinnamate": "octinoxate",
+        "sodium dodecyl sulfate": "sodium_lauryl_sulfate",
+        "ethylhexyl methoxycinnamate": "octinoxate",
+        "cocos nucifera (coconut) oil": "coconut_oil",
+        "butyl methoxydibenzoylmethane": "avobenzone",
+        "centella asiatica leaf extract": "centella_asiatica_extract",
+        "avena sativa (oat) kernel flour": "colloidal_oatmeal",
+        "mentha piperita (peppermint) oil": "peppermint_oil",
+        "argania spinosa (argan) kernel oil": "argan_oil",
+        "butyrospermum parkii (shea) butter": "shea_butter",
+        "theobroma cacao (cocoa) seed butter": "cocoa_butter",
+        "lavandula angustifolia (lavender) oil": "lavender_oil",
+        "simmondsia chinensis (jojoba) seed oil": "jojoba_oil",
+        "melaleuca alternifolia (tea tree) leaf oil": "tea_tree_oil"
+    },
+    "version": 1,
+    "checksum": "md5:ca4130a408ae6a25152b310cde310f78",
+    "constants": {
+        "verdict": {
+            "go": 70,
+            "caution": 40
+        },
+        "goal_clamp": [
+            -30,
+            20
+        ],
+        "allergy_cap": 20,
+        "max_reasons": 5,
+        "position_buckets": [
+            [
+                1,
+                5,
+                1.0
+            ],
+            [
+                6,
+                15,
+                0.7
+            ],
+            [
+                16,
+                999,
+                0.4
+            ]
+        ],
+        "trace_multiplier": 0.2,
+        "usage_multiplier": {
+            "ingested": 1.3,
+            "leave_on": 1.0,
+            "rinse_off": 0.5
+        },
+        "base_penalty_floor": -70,
+        "pct_full_weight_at": 5,
+        "primary_goal_priority": 1.0,
+        "secondary_goal_priority": 0.6,
+        "min_coverage_for_verdict": 0.6,
+        "below_one_percent_multiplier": 0.4,
+        "unverified_cap_downgrade_magnitude": 15
+    },
+    "ingredients": [
+        {
+            "id": "acrylates_crosspolymer",
+            "inci": "Acrylates/C10-30 Alkyl Acrylate Crosspolymer",
+            "family": null,
+            "functions": [
+                "thickener"
+            ]
+        },
+        {
+            "id": "adapalene",
+            "inci": "Adapalene",
+            "family": "retinoid",
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "alcohol",
+            "inci": "Alcohol",
+            "family": "drying_alcohol",
+            "functions": [
+                "solvent"
+            ]
+        },
+        {
+            "id": "alcohol_denat",
+            "inci": "Alcohol Denat.",
+            "family": "drying_alcohol",
+            "functions": [
+                "solvent"
+            ]
+        },
+        {
+            "id": "allantoin",
+            "inci": "Allantoin",
+            "family": null,
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "alpha_arbutin",
+            "inci": "Alpha-Arbutin",
+            "family": null,
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "alpha_isomethyl_ionone",
+            "inci": "Alpha-Isomethyl Ionone",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "aluminum_chlorohydrate",
+            "inci": "Aluminum Chlorohydrate",
+            "family": "aluminum_salt",
+            "functions": [
+                "antiperspirant"
+            ]
+        },
+        {
+            "id": "aluminum_zirconium_gly",
+            "inci": "Aluminum Zirconium Tetrachlorohydrex GLY",
+            "family": "aluminum_salt",
+            "functions": [
+                "antiperspirant"
+            ]
+        },
+        {
+            "id": "ammonium_laureth_sulfate",
+            "inci": "Ammonium Laureth Sulfate",
+            "family": "sulfate_harsh",
+            "functions": [
+                "surfactant"
+            ]
+        },
+        {
+            "id": "ammonium_lauryl_sulfate",
+            "inci": "Ammonium Lauryl Sulfate",
+            "family": "sulfate_harsh",
+            "functions": [
+                "surfactant"
+            ]
+        },
+        {
+            "id": "amodimethicone",
+            "inci": "Amodimethicone",
+            "family": "silicone_insoluble",
+            "functions": [
+                "hair_conditioning"
+            ]
+        },
+        {
+            "id": "amyl_cinnamal",
+            "inci": "Amyl Cinnamal",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "argan_oil",
+            "inci": "Argania Spinosa Kernel Oil",
+            "family": null,
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "ascorbic_acid",
+            "inci": "Ascorbic Acid",
+            "family": null,
+            "functions": [
+                "antioxidant"
+            ]
+        },
+        {
+            "id": "ascorbyl_glucoside",
+            "inci": "Ascorbyl Glucoside",
+            "family": null,
+            "functions": [
+                "antioxidant"
+            ]
+        },
+        {
+            "id": "avobenzone",
+            "inci": "Avobenzone",
+            "family": null,
+            "functions": [
+                "uv_filter"
+            ]
+        },
+        {
+            "id": "azelaic_acid",
+            "inci": "Azelaic Acid",
+            "family": null,
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "behentrimonium_chloride",
+            "inci": "Behentrimonium Chloride",
+            "family": null,
+            "functions": [
+                "hair_conditioning"
+            ]
+        },
+        {
+            "id": "behenyl_alcohol",
+            "inci": "Behenyl Alcohol",
+            "family": "fatty_alcohol",
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "bentonite",
+            "inci": "Bentonite",
+            "family": null,
+            "functions": [
+                "absorbent"
+            ]
+        },
+        {
+            "id": "benzoyl_peroxide",
+            "inci": "Benzoyl Peroxide",
+            "family": null,
+            "functions": [
+                "antimicrobial"
+            ]
+        },
+        {
+            "id": "benzyl_alcohol",
+            "inci": "Benzyl Alcohol",
+            "family": "fragrance_allergen",
+            "functions": [
+                "preservative",
+                "fragrance"
+            ]
+        },
+        {
+            "id": "benzyl_benzoate",
+            "inci": "Benzyl Benzoate",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "benzyl_salicylate",
+            "inci": "Benzyl Salicylate",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "bronopol",
+            "inci": "2-Bromo-2-Nitropropane-1,3-Diol",
+            "family": "formaldehyde_releaser",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "butylene_glycol",
+            "inci": "Butylene Glycol",
+            "family": null,
+            "functions": [
+                "humectant",
+                "solvent"
+            ]
+        },
+        {
+            "id": "butylparaben",
+            "inci": "Butylparaben",
+            "family": "paraben",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "calcium_carbonate",
+            "inci": "Calcium Carbonate",
+            "family": null,
+            "functions": [
+                "abrasive"
+            ]
+        },
+        {
+            "id": "caprylic_capric_tg",
+            "inci": "Caprylic/Capric Triglyceride",
+            "family": null,
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "caprylyl_glycol",
+            "inci": "Caprylyl Glycol",
+            "family": null,
+            "functions": [
+                "humectant",
+                "preservative_booster"
+            ]
+        },
+        {
+            "id": "carbomer",
+            "inci": "Carbomer",
+            "family": null,
+            "functions": [
+                "thickener"
+            ]
+        },
+        {
+            "id": "cellulose_gum",
+            "inci": "Cellulose Gum",
+            "family": null,
+            "functions": [
+                "thickener"
+            ]
+        },
+        {
+            "id": "centella_asiatica_extract",
+            "inci": "Centella Asiatica Extract",
+            "family": "botanical_extract",
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "ceramide_ap",
+            "inci": "Ceramide AP",
+            "family": "ceramide",
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "ceramide_eop",
+            "inci": "Ceramide EOP",
+            "family": "ceramide",
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "ceramide_np",
+            "inci": "Ceramide NP",
+            "family": "ceramide",
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "ceteareth_20",
+            "inci": "Ceteareth-20",
+            "family": null,
+            "functions": [
+                "emulsifier"
+            ]
+        },
+        {
+            "id": "cetearyl_alcohol",
+            "inci": "Cetearyl Alcohol",
+            "family": "fatty_alcohol",
+            "functions": [
+                "emollient",
+                "emulsifier"
+            ]
+        },
+        {
+            "id": "cetrimonium_chloride",
+            "inci": "Cetrimonium Chloride",
+            "family": null,
+            "functions": [
+                "hair_conditioning"
+            ]
+        },
+        {
+            "id": "cetyl_alcohol",
+            "inci": "Cetyl Alcohol",
+            "family": "fatty_alcohol",
+            "functions": [
+                "emollient",
+                "emulsifier"
+            ]
+        },
+        {
+            "id": "cetylpyridinium_chloride",
+            "inci": "Cetylpyridinium Chloride",
+            "family": null,
+            "functions": [
+                "antigingivitis"
+            ]
+        },
+        {
+            "id": "chlorphenesin",
+            "inci": "Chlorphenesin",
+            "family": null,
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "cinnamal",
+            "inci": "Cinnamal",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "citral",
+            "inci": "Citral",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "citric_acid",
+            "inci": "Citric Acid",
+            "family": null,
+            "functions": [
+                "ph_adjuster"
+            ]
+        },
+        {
+            "id": "citronellol",
+            "inci": "Citronellol",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "cocamidopropyl_betaine",
+            "inci": "Cocamidopropyl Betaine",
+            "family": null,
+            "functions": [
+                "surfactant"
+            ]
+        },
+        {
+            "id": "coco_glucoside",
+            "inci": "Coco-Glucoside",
+            "family": null,
+            "functions": [
+                "surfactant"
+            ]
+        },
+        {
+            "id": "cocoa_butter",
+            "inci": "Theobroma Cacao Seed Butter",
+            "family": null,
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "coconut_oil",
+            "inci": "Cocos Nucifera Oil",
+            "family": null,
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "colloidal_oatmeal",
+            "inci": "Avena Sativa Kernel Flour",
+            "family": null,
+            "functions": [
+                "skin_protectant"
+            ]
+        },
+        {
+            "id": "coumarin",
+            "inci": "Coumarin",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "cyclopentasiloxane",
+            "inci": "Cyclopentasiloxane",
+            "family": "silicone_insoluble",
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "decyl_glucoside",
+            "inci": "Decyl Glucoside",
+            "family": null,
+            "functions": [
+                "surfactant"
+            ]
+        },
+        {
+            "id": "dehydroacetic_acid",
+            "inci": "Dehydroacetic Acid",
+            "family": null,
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "diazolidinyl_urea",
+            "inci": "Diazolidinyl Urea",
+            "family": "formaldehyde_releaser",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "dimethicone",
+            "inci": "Dimethicone",
+            "family": "silicone_insoluble",
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "dimethiconol",
+            "inci": "Dimethiconol",
+            "family": "silicone_insoluble",
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "disodium_edta",
+            "inci": "Disodium EDTA",
+            "family": null,
+            "functions": [
+                "chelator"
+            ]
+        },
+        {
+            "id": "dmdm_hydantoin",
+            "inci": "DMDM Hydantoin",
+            "family": "formaldehyde_releaser",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "ethylhexylglycerin",
+            "inci": "Ethylhexylglycerin",
+            "family": null,
+            "functions": [
+                "preservative_booster"
+            ]
+        },
+        {
+            "id": "ethylparaben",
+            "inci": "Ethylparaben",
+            "family": "paraben",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "eucalyptus_oil",
+            "inci": "Eucalyptus Globulus Leaf Oil",
+            "family": "essential_oil",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "eugenol",
+            "inci": "Eugenol",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "farnesol",
+            "inci": "Farnesol",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "flavor",
+            "inci": "Flavor",
+            "family": null,
+            "functions": [
+                "flavor"
+            ]
+        },
+        {
+            "id": "fragrance",
+            "inci": "Fragrance",
+            "family": "fragrance",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "geraniol",
+            "inci": "Geraniol",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "glycerin",
+            "inci": "Glycerin",
+            "family": null,
+            "functions": [
+                "humectant"
+            ]
+        },
+        {
+            "id": "glyceryl_stearate",
+            "inci": "Glyceryl Stearate",
+            "family": null,
+            "functions": [
+                "emulsifier"
+            ]
+        },
+        {
+            "id": "glycolic_acid",
+            "inci": "Glycolic Acid",
+            "family": null,
+            "functions": [
+                "exfoliant"
+            ]
+        },
+        {
+            "id": "hexanediol",
+            "inci": "1,2-Hexanediol",
+            "family": null,
+            "functions": [
+                "humectant",
+                "preservative_booster"
+            ]
+        },
+        {
+            "id": "hexyl_cinnamal",
+            "inci": "Hexyl Cinnamal",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "homosalate",
+            "inci": "Homosalate",
+            "family": null,
+            "functions": [
+                "uv_filter"
+            ]
+        },
+        {
+            "id": "hyaluronic_acid",
+            "inci": "Hyaluronic Acid",
+            "family": null,
+            "functions": [
+                "humectant"
+            ]
+        },
+        {
+            "id": "hydrated_silica",
+            "inci": "Hydrated Silica",
+            "family": null,
+            "functions": [
+                "abrasive"
+            ]
+        },
+        {
+            "id": "hydrogen_peroxide",
+            "inci": "Hydrogen Peroxide",
+            "family": null,
+            "functions": [
+                "whitening"
+            ]
+        },
+        {
+            "id": "hydrolyzed_keratin",
+            "inci": "Hydrolyzed Keratin",
+            "family": null,
+            "functions": [
+                "hair_conditioning"
+            ]
+        },
+        {
+            "id": "hydroquinone",
+            "inci": "Hydroquinone",
+            "family": null,
+            "functions": [
+                "skin_lightening"
+            ]
+        },
+        {
+            "id": "hydroxycitronellal",
+            "inci": "Hydroxycitronellal",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "hydroxyethylcellulose",
+            "inci": "Hydroxyethylcellulose",
+            "family": null,
+            "functions": [
+                "thickener"
+            ]
+        },
+        {
+            "id": "imidazolidinyl_urea",
+            "inci": "Imidazolidinyl Urea",
+            "family": "formaldehyde_releaser",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "isobutylparaben",
+            "inci": "Isobutylparaben",
+            "family": "paraben",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "isoeugenol",
+            "inci": "Isoeugenol",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "isopropyl_alcohol",
+            "inci": "Isopropyl Alcohol",
+            "family": "drying_alcohol",
+            "functions": [
+                "solvent"
+            ]
+        },
+        {
+            "id": "isopropyl_myristate",
+            "inci": "Isopropyl Myristate",
+            "family": null,
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "isopropyl_palmitate",
+            "inci": "Isopropyl Palmitate",
+            "family": null,
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "isopropylparaben",
+            "inci": "Isopropylparaben",
+            "family": "paraben",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "jojoba_oil",
+            "inci": "Simmondsia Chinensis Seed Oil",
+            "family": null,
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "kaolin",
+            "inci": "Kaolin",
+            "family": null,
+            "functions": [
+                "absorbent"
+            ]
+        },
+        {
+            "id": "ketoconazole",
+            "inci": "Ketoconazole",
+            "family": null,
+            "functions": [
+                "antidandruff"
+            ]
+        },
+        {
+            "id": "kojic_acid",
+            "inci": "Kojic Acid",
+            "family": null,
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "lactic_acid",
+            "inci": "Lactic Acid",
+            "family": null,
+            "functions": [
+                "exfoliant",
+                "ph_adjuster"
+            ]
+        },
+        {
+            "id": "lavender_oil",
+            "inci": "Lavandula Angustifolia Oil",
+            "family": "essential_oil",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "lemon_peel_oil",
+            "inci": "Citrus Limon Peel Oil",
+            "family": "essential_oil",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "limonene",
+            "inci": "Limonene",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "linalool",
+            "inci": "Linalool",
+            "family": "fragrance_allergen",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "madecassoside",
+            "inci": "Madecassoside",
+            "family": null,
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "mandelic_acid",
+            "inci": "Mandelic Acid",
+            "family": null,
+            "functions": [
+                "exfoliant"
+            ]
+        },
+        {
+            "id": "menthol",
+            "inci": "Menthol",
+            "family": null,
+            "functions": [
+                "cooling"
+            ]
+        },
+        {
+            "id": "methylchloroisothiazolinone",
+            "inci": "Methylchloroisothiazolinone",
+            "family": "isothiazolinone",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "methylisothiazolinone",
+            "inci": "Methylisothiazolinone",
+            "family": "isothiazolinone",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "methylparaben",
+            "inci": "Methylparaben",
+            "family": "paraben",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "mica",
+            "inci": "Mica",
+            "family": null,
+            "functions": [
+                "colorant"
+            ]
+        },
+        {
+            "id": "mineral_oil",
+            "inci": "Mineral Oil",
+            "family": null,
+            "functions": [
+                "occlusive"
+            ]
+        },
+        {
+            "id": "niacinamide",
+            "inci": "Niacinamide",
+            "family": null,
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "octinoxate",
+            "inci": "Octinoxate",
+            "family": null,
+            "functions": [
+                "uv_filter"
+            ]
+        },
+        {
+            "id": "octocrylene",
+            "inci": "Octocrylene",
+            "family": null,
+            "functions": [
+                "uv_filter"
+            ]
+        },
+        {
+            "id": "orange_peel_oil",
+            "inci": "Citrus Aurantium Dulcis Peel Oil",
+            "family": "essential_oil",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "oxybenzone",
+            "inci": "Oxybenzone",
+            "family": null,
+            "functions": [
+                "uv_filter"
+            ]
+        },
+        {
+            "id": "panthenol",
+            "inci": "Panthenol",
+            "family": null,
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "peg_100_stearate",
+            "inci": "PEG-100 Stearate",
+            "family": "peg",
+            "functions": [
+                "emulsifier"
+            ]
+        },
+        {
+            "id": "peg_12_dimethicone",
+            "inci": "PEG-12 Dimethicone",
+            "family": "peg",
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "pentylene_glycol",
+            "inci": "Pentylene Glycol",
+            "family": null,
+            "functions": [
+                "humectant"
+            ]
+        },
+        {
+            "id": "peppermint_oil",
+            "inci": "Mentha Piperita Oil",
+            "family": "essential_oil",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "petrolatum",
+            "inci": "Petrolatum",
+            "family": null,
+            "functions": [
+                "occlusive"
+            ]
+        },
+        {
+            "id": "phenoxyethanol",
+            "inci": "Phenoxyethanol",
+            "family": null,
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "piroctone_olamine",
+            "inci": "Piroctone Olamine",
+            "family": null,
+            "functions": [
+                "antidandruff"
+            ]
+        },
+        {
+            "id": "polysorbate_20",
+            "inci": "Polysorbate 20",
+            "family": null,
+            "functions": [
+                "emulsifier"
+            ]
+        },
+        {
+            "id": "polysorbate_60",
+            "inci": "Polysorbate 60",
+            "family": null,
+            "functions": [
+                "emulsifier"
+            ]
+        },
+        {
+            "id": "polysorbate_80",
+            "inci": "Polysorbate 80",
+            "family": null,
+            "functions": [
+                "emulsifier"
+            ]
+        },
+        {
+            "id": "potassium_nitrate",
+            "inci": "Potassium Nitrate",
+            "family": null,
+            "functions": [
+                "desensitizer"
+            ]
+        },
+        {
+            "id": "potassium_sorbate",
+            "inci": "Potassium Sorbate",
+            "family": null,
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "propanediol",
+            "inci": "Propanediol",
+            "family": null,
+            "functions": [
+                "humectant",
+                "solvent"
+            ]
+        },
+        {
+            "id": "propylene_glycol",
+            "inci": "Propylene Glycol",
+            "family": null,
+            "functions": [
+                "humectant",
+                "solvent"
+            ]
+        },
+        {
+            "id": "propylparaben",
+            "inci": "Propylparaben",
+            "family": "paraben",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "quaternium_15",
+            "inci": "Quaternium-15",
+            "family": "formaldehyde_releaser",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "retinal",
+            "inci": "Retinal",
+            "family": "retinoid",
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "retinol",
+            "inci": "Retinol",
+            "family": "retinoid",
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "retinyl_palmitate",
+            "inci": "Retinyl Palmitate",
+            "family": "retinoid",
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "rosemary_oil",
+            "inci": "Rosmarinus Officinalis Leaf Oil",
+            "family": "essential_oil",
+            "functions": [
+                "fragrance"
+            ]
+        },
+        {
+            "id": "salicylic_acid",
+            "inci": "Salicylic Acid",
+            "family": null,
+            "functions": [
+                "exfoliant"
+            ]
+        },
+        {
+            "id": "selenium_sulfide",
+            "inci": "Selenium Sulfide",
+            "family": null,
+            "functions": [
+                "antidandruff"
+            ]
+        },
+        {
+            "id": "shea_butter",
+            "inci": "Butyrospermum Parkii Butter",
+            "family": null,
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "silica",
+            "inci": "Silica",
+            "family": null,
+            "functions": [
+                "absorbent"
+            ]
+        },
+        {
+            "id": "sodium_ascorbyl_phosphate",
+            "inci": "Sodium Ascorbyl Phosphate",
+            "family": null,
+            "functions": [
+                "antioxidant"
+            ]
+        },
+        {
+            "id": "sodium_benzoate",
+            "inci": "Sodium Benzoate",
+            "family": null,
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "sodium_chloride",
+            "inci": "Sodium Chloride",
+            "family": null,
+            "functions": [
+                "thickener"
+            ]
+        },
+        {
+            "id": "sodium_citrate",
+            "inci": "Sodium Citrate",
+            "family": null,
+            "functions": [
+                "ph_adjuster"
+            ]
+        },
+        {
+            "id": "sodium_cocoyl_isethionate",
+            "inci": "Sodium Cocoyl Isethionate",
+            "family": null,
+            "functions": [
+                "surfactant"
+            ]
+        },
+        {
+            "id": "sodium_dehydroacetate",
+            "inci": "Sodium Dehydroacetate",
+            "family": null,
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "sodium_fluoride",
+            "inci": "Sodium Fluoride",
+            "family": "fluoride",
+            "functions": [
+                "anticavity"
+            ]
+        },
+        {
+            "id": "sodium_hyaluronate",
+            "inci": "Sodium Hyaluronate",
+            "family": null,
+            "functions": [
+                "humectant"
+            ]
+        },
+        {
+            "id": "sodium_hydroxide",
+            "inci": "Sodium Hydroxide",
+            "family": null,
+            "functions": [
+                "ph_adjuster"
+            ]
+        },
+        {
+            "id": "sodium_hydroxymethylglycinate",
+            "inci": "Sodium Hydroxymethylglycinate",
+            "family": "formaldehyde_releaser",
+            "functions": [
+                "preservative"
+            ]
+        },
+        {
+            "id": "sodium_laureth_sulfate",
+            "inci": "Sodium Laureth Sulfate",
+            "family": "sulfate_harsh",
+            "functions": [
+                "surfactant"
+            ]
+        },
+        {
+            "id": "sodium_lauroyl_sarcosinate",
+            "inci": "Sodium Lauroyl Sarcosinate",
+            "family": null,
+            "functions": [
+                "surfactant"
+            ]
+        },
+        {
+            "id": "sodium_lauryl_sulfate",
+            "inci": "Sodium Lauryl Sulfate",
+            "family": "sulfate_harsh",
+            "functions": [
+                "surfactant"
+            ]
+        },
+        {
+            "id": "sodium_methyl_cocoyl_taurate",
+            "inci": "Sodium Methyl Cocoyl Taurate",
+            "family": null,
+            "functions": [
+                "surfactant"
+            ]
+        },
+        {
+            "id": "sodium_monofluorophosphate",
+            "inci": "Sodium Monofluorophosphate",
+            "family": "fluoride",
+            "functions": [
+                "anticavity"
+            ]
+        },
+        {
+            "id": "sodium_pca",
+            "inci": "Sodium PCA",
+            "family": null,
+            "functions": [
+                "humectant"
+            ]
+        },
+        {
+            "id": "sodium_polyacrylate",
+            "inci": "Sodium Polyacrylate",
+            "family": null,
+            "functions": [
+                "thickener"
+            ]
+        },
+        {
+            "id": "sodium_saccharin",
+            "inci": "Sodium Saccharin",
+            "family": null,
+            "functions": [
+                "sweetener"
+            ]
+        },
+        {
+            "id": "sorbitol",
+            "inci": "Sorbitol",
+            "family": null,
+            "functions": [
+                "humectant"
+            ]
+        },
+        {
+            "id": "squalane",
+            "inci": "Squalane",
+            "family": null,
+            "functions": [
+                "emollient"
+            ]
+        },
+        {
+            "id": "stannous_fluoride",
+            "inci": "Stannous Fluoride",
+            "family": "fluoride",
+            "functions": [
+                "anticavity",
+                "antigingivitis"
+            ]
+        },
+        {
+            "id": "stearyl_alcohol",
+            "inci": "Stearyl Alcohol",
+            "family": "fatty_alcohol",
+            "functions": [
+                "emollient",
+                "emulsifier"
+            ]
+        },
+        {
+            "id": "talc",
+            "inci": "Talc",
+            "family": null,
+            "functions": [
+                "absorbent"
+            ]
+        },
+        {
+            "id": "tea_tree_oil",
+            "inci": "Melaleuca Alternifolia Leaf Oil",
+            "family": "essential_oil",
+            "functions": [
+                "fragrance",
+                "antimicrobial"
+            ]
+        },
+        {
+            "id": "tetrasodium_edta",
+            "inci": "Tetrasodium EDTA",
+            "family": null,
+            "functions": [
+                "chelator"
+            ]
+        },
+        {
+            "id": "tetrasodium_pyrophosphate",
+            "inci": "Tetrasodium Pyrophosphate",
+            "family": null,
+            "functions": [
+                "tartar_control"
+            ]
+        },
+        {
+            "id": "titanium_dioxide",
+            "inci": "Titanium Dioxide",
+            "family": null,
+            "functions": [
+                "uv_filter",
+                "colorant"
+            ]
+        },
+        {
+            "id": "tocopherol",
+            "inci": "Tocopherol",
+            "family": null,
+            "functions": [
+                "antioxidant"
+            ]
+        },
+        {
+            "id": "tocopheryl_acetate",
+            "inci": "Tocopheryl Acetate",
+            "family": null,
+            "functions": [
+                "antioxidant"
+            ]
+        },
+        {
+            "id": "tranexamic_acid",
+            "inci": "Tranexamic Acid",
+            "family": null,
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "triclosan",
+            "inci": "Triclosan",
+            "family": null,
+            "functions": [
+                "antimicrobial"
+            ]
+        },
+        {
+            "id": "triethanolamine",
+            "inci": "Triethanolamine",
+            "family": null,
+            "functions": [
+                "ph_adjuster"
+            ]
+        },
+        {
+            "id": "urea",
+            "inci": "Urea",
+            "family": null,
+            "functions": [
+                "humectant"
+            ]
+        },
+        {
+            "id": "water",
+            "inci": "Water",
+            "family": null,
+            "functions": [
+                "solvent"
+            ]
+        },
+        {
+            "id": "xanthan_gum",
+            "inci": "Xanthan Gum",
+            "family": null,
+            "functions": [
+                "thickener"
+            ]
+        },
+        {
+            "id": "xylitol",
+            "inci": "Xylitol",
+            "family": null,
+            "functions": [
+                "sweetener"
+            ]
+        },
+        {
+            "id": "zinc_oxide",
+            "inci": "Zinc Oxide",
+            "family": null,
+            "functions": [
+                "uv_filter"
+            ]
+        },
+        {
+            "id": "zinc_pca",
+            "inci": "Zinc PCA",
+            "family": null,
+            "functions": [
+                "skin_conditioning"
+            ]
+        },
+        {
+            "id": "zinc_pyrithione",
+            "inci": "Zinc Pyrithione",
+            "family": null,
+            "functions": [
+                "antidandruff"
+            ]
+        }
+    ],
+    "family_patterns": [
+        {
+            "regex": " extract$",
+            "family": "botanical_extract"
+        },
+        {
+            "regex": "^ceramide ",
+            "family": "ceramide"
+        },
+        {
+            "regex": "^(ci [0-9]{5}|(fd&c|d&c|ext\\. d&c) .+)$",
+            "family": "colorant"
+        },
+        {
+            "regex": "isothiazolinone$",
+            "family": "isothiazolinone"
+        },
+        {
+            "regex": "paraben$",
+            "family": "paraben"
+        },
+        {
+            "regex": "^peg-[0-9]+",
+            "family": "peg"
+        },
+        {
+            "regex": "peptide-[0-9]+$",
+            "family": "peptide"
+        },
+        {
+            "regex": "^polyquaternium-[0-9]+$",
+            "family": "polyquaternium"
+        },
+        {
+            "regex": "^(dimethicone|dimethiconol|amodimethicone|cyclomethicone|cyclopentasiloxane|cyclohexasiloxane|cyclotetrasiloxane)$",
+            "family": "silicone_insoluble"
+        },
+        {
+            "regex": "^(sodium|ammonium|magnesium|tea)[ -]laur(yl|eth) sulfate$",
+            "family": "sulfate_harsh"
+        }
+    ],
+    "preservative_markers": [
+        "phenoxyethanol",
+        "ethylhexylglycerin",
+        "potassium sorbate",
+        "sodium benzoate",
+        "chlorphenesin",
+        "sodium dehydroacetate",
+        "dehydroacetic acid",
+        "methylparaben",
+        "caprylyl glycol",
+        "benzyl alcohol"
+    ]
+}
