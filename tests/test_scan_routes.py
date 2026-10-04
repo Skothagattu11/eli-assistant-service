@@ -105,3 +105,58 @@ async def test_scan_event_rate_limited():
             # 61st should be rate-limited
             r = await client.post("/api/scan/event", json=payload)
             assert r.status_code == 429
+
+
+# ── Verdict / score normalisation + personal care fields (2026-10-04) ───────
+
+from app.api.scan_routes import normalize_score, normalize_verdict  # noqa: E402
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("buy", "GO"), ("okay", "GO"), ("caution", "CAUTION"), ("avoid", "STOP"),
+    ("go", "GO"), ("stop", "STOP"), ("GO", "GO"), ("CAUTION", "CAUTION"),
+    ("unknown", "unknown"), ("not_found", "not_found"), ("weird", None), (None, None),
+])
+def test_normalize_verdict(raw, expected):
+    assert normalize_verdict(raw) == expected
+
+
+def test_normalize_score():
+    assert normalize_score(0.82) == 0.82
+    assert normalize_score(64.5) == 0.645
+    assert normalize_score(None) is None
+
+
+@pytest.mark.asyncio
+async def test_food_event_the_app_actually_sends_is_accepted_and_normalised():
+    """The exact shape that was being 422'd: ProductVerdict name + 0-100 score."""
+    captured = {}
+    def fake_insert(**kw):
+        captured.update(kw)
+        return True
+    with patch("app.services.bq_client.insert_scan_event", side_effect=fake_insert):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post("/api/scan/event", json={
+                "user_id": "user-norm-1", "scan_method": "barcode", "scan_purpose": "shop",
+                "session_scan_index": 1, "verdict": "buy", "personalized_score": 78.0,
+            })
+    assert resp.status_code == 202
+    assert captured["verdict"] == "GO" and captured["personalized_score"] == 0.78
+    assert captured["domain"] == "food"
+
+
+@pytest.mark.asyncio
+async def test_personal_care_event_fields_pass_through():
+    captured = {}
+    with patch("app.services.bq_client.insert_scan_event", side_effect=lambda **kw: captured.update(kw) or True):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post("/api/scan/event", json={
+                "user_id": "user-norm-2", "scan_method": "image_label", "scan_purpose": "log",
+                "session_scan_index": 2, "verdict": "go", "personalized_score": 0.9,
+                "domain": "personal_care", "ruleset_version": 2, "coverage": 0.85,
+                "unknown_count": 1, "pc_category": "face_leave_on", "result_source": "obf",
+            })
+    assert resp.status_code == 202
+    assert captured["domain"] == "personal_care" and captured["ruleset_version"] == 2
+    assert captured["coverage"] == 0.85 and captured["unknown_count"] == 1
+    assert captured["pc_category"] == "face_leave_on" and captured["verdict"] == "GO"

@@ -53,10 +53,48 @@ class ScanEventRequest(BaseModel):
     food_name: Optional[str]        = Field(None, max_length=200)
     brand_name: Optional[str]       = Field(None, max_length=100)
     result_source: Optional[str]    = Field(None, max_length=32)
-    verdict: Optional[str]          = Field(None, pattern="^(GO|CAUTION|STOP|unknown|not_found)$")
-    personalized_score: Optional[float] = Field(None, ge=0.0, le=1.0)
+    # Accepted loosely and normalised below. The strict pattern this replaced
+    # (GO|CAUTION|STOP|unknown|not_found) rejected every successful food scan:
+    # the app sends ProductVerdict names (buy/okay/caution/avoid) and a 0-100
+    # score, so only misses ever reached BigQuery (0 buy/okay/avoid rows in the
+    # 60 days to 2026-10-04). Normalising here fixes builds already installed.
+    verdict: Optional[str]          = Field(None, max_length=16)
+    personalized_score: Optional[float] = Field(None, ge=0.0, le=100.0)
     action_taken: Optional[str]     = Field(None, pattern="^(logged|added_to_list|dismissed|snap_label)$")
     app_version: Optional[str]      = Field(None, max_length=20)
+
+    # Personal care (spec §11). All optional: older builds omit them.
+    domain: Optional[str]           = Field(None, pattern="^(food|personal_care)$")
+    ruleset_version: Optional[int]  = Field(None, ge=1)
+    coverage: Optional[float]       = Field(None, ge=0.0, le=1.0)
+    unknown_count: Optional[int]    = Field(None, ge=0, le=500)
+    pc_category: Optional[str]      = Field(None, max_length=24)
+
+
+# Every verdict vocabulary the app has sent → the one BigQuery documents.
+_VERDICTS = {
+    "go": "GO", "buy": "GO", "okay": "GO",
+    "caution": "CAUTION",
+    "stop": "STOP", "avoid": "STOP",
+    "unknown": "unknown", "not_found": "not_found",
+}
+
+
+def normalize_verdict(v: Optional[str]) -> Optional[str]:
+    """Canonical verdict, or None for anything unrecognised (logged, not rejected)."""
+    if v is None:
+        return None
+    out = _VERDICTS.get(v.strip().lower())
+    if out is None:
+        logger.warning("scan_event_unknown_verdict", verdict=v)
+    return out
+
+
+def normalize_score(s: Optional[float]) -> Optional[float]:
+    """0-1. The food scorer reports 0-100; anything above 1 is read as a percentage."""
+    if s is None:
+        return None
+    return round(s / 100.0, 4) if s > 1.0 else s
 
 
 # ── Endpoint ───────────────────────────────────────────────────────────────
@@ -82,10 +120,15 @@ async def record_scan_event(body: ScanEventRequest):
         food_name=body.food_name,
         brand_name=body.brand_name,
         result_source=body.result_source,
-        verdict=body.verdict,
-        personalized_score=body.personalized_score,
+        verdict=normalize_verdict(body.verdict),
+        personalized_score=normalize_score(body.personalized_score),
         action_taken=body.action_taken,
         app_version=body.app_version,
+        domain=body.domain or "food",
+        ruleset_version=body.ruleset_version,
+        coverage=body.coverage,
+        unknown_count=body.unknown_count,
+        pc_category=body.pc_category,
     )
 
     if not ok:

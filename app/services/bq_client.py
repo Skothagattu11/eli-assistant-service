@@ -39,6 +39,11 @@ def insert_scan_event(
     personalized_score: float | None = None,
     action_taken: str | None = None,
     app_version: str | None = None,
+    domain: str = "food",
+    ruleset_version: int | None = None,
+    coverage: float | None = None,
+    unknown_count: int | None = None,
+    pc_category: str | None = None,
 ) -> bool:
     """Insert one scan event row via BigQuery streaming insert.
 
@@ -63,6 +68,12 @@ def insert_scan_event(
         "personalized_score": personalized_score,
         "action_taken": action_taken,
         "app_version": app_version,
+        # Personal care analytics (spec §11) — non-personal, always recorded.
+        "domain": domain,
+        "ruleset_version": ruleset_version,
+        "coverage": coverage,
+        "unknown_count": unknown_count,
+        "pc_category": pc_category,
     }
 
     table_id = f"{settings.GCP_PROJECT}.{settings.BQ_DATASET}.{settings.BQ_TABLE}"
