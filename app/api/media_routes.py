@@ -596,6 +596,9 @@ async def scan_ingredients(
 async def extract_label(
     user_id: str = Form(...),
     image: UploadFile = File(...),
+    # The barcode the user scanned just before (a miss everywhere). Lets a
+    # cosmetic read be cached against it even when the photo shows no code.
+    barcode: Optional[str] = Form(None),
 ):
     """Extract printed facts from a product label. No judgement, no verdict.
 
@@ -688,11 +691,12 @@ async def extract_label(
     if domain == "personal_care":
         # Same call, so a cosmetic photographed from the food scanner costs
         # nothing extra: the app scores it as personal care from this block.
-        out["personal_care"] = await _personal_care_block(parsed, pc_category, legible)
+        out["personal_care"] = await _personal_care_block(parsed, pc_category, legible, barcode)
     return out
 
 
-async def _personal_care_block(facts: dict, category: Optional[str], legible: bool) -> dict:
+async def _personal_care_block(facts: dict, category: Optional[str], legible: bool,
+                               scanned_barcode: Optional[str] = None) -> dict:
     """Shape a label read of a cosmetic like /api/personal-care/extract does,
     and cache it in pc_products (never in foods)."""
     from app.services import pc_products  # local: keeps media_routes import-light
@@ -711,7 +715,7 @@ async def _personal_care_block(facts: dict, category: Optional[str], legible: bo
         "match": None,
         "saved": False,
     }
-    barcode = pc_products.valid_barcode(facts.get("barcode_digits"))
+    barcode = pc_products.valid_barcode(facts.get("barcode_digits")) or pc_products.valid_barcode(scanned_barcode)
     if usable and barcode and legible:
         block["saved"] = await asyncio.to_thread(
             pc_products.write_back, barcode, name, brand, category, text, toks, "gemini")

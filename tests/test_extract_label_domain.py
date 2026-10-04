@@ -82,3 +82,13 @@ async def test_food_label_is_unchanged(monkeypatch, db):
     assert body["domain"] == "food" and "personal_care" not in body
     assert body["facts"]["calories"] == 190
     db.rpc.assert_not_called()
+
+
+async def test_scanned_barcode_is_used_when_photo_shows_none(monkeypatch, db):
+    _gemini(monkeypatch, {"domain": "personal_care", "ingredients_legible": True, "barcode_digits": None,
+                          "ingredients_text": "Water, Glycerin, Niacinamide, Phenoxyethanol"})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post("/api/media/extract-label", data={"user_id": "u", "barcode": "0123456789012"},
+                         files={"image": ("l.jpg", b"jpeg", "image/jpeg")})
+    assert r.json()["personal_care"]["saved"] is True
+    assert db.rpc.call_args.args[1]["p_barcode"] == "0123456789012"
