@@ -18,7 +18,6 @@ Dart's RegExp also supports.
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass
 from typing import Optional
 
@@ -33,6 +32,18 @@ _INACTIVE = re.compile(r"\binactive ingredients?\s*:", re.I)
 _TRACE = re.compile(r"(\bmay contain\b\s*:?|\[\s*\+\s*/\s*-\s*\]|\(\s*\+\s*/\s*-\s*\)|\+\s*/\s*-)", re.I)
 
 _PCT = re.compile(r"\(?\s*(\d+(?:[.,]\d+)?)\s*%\s*\)?")
+
+# Explicit fold table rather than unicodedata NFKD: Dart has no built-in
+# Unicode normalization, and the two normalizers must agree exactly. Keep this
+# table identical to _fold in pc_normalizer.dart. Applied after lowercasing.
+_FOLD = {
+    **{c: "a" for c in "àáâãäå"}, "ç": "c", **{c: "e" for c in "èéêë"},
+    **{c: "i" for c in "ìíîï"}, "ñ": "n", **{c: "o" for c in "òóôõöø"},
+    **{c: "u" for c in "ùúûü"}, "ý": "y", "ÿ": "y",
+    "œ": "oe", "æ": "ae", "ß": "ss",
+    "’": "'", "‘": "'", " ": " ",
+    "–": "-", "—": "-", "−": "-",
+}
 
 # Characters that are packaging noise, not part of a name.
 _EDGE_PUNCT = " .*†‡:;,·•-[]{}"
@@ -64,15 +75,12 @@ class ResolvedIngredient:
 def normalize_name(name: str) -> str:
     """Canonical comparable form of one ingredient name.
 
-    lowercase, accents stripped, curly quotes straightened, whitespace
-    collapsed, packaging punctuation trimmed from both ends. Inner punctuation
-    (slashes, parentheses, hyphens, commas in "1,2-hexanediol") is kept because
-    it is part of real INCI names.
+    lowercase, accents folded (see _FOLD), curly quotes, dashes and nbsp
+    straightened, whitespace collapsed, packaging punctuation trimmed from both
+    ends. Inner punctuation (slashes, parentheses, hyphens, commas in
+    "1,2-hexanediol") is kept because it is part of real INCI names.
     """
-    s = unicodedata.normalize("NFKD", name)
-    s = "".join(c for c in s if not unicodedata.combining(c))
-    s = s.replace("’", "'").replace("‘", "'").replace(" ", " ")
-    s = s.lower()
+    s = "".join(_FOLD.get(c, c) for c in name.lower())
     s = re.sub(r"\s+", " ", s)
     s = s.strip(_EDGE_PUNCT)
     # A dangling "(" or ")" left behind by percentage removal.

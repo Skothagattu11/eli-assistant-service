@@ -5,106 +5,507 @@
       "name": "slash variants, header, trailing period",
       "input": "Ingredients: Aqua/Water/Eau, Glycerin, Alcohol Denat., Niacinamide.",
       "expected": [
-        ["aqua/water/eau", 1, null, false, false, "water", null],
-        ["glycerin", 2, null, false, false, "glycerin", null],
-        ["alcohol denat", 3, null, false, false, "alcohol_denat", "drying_alcohol"],
-        ["niacinamide", 4, null, false, false, "niacinamide", null]
+        [
+          "aqua/water/eau",
+          1,
+          null,
+          false,
+          false,
+          "water",
+          null
+        ],
+        [
+          "glycerin",
+          2,
+          null,
+          false,
+          false,
+          "glycerin",
+          null
+        ],
+        [
+          "alcohol denat",
+          3,
+          null,
+          false,
+          false,
+          "alcohol_denat",
+          "drying_alcohol"
+        ],
+        [
+          "niacinamide",
+          4,
+          null,
+          false,
+          false,
+          "niacinamide",
+          null
+        ]
       ]
     },
     {
       "name": "slash inside a real INCI name stays whole",
       "input": "Caprylic/Capric Triglyceride, Acrylates/C10-30 Alkyl Acrylate Crosspolymer",
       "expected": [
-        ["caprylic/capric triglyceride", 1, null, false, false, "caprylic_capric_tg", null],
-        ["acrylates/c10-30 alkyl acrylate crosspolymer", 2, null, false, false, "acrylates_crosspolymer", null]
+        [
+          "caprylic/capric triglyceride",
+          1,
+          null,
+          false,
+          false,
+          "caprylic_capric_tg",
+          null
+        ],
+        [
+          "acrylates/c10-30 alkyl acrylate crosspolymer",
+          2,
+          null,
+          false,
+          false,
+          "acrylates_crosspolymer",
+          null
+        ]
       ]
     },
     {
       "name": "commas between digits do not split",
       "input": "Water, 1,2-Hexanediol, 2-Bromo-2-Nitropropane-1,3-Diol",
       "expected": [
-        ["water", 1, null, false, false, "water", null],
-        ["1,2-hexanediol", 2, null, false, false, "hexanediol", null],
-        ["2-bromo-2-nitropropane-1,3-diol", 3, null, false, false, "bronopol", "formaldehyde_releaser"]
+        [
+          "water",
+          1,
+          null,
+          false,
+          false,
+          "water",
+          null
+        ],
+        [
+          "1,2-hexanediol",
+          2,
+          null,
+          false,
+          false,
+          "hexanediol",
+          null
+        ],
+        [
+          "2-bromo-2-nitropropane-1,3-diol",
+          3,
+          null,
+          false,
+          false,
+          "bronopol",
+          "formaldehyde_releaser"
+        ]
       ]
     },
     {
       "name": "percentages captured and stripped",
       "input": "Water, Niacinamide 10%, Zinc PCA (1%), Salicylic Acid 0.5 %",
       "expected": [
-        ["water", 1, null, false, false, "water", null],
-        ["niacinamide", 2, 10.0, false, false, "niacinamide", null],
-        ["zinc pca", 3, 1.0, false, false, "zinc_pca", null],
-        ["salicylic acid", 4, 0.5, false, false, "salicylic_acid", null]
+        [
+          "water",
+          1,
+          null,
+          false,
+          false,
+          "water",
+          null
+        ],
+        [
+          "niacinamide",
+          2,
+          10.0,
+          false,
+          false,
+          "niacinamide",
+          null
+        ],
+        [
+          "zinc pca",
+          3,
+          1.0,
+          false,
+          false,
+          "zinc_pca",
+          null
+        ],
+        [
+          "salicylic acid",
+          4,
+          0.5,
+          false,
+          false,
+          "salicylic_acid",
+          null
+        ]
       ]
     },
     {
       "name": "parenthetical common names and comma inside parentheses",
       "input": "Butyrospermum Parkii (Shea) Butter, Fragrance (Parfum), Cocos Nucifera (Coconut) Oil",
       "expected": [
-        ["butyrospermum parkii (shea) butter", 1, null, false, false, "shea_butter", null],
-        ["fragrance (parfum)", 2, null, false, false, "fragrance", "fragrance"],
-        ["cocos nucifera (coconut) oil", 3, null, false, false, "coconut_oil", null]
+        [
+          "butyrospermum parkii (shea) butter",
+          1,
+          null,
+          false,
+          false,
+          "shea_butter",
+          null
+        ],
+        [
+          "fragrance (parfum)",
+          2,
+          null,
+          false,
+          false,
+          "fragrance",
+          "fragrance"
+        ],
+        [
+          "cocos nucifera (coconut) oil",
+          3,
+          null,
+          false,
+          false,
+          "coconut_oil",
+          null
+        ]
       ]
     },
     {
       "name": "may-contain tail is trace",
       "input": "Talc, Mica, Dimethicone. May Contain: CI 77891, CI 77491, Red 40 Lake",
       "expected": [
-        ["talc", 1, null, false, false, "talc", null],
-        ["mica", 2, null, false, false, "mica", null],
-        ["dimethicone", 3, null, false, false, "dimethicone", "silicone_insoluble"],
-        ["ci 77891", 4, null, true, false, "titanium_dioxide", null],
-        ["ci 77491", 5, null, true, false, null, "colorant"],
-        ["red 40 lake", 6, null, true, false, null, null]
+        [
+          "talc",
+          1,
+          null,
+          false,
+          false,
+          "talc",
+          null
+        ],
+        [
+          "mica",
+          2,
+          null,
+          false,
+          false,
+          "mica",
+          null
+        ],
+        [
+          "dimethicone",
+          3,
+          null,
+          false,
+          false,
+          "dimethicone",
+          "silicone_insoluble"
+        ],
+        [
+          "ci 77891",
+          4,
+          null,
+          true,
+          false,
+          "titanium_dioxide",
+          null
+        ],
+        [
+          "ci 77491",
+          5,
+          null,
+          true,
+          false,
+          null,
+          "colorant"
+        ],
+        [
+          "red 40 lake",
+          6,
+          null,
+          true,
+          false,
+          null,
+          null
+        ]
       ]
     },
     {
       "name": "[+/-] tail is trace",
       "input": "Isododecane, Cera Alba [+/- CI 77499, CI 77891]",
       "expected": [
-        ["isododecane", 1, null, false, false, null, null],
-        ["cera alba", 2, null, false, false, null, null],
-        ["ci 77499", 3, null, true, false, null, "colorant"],
-        ["ci 77891", 4, null, true, false, "titanium_dioxide", null]
+        [
+          "isododecane",
+          1,
+          null,
+          false,
+          false,
+          null,
+          null
+        ],
+        [
+          "cera alba",
+          2,
+          null,
+          false,
+          false,
+          null,
+          null
+        ],
+        [
+          "ci 77499",
+          3,
+          null,
+          true,
+          false,
+          null,
+          "colorant"
+        ],
+        [
+          "ci 77891",
+          4,
+          null,
+          true,
+          false,
+          "titanium_dioxide",
+          null
+        ]
       ]
     },
     {
       "name": "drug facts panel: actives first, flagged",
       "input": "Active ingredients: Zinc Oxide 9.4%, Octinoxate 7.5%. Inactive ingredients: Water, Glycerin, Phenoxyethanol",
       "expected": [
-        ["zinc oxide", 1, 9.4, false, true, "zinc_oxide", null],
-        ["octinoxate", 2, 7.5, false, true, "octinoxate", null],
-        ["water", 3, null, false, false, "water", null],
-        ["glycerin", 4, null, false, false, "glycerin", null],
-        ["phenoxyethanol", 5, null, false, false, "phenoxyethanol", null]
+        [
+          "zinc oxide",
+          1,
+          9.4,
+          false,
+          true,
+          "zinc_oxide",
+          null
+        ],
+        [
+          "octinoxate",
+          2,
+          7.5,
+          false,
+          true,
+          "octinoxate",
+          null
+        ],
+        [
+          "water",
+          3,
+          null,
+          false,
+          false,
+          "water",
+          null
+        ],
+        [
+          "glycerin",
+          4,
+          null,
+          false,
+          false,
+          "glycerin",
+          null
+        ],
+        [
+          "phenoxyethanol",
+          5,
+          null,
+          false,
+          false,
+          "phenoxyethanol",
+          null
+        ]
       ]
     },
     {
       "name": "family patterns for unknown names; own family beats pattern",
       "input": "Sodium Laureth Sulfate, Propylparaben, Hexylparaben, PEG-12 Dimethicone, PEG-40 Hydrogenated Castor Oil, Ceramide NG, Palmitoyl Tripeptide-1, Polyquaternium-7, Camellia Sinensis Leaf Extract",
       "expected": [
-        ["sodium laureth sulfate", 1, null, false, false, "sodium_laureth_sulfate", "sulfate_harsh"],
-        ["propylparaben", 2, null, false, false, "propylparaben", "paraben"],
-        ["hexylparaben", 3, null, false, false, null, "paraben"],
-        ["peg-12 dimethicone", 4, null, false, false, "peg_12_dimethicone", "peg"],
-        ["peg-40 hydrogenated castor oil", 5, null, false, false, null, "peg"],
-        ["ceramide ng", 6, null, false, false, null, "ceramide"],
-        ["palmitoyl tripeptide-1", 7, null, false, false, null, "peptide"],
-        ["polyquaternium-7", 8, null, false, false, null, "polyquaternium"],
-        ["camellia sinensis leaf extract", 9, null, false, false, null, "botanical_extract"]
+        [
+          "sodium laureth sulfate",
+          1,
+          null,
+          false,
+          false,
+          "sodium_laureth_sulfate",
+          "sulfate_harsh"
+        ],
+        [
+          "propylparaben",
+          2,
+          null,
+          false,
+          false,
+          "propylparaben",
+          "paraben"
+        ],
+        [
+          "hexylparaben",
+          3,
+          null,
+          false,
+          false,
+          null,
+          "paraben"
+        ],
+        [
+          "peg-12 dimethicone",
+          4,
+          null,
+          false,
+          false,
+          "peg_12_dimethicone",
+          "peg"
+        ],
+        [
+          "peg-40 hydrogenated castor oil",
+          5,
+          null,
+          false,
+          false,
+          null,
+          "peg"
+        ],
+        [
+          "ceramide ng",
+          6,
+          null,
+          false,
+          false,
+          null,
+          "ceramide"
+        ],
+        [
+          "palmitoyl tripeptide-1",
+          7,
+          null,
+          false,
+          false,
+          null,
+          "peptide"
+        ],
+        [
+          "polyquaternium-7",
+          8,
+          null,
+          false,
+          false,
+          null,
+          "polyquaternium"
+        ],
+        [
+          "camellia sinensis leaf extract",
+          9,
+          null,
+          false,
+          false,
+          null,
+          "botanical_extract"
+        ]
       ]
     },
     {
       "name": "aliases, accents, casing, duplicates, semicolons, newlines",
       "input": "AQUA; Glycérine;\nParfum; Vitamin E;   Glycerin ; Bakuchiol*",
       "expected": [
-        ["aqua", 1, null, false, false, "water", null],
-        ["glycerine", 2, null, false, false, "glycerin", null],
-        ["parfum", 3, null, false, false, "fragrance", "fragrance"],
-        ["vitamin e", 4, null, false, false, "tocopherol", null],
-        ["glycerin", 5, null, false, false, "glycerin", null],
-        ["bakuchiol", 6, null, false, false, null, null]
+        [
+          "aqua",
+          1,
+          null,
+          false,
+          false,
+          "water",
+          null
+        ],
+        [
+          "glycerine",
+          2,
+          null,
+          false,
+          false,
+          "glycerin",
+          null
+        ],
+        [
+          "parfum",
+          3,
+          null,
+          false,
+          false,
+          "fragrance",
+          "fragrance"
+        ],
+        [
+          "vitamin e",
+          4,
+          null,
+          false,
+          false,
+          "tocopherol",
+          null
+        ],
+        [
+          "glycerin",
+          5,
+          null,
+          false,
+          false,
+          "glycerin",
+          null
+        ],
+        [
+          "bakuchiol",
+          6,
+          null,
+          false,
+          false,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "name": "OCR en dash, non-breaking space, ligature letters",
+      "input": "PEG–12 Dimethicone, Ceramide NP, Glycérine",
+      "expected": [
+        [
+          "peg-12 dimethicone",
+          1,
+          null,
+          false,
+          false,
+          "peg_12_dimethicone",
+          "peg"
+        ],
+        [
+          "ceramide np",
+          2,
+          null,
+          false,
+          false,
+          "ceramide_np",
+          "ceramide"
+        ],
+        [
+          "glycerine",
+          3,
+          null,
+          false,
+          false,
+          "glycerin",
+          null
+        ]
       ]
     },
     {
