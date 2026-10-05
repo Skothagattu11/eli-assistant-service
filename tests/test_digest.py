@@ -832,8 +832,12 @@ class TestTheClock:
 class TestCoachProtocols:
     POSTURE = {"name": "Posture Reset", "week": 1, "weeksTotal": 4,
                "tasks": [{"name": "Posture Reset"}]}
+    # The shape the DEPLOYED endpoint actually returns: two tasks, not one
+    # comma-joined name. An earlier version of this test guessed the latter, and
+    # the trimming rule got written for a case that does not exist in the data.
     STRENGTH = {"name": "Strength Foundation", "week": 1, "weeksTotal": 4,
-                "tasks": [{"name": "Strength Foundation 4-Week, Day A"}]}
+                "tasks": [{"name": "Strength Foundation 4-Week"},
+                          {"name": "Day A"}]}
     RESTING = {"name": "Fiber Maxing", "week": 2, "weeksTotal": 4, "tasks": []}
 
     def test_a_protocol_with_nothing_due_today_is_absent(self):
@@ -852,13 +856,28 @@ class TestCoachProtocols:
 
         assert coach_bullets([self.POSTURE]) == ["Posture Reset (week 1 of 4)"]
 
-    def test_a_session_that_contains_its_protocol_name_is_trimmed(self):
-        """"Strength Foundation 4-Week, Day A" keeps the part that identifies the
-        session and drops the block descriptor the title already implies."""
+    def test_a_block_descriptor_task_is_dropped_and_the_session_kept(self):
+        """Live Monday for Strength Foundation is TWO tasks: "Strength Foundation
+        4-Week" and "Day A". The first is the protocol name plus a block
+        descriptor, and "4-Week" beside "(week 1 of 4)" is the same fact twice in
+        worse words. "Day A" is the part that says which session."""
         from app.services.digest import coach_bullets
 
         assert coach_bullets([self.STRENGTH]) == \
             ["Strength Foundation — Day A (week 1 of 4)"]
+
+    @pytest.mark.parametrize("task,expected", [
+        ("Strength Foundation 4-Week", ""),
+        ("Strength Foundation Week 2", ""),
+        ("Strength Foundation Block 1", ""),
+        ("Strength Foundation", ""),
+        ("Day A", "Day A"),
+        ("Strength Foundation, Day 3", "Day 3"),
+    ])
+    def test_the_label_rules(self, task, expected):
+        from app.services.digest import _session_label
+
+        assert _session_label(task, "Strength Foundation") == expected
 
     def test_a_session_with_its_own_name_is_kept_whole(self):
         from app.services.digest import coach_bullets

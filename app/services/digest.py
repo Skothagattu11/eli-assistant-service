@@ -33,6 +33,7 @@ fixed schedule takes over.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -509,24 +510,45 @@ def today_bullets(*, protocol_name: str = "", task_count: int = 0,
     return out
 
 
+#: A label that only says which block of the protocol this is. "4-Week" beside
+#: "Strength Foundation (week 1 of 4)" repeats the week counter in worse words.
+_BLOCK_DESCRIPTOR = re.compile(r"^(?:\d+\s*-?\s*week|week\s*\d+|block\s*\d+|"
+                               r"phase\s*\d+)s?$", re.I)
+
+
 def _session_label(task: str, protocol: str) -> str:
     """Today's session, with the protocol's own name taken back out of it.
 
-    Live data: Posture Reset's Monday task is called "Posture Reset", and Strength
-    Foundation's is "Strength Foundation 4-Week, Day A". Printed beside the
-    protocol name those give "Posture Reset — Posture Reset" and "Strength
-    Foundation — Strength Foundation 4-Week, Day A", which read as bugs.
+    Live data, from the deployed endpoint rather than from a guess: Posture Reset's
+    Monday task is called "Posture Reset", and Strength Foundation's Monday is TWO
+    tasks — "Strength Foundation 4-Week" and "Day A". Printed as they come those
+    give "Posture Reset — Posture Reset" and "Strength Foundation — Strength
+    Foundation 4-Week, Day A", both of which read as bugs.
 
-    An exact match drops to nothing. A label that merely CONTAINS the protocol
-    name keeps its last comma-separated part, which is the part that identifies
-    the session — "Day A" — and discards the block descriptor the protocol title
-    already implies.
+    So the protocol name is stripped as a prefix, and what remains is dropped when
+    it is only a block descriptor — "4-Week" next to "(week 1 of 4)" is the same
+    fact twice, in worse words. "Day A" survives, because that is the part that
+    says which session.
+
+    Returns "" for a label that carries nothing of its own; the caller drops those.
     """
-    t, p = task.strip(), (protocol or "").strip()
-    if not p or not t:
+    t, p = (task or "").strip(), (protocol or "").strip()
+    if not t:
+        return ""
+    if not p:
         return t
+
     if t.lower() == p.lower():
         return ""
+
+    if t.lower().startswith(p.lower()):
+        rest = t[len(p):].strip(" -–—,:·").strip()
+        if not rest or _BLOCK_DESCRIPTOR.match(rest):
+            return ""
+        return rest
+
+    # Contains it but does not lead with it: keep the part after the last comma,
+    # which is where a "<protocol>, <session>" shape puts the session.
     if p.lower() in t.lower() and "," in t:
         return t.rsplit(",", 1)[-1].strip()
     return t
