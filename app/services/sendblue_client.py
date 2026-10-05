@@ -39,6 +39,7 @@ import httpx
 import structlog
 
 from app.core.config import settings
+from app.services.plain_text import to_plain
 
 logger = structlog.get_logger(__name__)
 
@@ -79,7 +80,15 @@ class SendblueClient:
             logger.error("sendblue.bad_number", number_len=len(number))
             return {}
 
-        payload = {"number": number, "content": text}
+        # iMessage has no markdown renderer: whatever is in this string is drawn
+        # literally. Two of the three paths that reach here go through a model,
+        # and 15 of 56 assistant turns in production history carried markdown —
+        # "**Action Steps:**" arrives with the asterisks showing.
+        #
+        # The prompts also ask for plain text, which is the better half of the
+        # fix. This is the half that holds when a model regresses, because the
+        # failure is silent: nothing errors, the member just reads asterisks.
+        payload = {"number": number, "content": to_plain(text)}
         if self._from:
             payload["from_number"] = self._from
         if getattr(settings, "SENDBLUE_STATUS_CALLBACK", ""):

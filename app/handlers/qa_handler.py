@@ -36,7 +36,15 @@ Available catalog deep links — use these when relevant:
   sports: running, pickleball, tennis, general_fitness
 - Injury prevention: entropy://prehab/{sport}
 
-No emoji. Write like a knowledgeable coach."""
+No emoji. Write like a knowledgeable coach.
+
+NO MARKDOWN. Every surface that shows this draws it exactly as written — iMessage
+has no renderer, and neither does the app's chat. **Action Steps:** arrives with
+the asterisks showing, and so do ## headings, `backticks` and [links](url). This
+matters most in mode 2 and mode 3, where the content is list-shaped and markdown
+is the habit: start a list line with a • instead, never a hyphen or an asterisk,
+and write headings as a plain line ending in a colon. Put a URL or a deep link on
+its own line, bare."""
 
 
 def _build_context_block(ctx: UserContext) -> str:
