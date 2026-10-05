@@ -585,6 +585,27 @@ async def _morning_extras(user_id: str, day: str, ctx) -> dict:
     except Exception as e:  # noqa: BLE001
         logger.info("digest.classes_failed", error=str(e)[:120])
 
+    # When today's sun is worth going out in, for this member's skin.
+    #
+    # The only time-sensitive thing in the message: everything else can be acted
+    # on whenever. The computation already existed inside the cron that fires the
+    # vitamin D push, where the member reading their day in full could not see it.
+    #
+    # An unavailable window is NOT an error — no saved location, no UV data, or a
+    # February day where no hour clears the threshold. digest.sun_bullet decides
+    # which of those is worth a line, so the whole payload is passed through.
+    try:
+        base = settings.PERSONALIZATION_API_URL.rstrip("/")
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.get(f"{base}/api/v1/vitamin-d/best-window/{user_id}",
+                            headers=get_p_headers())
+        if r.status_code == 200:
+            extras["sun"] = r.json()
+        else:
+            logger.info("digest.sun_unavailable", status=r.status_code)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("digest.sun_failed", error=str(e)[:160])
+
     # Today's plan, already in hand from the context fetch above.
     extras["protocol_name"] = getattr(ctx, "protocol_name", "") or ""
     tasks = getattr(ctx, "tasks", None) or []
@@ -973,6 +994,13 @@ async def _run_reminders():
                     sleep_hours=ctx.sleep_duration_hours,
                     weight_logged=day.get("weight_kg") is not None,
                     link=link, reminders=mine,
+                    # `mine` is what this digest DELIVERS; `agenda` is everything
+                    # due today, for the preview. With a 45-minute fold window
+                    # `mine` is only the reminders around breakfast, so the one
+                    # message that reads as the day's agenda had no agenda in it —
+                    # a 09:00 supplement and a 21:00 magnesium were both invisible
+                    # at 07:00. The standalone sends are unchanged.
+                    agenda=all_reminders,
                     **await _morning_extras(user_id, today, ctx),
                 )
             elif due_name == "afternoon":

@@ -193,11 +193,18 @@ async def preview(user_id: str, day: str, show_reminders: bool) -> None:
     print(f"    tasks / minutes       {len(getattr(ctx, 'tasks', []) or [])} / {total_min}")
     print(f"    active reminders      {len(reminders)}")
 
+    sun = await _sun_window(user_id)
+    print(f"    sun window            {sun}")
+
     text = digest.build_morning(
         sleep_hours=getattr(ctx, "sleep_duration_hours", None),
         weight_logged=today_log.get("weight_kg") is not None,
         link="https://entropylifestyle.com/m#<code>",
         reminders=reminders,
+        # Everything due today, which is what the Today section previews. The
+        # scheduler passes the same list.
+        agenda=reminders,
+        sun=sun,
         readiness=readiness,
         petals=petals,
         yesterday=yesterday_log,
@@ -213,22 +220,53 @@ async def preview(user_id: str, day: str, show_reminders: bool) -> None:
     else:
         for line in text.split("\n"):
             print(f"    | {line}")
-        prose = [l for l in text.split("\n") if not l.startswith("http")]
-        print(f"\n    {len(prose)} prose line(s)"
-              f"{'  <-- OVER the 4-line ceiling' if len(prose) > 4 else ''}")
+        prose = [l for l in text.split("\n") if l and not l.startswith("http")]
+        sections = [t for t in ("Yesterday", "Today", "Not logged yet")
+                    if f"\n{t}\n" in text]
+        print(f"\n    {len(prose)} line(s), sections: "
+              f"{', '.join(sections) or 'none'}"
+              f"{'  <-- unexpectedly long' if len(prose) > 20 else ''}")
 
     print("\n  WHAT WAS DROPPED, AND WHY")
     if not digest.readiness_line(readiness, petals):
         why = ("confidence is 'none' — no score could be computed, so the text asks "
                "for sleep instead" if readiness else "no vitals snapshot")
         print(f"    readiness         {why}")
-    if not digest.yesterday_line(yesterday_log, classes):
+    if not digest.yesterday_bullets(yesterday_log, classes):
         print( "    yesterday         nothing logged; a recap of nothing is a scolding")
-    if not digest.today_line(protocol_name=getattr(ctx, 'protocol_name', '') or '',
-                             task_count=len(getattr(ctx, 'tasks', []) or [])):
-        print( "    today             no protocol and no tasks")
-    if reminders:
-        print( "    the steer         a reminder is carrying the last line instead")
+        print( "                      (the backfill offer appears under 'Not logged yet')")
+    if not digest.today_bullets(
+            protocol_name=getattr(ctx, 'protocol_name', '') or '',
+            task_count=len(getattr(ctx, 'tasks', []) or []),
+            reminders=reminders, sun=sun):
+        print( "    today             no protocol, no tasks, no reminders, no sun window")
+    if not digest.sun_bullet(sun):
+        why = {"no_location": "no home location saved",
+               "no_uv": "UV fetch failed or returned nothing"}.get(
+                   (sun or {}).get("reason"), "not fetched")
+        print(f"    sun               {why}")
+
+
+async def _sun_window(user_id: str) -> dict | None:
+    """Today's best sun window, read the way the scheduler reads it.
+
+    None on any failure, which is also what the scheduler does — the line is
+    dropped rather than the message.
+    """
+    import httpx
+
+    from app.core.config import get_p_headers, settings
+
+    try:
+        base = settings.PERSONALIZATION_API_URL.rstrip("/")
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.get(f"{base}/api/v1/vitamin-d/best-window/{user_id}",
+                            headers=get_p_headers())
+        if r.status_code != 200:
+            return {"available": False, "reason": f"http_{r.status_code}"}
+        return r.json()
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": f"error: {str(exc)[:80]}"}
 
 
 async def main() -> None:

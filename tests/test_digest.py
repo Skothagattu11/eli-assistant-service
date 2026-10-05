@@ -6,8 +6,8 @@ import pytest
 from app.services.digest import (
     readiness_line,
     steer_line,
-    today_line,
-    yesterday_line,
+    today_bullets,
+    yesterday_bullets,
     ANCHOR_GRACE_DAYS,
     FIXED,
     build_afternoon,
@@ -97,7 +97,11 @@ class TestCopy:
 
     def test_an_unknown_night_is_asked_about_not_invented(self):
         out = build_morning(sleep_hours=None, weight_logged=True, link=None)
-        assert "How did you sleep" in out
+        # The ask moved out of the greeting and into "Not logged yet", where it
+        # names the day it wants. The invariant is that it is ASKED FOR and
+        # never invented, not the exact wording.
+        assert "Not logged yet" in out
+        assert "Sleep" in out and "hours" in out
         assert "0h" not in out
 
     def test_a_logged_weight_is_not_asked_for_again(self):
@@ -201,7 +205,11 @@ class TestMorningSummary:
             readiness=self.UNSCORED, yesterday=self.DAY,
             protocol_name="Foundation", task_count=5, total_minutes=45,
         )
-        assert "How did you sleep" in out
+        # The ask moved out of the greeting and into "Not logged yet", where it
+        # names the day it wants. The invariant is that it is ASKED FOR and
+        # never invented, not the exact wording.
+        assert "Not logged yet" in out
+        assert "Sleep" in out and "hours" in out
         assert "score your readiness" in out      # says WHY it is asking
         assert "Readiness" not in out             # and never invents one
         assert "0" not in out.split("\n")[0]
@@ -216,32 +224,79 @@ class TestMorningSummary:
         )
         assert out.startswith("Morning. Readiness 78, up 6")
 
-    def test_the_ceiling_holds(self):
+    def test_the_ceiling_is_now_about_sections_not_lines(self):
+        """The old rule was four prose lines, and it was the wrong rule.
+
+        Four dense lines held everything and surfaced nothing: readiness,
+        yesterday and the plan each arrived as a sentence with commas doing the
+        work of structure, and a reminder sat under the plan with no sign it was a
+        different kind of thing. A member reads this once, at wake, on a phone —
+        scanability matters more than length, and twelve lines they can scan beat
+        four they have to parse.
+
+        What the ceiling protected is still protected, because it was never really
+        about lines: it is ONE message, and the sections are fixed. Nothing here
+        grows with how much a member logs except the reminder list, which is
+        grouped by time so a seventh supplement costs three words rather than a
+        line.
+        """
         out = build_morning(
             sleep_hours=7.5, weight_logged=False, link="https://x/m#a",
             readiness=self.SCORED, yesterday=self.DAY, classes_this_week=3,
             protocol_name="Foundation", task_count=5, total_minutes=45,
             petals=[{"id": "water", "progress": 0.3}],
         )
-        prose = [l for l in out.split("\n") if not l.startswith("http")]
-        assert len(prose) <= 4, prose
+        # One message, not several.
+        assert out.count("http") == 1
+        # At most the four fixed sections, each named once.
+        for title in ("Yesterday", "Today", "Not logged yet"):
+            assert out.count(f"\n{title}\n") <= 1, title
+        # Still bounded. Generous against the old 4, and far below a wall of text.
+        prose = [l for l in out.split("\n") if l and not l.startswith("http")]
+        assert len(prose) <= 20, prose
 
-    def test_a_reminder_takes_the_steers_place(self):
-        """A reminder is a concrete instruction the member chose; a steer is
-        advice we chose. When both want the last line, advice goes."""
+    def test_many_supplements_at_one_time_do_not_become_many_lines(self):
+        """The growth the digest exists to prevent, reappearing inside it. Six
+        supplements at 07:30 is one bullet."""
+        out = build_morning(
+            sleep_hours=7.5, weight_logged=True, link=None,
+            readiness=self.SCORED,
+            agenda=[{"at": "07:30", "what": w} for w in
+                    ("Vitamin D", "Creatine", "Zinc", "Magnesium", "Omega 3", "B12")],
+        )
+        assert sum(1 for l in out.split("\n") if "07:30" in l) == 1
+        assert "B12" in out
+
+    def test_a_reminder_and_the_steer_now_both_fit(self):
+        """They used to compete for the last line, and advice lost — a workaround
+        for a four-line budget, not a judgement about either.
+
+        With sections there is no competition: the reminder is something the member
+        scheduled and belongs under Today, the steer is a decision about the day
+        and closes the message. Both appear, in different places."""
         kw = dict(sleep_hours=7.5, weight_logged=True, link=None,
                   readiness=self.SCORED, yesterday=self.DAY)
         with_steer = build_morning(**kw)
-        with_reminder = build_morning(**kw, reminders=[{"what": "Zinc", "at": "07:30"}])
+        with_reminder = build_morning(**kw, agenda=[{"what": "Zinc", "at": "07:30"}])
         assert "hardest thing" in with_steer
-        assert "hardest thing" not in with_reminder
-        assert "Reminder: Zinc" in with_reminder
+        assert "hardest thing" in with_reminder
+        assert "07:30 — Zinc" in with_reminder
+        # The steer still closes it, after the day has been described.
+        assert with_reminder.rstrip().endswith("hardest thing.")
 
-    def test_an_unwired_caller_gets_the_old_message(self):
+    def test_an_unwired_caller_still_gets_a_usable_message(self):
         """Enrichment arrives one source at a time; a caller that passes none of
-        it must degrade to the original text, not to an exception."""
+        it must degrade to a smaller summary, not to an exception.
+
+        It no longer degrades to the exact original text — the weight ask moved
+        into "Not logged yet", which is the restructure doing what it is for."""
         out = build_morning(sleep_hours=7.0, weight_logged=False, link=None)
-        assert out == "Morning. You slept 7h 00m.\nWeight too, if you are near the scale."
+        assert out.startswith("Morning. You slept 7h 00m.")
+        assert "Not logged yet" in out
+        assert "Weight" in out
+        # No section it has no data for.
+        assert "Yesterday" not in out
+        assert "Today" not in out
 
     def test_a_blank_day_is_not_claimed_when_nobody_looked(self):
         """None and False are different facts. A caller that did not pass
@@ -257,12 +312,39 @@ class TestMorningSummary:
         assert "pick it back up today" in out
 
     def test_a_week_trend_appears_only_once_it_is_a_streak(self):
-        assert "class this week" not in (yesterday_line(self.DAY, 2) or "")
-        assert "Third class this week" in yesterday_line(self.DAY, 3)
+        assert not any("class this week" in b
+                       for b in yesterday_bullets(self.DAY, 2))
+        assert "Third class this week" in yesterday_bullets(self.DAY, 3)
 
-    def test_no_plan_means_no_today_line(self):
-        assert today_line() is None
-        assert "Today:" in today_line(protocol_name="Foundation", task_count=2)
+    def test_no_plan_and_nothing_due_means_no_today_section(self):
+        assert today_bullets() == []
+        assert "Foundation" in today_bullets(
+            protocol_name="Foundation", task_count=2)[0]
+
+    def test_each_yesterday_metric_is_its_own_bullet(self):
+        """A sentence joined by commas hides its own contents. Three readings are
+        three lines, each findable at a glance."""
+        bullets = yesterday_bullets(
+            {"meals": [1, 2, 3], "water_ml": 1800,
+             "day_totals": {"calories": 2100}})
+        assert len(bullets) == 2
+        assert "3 meals" in bullets[0] and "2,100 kcal" in bullets[0]
+        assert "1.8 L" in bullets[1]
+
+    def test_todays_reminders_are_a_schedule_led_by_the_time(self):
+        """Read down the left edge. And grouped by time, for the same reason
+        _reminder_lines groups: six supplements at 07:30 is one line, not six."""
+        bullets = today_bullets(reminders=[
+            {"at": "21:00", "what": "Magnesium"},
+            {"at": "07:30", "what": "Vitamin D"},
+            {"at": "07:30", "what": "Creatine"},
+        ])
+        assert bullets[0] == "07:30 — Vitamin D and Creatine"
+        assert bullets[1] == "21:00 — Magnesium"
+
+    def test_a_reminder_without_a_time_is_dropped_not_rendered_blank(self):
+        assert today_bullets(reminders=[{"what": "Something", "at": None}]) == []
+        assert today_bullets(reminders=[{"what": "", "at": "09:00"}]) == []
 
     def test_low_readiness_steers_toward_rest(self):
         assert "protect tonight" in steer_line(readiness={"score": 40, "confidence": "full"})
@@ -343,3 +425,188 @@ class TestTheSteerAlwaysAppears:
             out = steer_line(readiness={"score": score, "confidence": "full"},
                              logged_yesterday=True)
             assert out and "\n" not in out, f"score {score} -> {out!r}"
+
+
+class TestTheSunWindow:
+    """The one time-sensitive thing in the morning message.
+
+    Everything else can be acted on whenever; a UV window cannot. It already
+    existed inside the cron that fires the vitamin D push, where the member
+    reading their day in full could not see it.
+    """
+
+    def test_a_window_names_the_hours_and_the_minutes(self):
+        from app.services.digest import sun_bullet
+
+        out = sun_bullet({"available": True, "start_hour": 11, "end_hour": 14,
+                          "minutes_needed": 18.4})
+        assert out == "Sun — 11:00 to 14:00 is best, about 18 min"
+
+    def test_a_single_digit_hour_is_padded(self):
+        from app.services.digest import sun_bullet
+
+        assert "09:00 to 11:00" in sun_bullet(
+            {"available": True, "start_hour": 9, "end_hour": 11,
+             "minutes_needed": 25})
+
+    def test_low_uv_is_said_out_loud(self):
+        """"The sun will not do it today" stops someone standing outside in
+        February for nothing. Silence would read as no information."""
+        from app.services.digest import sun_bullet
+
+        out = sun_bullet({"available": False, "reason": "uv_too_low"})
+        assert "too low" in out
+
+    def test_a_missing_location_is_not_a_daily_complaint(self):
+        """Not the member's problem to hear about every morning. The assistant can
+        ask for a location when it comes up."""
+        from app.services.digest import sun_bullet
+
+        assert sun_bullet({"available": False, "reason": "no_location"}) is None
+        assert sun_bullet({"available": False, "reason": "no_uv"}) is None
+
+    def test_nothing_fetched_means_no_line(self):
+        from app.services.digest import sun_bullet
+
+        assert sun_bullet(None) is None
+        assert sun_bullet({}) is None
+
+    def test_a_window_with_no_hours_is_dropped_not_half_rendered(self):
+        from app.services.digest import sun_bullet
+
+        assert sun_bullet({"available": True, "minutes_needed": 20}) is None
+
+
+class TestWhatIsMissing:
+    """Asked as an offer, naming the day. "Log your sleep" leaves a member
+    wondering whether it means last night or tonight."""
+
+    def test_sleep_is_asked_for_with_the_night_named(self):
+        from app.services.digest import missing_bullets
+
+        out = missing_bullets(sleep_hours=None, readiness_scored=False)
+        assert "last night" in out[0]
+        assert "readiness" in out[0]
+
+    def test_the_readiness_promise_is_only_made_when_it_can_be_kept(self):
+        """A caller never wired for readiness must not promise a score on behalf
+        of code that is not running."""
+        from app.services.digest import missing_bullets
+
+        out = missing_bullets(sleep_hours=None, readiness_scored=True)
+        assert "readiness" not in out[0]
+
+    def test_logged_sleep_is_not_asked_for_again(self):
+        from app.services.digest import missing_bullets
+
+        assert not any("Sleep" in b for b in missing_bullets(sleep_hours=7.5))
+
+    def test_a_blank_yesterday_is_offered_a_backfill_for_yesterday(self):
+        """The assistant can genuinely do this — every log tool takes a day."""
+        from app.services.digest import missing_bullets
+
+        out = missing_bullets(sleep_hours=7.0, yesterday={})
+        assert any("yesterday" in b.lower() for b in out)
+        assert any("I'll put it on yesterday" in b for b in out)
+
+    def test_a_day_nobody_looked_at_is_not_called_blank(self):
+        """None and {} are different facts: the absence of a reading is not a
+        reading of zero."""
+        from app.services.digest import missing_bullets
+
+        assert missing_bullets(sleep_hours=7.0, yesterday=None) == []
+
+    def test_a_logged_yesterday_is_not_offered_a_backfill(self):
+        from app.services.digest import missing_bullets
+
+        out = missing_bullets(sleep_hours=7.0,
+                              yesterday={"meals": [1], "water_ml": 500})
+        assert out == []
+
+
+class TestTheSections:
+    def test_a_header_never_appears_over_an_empty_body(self):
+        """A "Yesterday" heading with no bullets reads as data that failed to
+        load, which is worse than the section being absent."""
+        from app.services.digest import _section
+
+        assert _section("Yesterday", []) == []
+        assert _section("Yesterday", ["3 meals"]) == ["Yesterday", "• 3 meals"]
+
+    def test_the_summary_still_sends_everything_when_sleep_is_missing(self):
+        """Withholding the summary until someone logs sleep punishes them for the
+        thing being asked for."""
+        out = build_morning(
+            sleep_hours=None, weight_logged=True, link=None,
+            readiness={"score": 0, "confidence": "none"},
+            yesterday={"meals": [1, 2], "water_ml": 1800},
+            protocol_name="Foundation", task_count=4,
+            agenda=[{"at": "21:00", "what": "Magnesium"}],
+            sun={"available": True, "start_hour": 10, "end_hour": 13,
+                 "minutes_needed": 22},
+        )
+        assert "Yesterday" in out and "Today" in out
+        assert "21:00 — Magnesium" in out
+        assert "Sun — 10:00 to 13:00" in out
+        assert "Not logged yet" in out
+        # And never a score it does not have.
+        assert "Readiness 0" not in out
+
+    def test_the_whole_days_reminders_are_previewed_not_just_the_carried_ones(self):
+        """A 45-minute fold window means `reminders` is only what fires around
+        breakfast. The agenda is the day."""
+        out = build_morning(
+            sleep_hours=7.0, weight_logged=True, link=None,
+            reminders=[{"at": "07:30", "what": "Vitamin D"}],
+            agenda=[{"at": "07:30", "what": "Vitamin D"},
+                    {"at": "09:00", "what": "Walk"},
+                    {"at": "21:00", "what": "Magnesium"}],
+        )
+        for at in ("07:30", "09:00", "21:00"):
+            assert at in out, at
+
+    def test_an_un_updated_caller_falls_back_to_what_it_carries(self):
+        """Rather than showing nothing at all."""
+        out = build_morning(
+            sleep_hours=7.0, weight_logged=True, link=None,
+            reminders=[{"at": "07:30", "what": "Vitamin D"}],
+        )
+        assert "07:30 — Vitamin D" in out
+
+    def test_the_link_stays_last(self):
+        out = build_morning(
+            sleep_hours=7.0, weight_logged=True, link="https://ent.co/v/x",
+            readiness={"score": 70, "confidence": "high"},
+            yesterday={"meals": [1]},
+        )
+        assert out.split("\n")[-1] == "https://ent.co/v/x"
+
+    def test_the_brand_voice_survives_the_restructure(self):
+        out = build_morning(
+            sleep_hours=None, weight_logged=False, link=None,
+            readiness={"score": 0, "confidence": "none"},
+            yesterday={}, protocol_name="Foundation", task_count=3,
+            agenda=[{"at": "09:00", "what": "Walk"}],
+            sun={"available": False, "reason": "uv_too_low"},
+        )
+        assert "!" not in out
+        for word in (" one ", " two ", " three ", " ten "):
+            assert word not in f" {out.lower()} "
+
+    def test_the_weight_ask_does_not_contradict_yesterdays_reading(self):
+        """Real preview output had "164 lb" under Yesterday and "Weight — if you
+        are near the scale" under Not logged yet. Both true, different days, and
+        the member has to work that out."""
+        from app.services.digest import missing_bullets
+
+        out = missing_bullets(sleep_hours=7.0, weight_logged=False,
+                              yesterday={"meals": [1], "weight_kg": 74.4})
+        assert "none today" in out[0]
+        assert "164 lb yesterday" in out[0]
+
+    def test_with_no_previous_reading_it_just_asks(self):
+        from app.services.digest import missing_bullets
+
+        out = missing_bullets(sleep_hours=7.0, weight_logged=False,
+                              yesterday={"meals": [1]})
+        assert out == ["Weight — if you are near the scale"]

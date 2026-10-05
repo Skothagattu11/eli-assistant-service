@@ -673,9 +673,9 @@ async def run(
             ok = not (isinstance(result, dict) and "error" in result)
             logger.info("assistant.tool", tool=call.name, ok=ok)
             if ok and call.name in _WRITE_METRIC:
-                touched.append((_WRITE_METRIC[call.name], _resolve_day(args.get("day"))))
+                touched.append((_WRITE_METRIC[call.name], _resolve_day(args.get("day"), user_id)))
             elif ok and call.name == "clear_log" and args.get("metric") in ("water", "weight"):
-                touched.append((args["metric"], _resolve_day(args.get("day"))))
+                touched.append((args["metric"], _resolve_day(args.get("day"), user_id)))
             elif ok and call.name in _READ_TOOLS:
                 read_data = True
             url = result.get("url") if isinstance(result, dict) else None

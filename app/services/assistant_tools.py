@@ -68,27 +68,36 @@ def _iso(d: date) -> str:
     return d.isoformat()
 
 
-def _log_day(day: str | None) -> str:
+def _log_day(day: str | None, user_id: str | None = None) -> str:
     """An ISO date, always. `_resolve_day` returns None for today on purpose —
     it builds URLs, where a bare /v/water beats /v/water?d=2026-10-02 — but a
-    write needs the date in the path or the body, and "None" is not one."""
-    return _resolve_day(day) or _iso(date.today())
+    write needs the date in the path or the body, and "None" is not one.
+
+    The fallback is the MEMBER's today, not the server's: this is a write path,
+    and on Cloud Run `date.today()` has already rolled over by 8pm Eastern."""
+    return _resolve_day(day, user_id) or _iso(log_writer._member_today(user_id))
 
 
-def _resolve_day(day: str | None) -> str | None:
+def _resolve_day(day: str | None, user_id: str | None = None) -> str | None:
     """`today` / `yesterday` / an ISO date → an ISO date, or None for today.
 
     Returning None rather than today's date keeps the URL clean: `/v/water` is
     a nicer thing to receive in a text than `/v/water?d=2026-10-01`, and the
     page already defaults to today.
+
+    `user_id` makes "yesterday" the MEMBER's yesterday. Cloud Run is UTC, so
+    without it a link minted at 9pm Eastern pointed at the wrong day — and the
+    "today" comparison on the last branch decided a date was today when it was
+    already tomorrow for the server, leaving `?d=` on a link that did not need it.
     """
+    today = log_writer._member_today(user_id) if user_id else date.today()
     if not day or day == "today":
         return None
     if day == "yesterday":
-        return _iso(date.today() - timedelta(days=1))
+        return _iso(today - timedelta(days=1))
     try:
         datetime.strptime(day, "%Y-%m-%d")
-        return None if day == _iso(date.today()) else day
+        return None if day == _iso(today) else day
     except ValueError:
         return None
 
@@ -1027,7 +1036,7 @@ async def execute(
         if metric not in METRICS:
             return {"error": f"unknown metric '{metric}'", "valid": list(METRICS)}
         q = []
-        day = _resolve_day(args.get("day"))
+        day = _resolve_day(args.get("day"), user_id)
         if day:
             q.append(f"d={day}")
         if metric == "food" and args.get("scan"):
@@ -1044,7 +1053,7 @@ async def execute(
         token = await _vitals_token(user_id)
         if not token:
             return {"error": "could not make a link for their vitals just now"}
-        day = _resolve_day(args.get("day"))
+        day = _resolve_day(args.get("day"), user_id)
         return {
             "url": _short_url(token, None, [f"d={day}"] if day else []),
             "note": "Opens their whole day. The link works for a week.",
@@ -1090,7 +1099,7 @@ async def execute(
         if not token:
             return {"error": "could not make their card link just now"}
         q = [f"share={share}"]
-        day = _resolve_day(args.get("day"))
+        day = _resolve_day(args.get("day"), user_id)
         if day:
             q.append(f"d={day}")
         return {
@@ -1150,7 +1159,7 @@ async def execute(
         wake = (args.get("wake_time") or "").strip()
         if not bed or not wake:
             return {"error": "need both a bedtime and a wake time"}
-        day = _log_day(args.get("day"))
+        day = _log_day(args.get("day"), user_id)
         # The vitals endpoint owns the night: it writes manual_health_entries in
         # the shape the resolver reads, so this shows up on the flower and in
         # the digest rather than in a table only this service knows about.
@@ -1176,7 +1185,7 @@ async def execute(
         activity = (args.get("activity") or "").strip()
         if not activity:
             return {"error": "ask what they did before logging it"}
-        day = _log_day(args.get("day"))
+        day = _log_day(args.get("day"), user_id)
         minutes = args.get("duration_minutes")
         out = await _api_post(
             "/api/v2/entropy/manual-activity",

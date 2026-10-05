@@ -66,16 +66,66 @@ WEIGHT_MIN_KG, WEIGHT_MAX_KG = 25.0, 350.0
 LB_PER_KG = 2.20462
 
 
-def _day(day: str | None) -> str:
+#: Timezone per member, cached for the process. get_user_local_date hits
+#: user_profiles, and this is called on every read and every write — but a
+#: member's timezone does not change between two texts, so paying for that query
+#: each time buys nothing. Cleared on restart, which is the right staleness for
+#: something that changes when someone moves house.
+_TZ_CACHE: Dict[str, str] = {}
+
+
+def _member_today(user_id: str | None) -> date:
+    """TODAY WHERE THE MEMBER IS, not where the server is.
+
+    This is the whole bug. Cloud Run runs in UTC, so `date.today()` rolls over at
+    19:00 or 20:00 Eastern — which means a member logging dinner at 8pm had it
+    written to TOMORROW. The row existed, the number was right, and it was on a
+    day that had not happened yet: invisible on today's log, silently inflating
+    tomorrow's, and impossible to explain without knowing the server's clock.
+    That is why specifying the date by hand was the only way to log properly.
+
+    Falls back to the server's date only when there is no user_id at all, which
+    no caller in this module does.
+    """
+    if not user_id:
+        return date.today()
+
+    tz_name = _TZ_CACHE.get(user_id)
+    if tz_name is None:
+        try:
+            from app.core.database import get_user_local_date  # noqa: PLC0415
+
+            today_str, tz_name = get_user_local_date(user_id, get_supabase())
+            _TZ_CACHE[user_id] = tz_name
+            return date.fromisoformat(today_str)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("log_writer.tz_lookup_failed", error=str(exc)[:160])
+            return date.today()
+
+    try:
+        from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+        return datetime.now(ZoneInfo(tz_name)).date()
+    except Exception:  # noqa: BLE001
+        return date.today()
+
+
+def _day(day: str | None, user_id: str | None = None) -> str:
+    """Resolve a day reference against the MEMBER's calendar.
+
+    "today" and "yesterday" are the member's, not the server's. An explicit
+    YYYY-MM-DD is taken as given — they said it, so it is theirs.
+    """
+    today = _member_today(user_id)
     if not day or day == "today":
-        return date.today().isoformat()
+        return today.isoformat()
     if day == "yesterday":
-        return (date.today() - timedelta(days=1)).isoformat()
+        return (today - timedelta(days=1)).isoformat()
     try:
         datetime.strptime(day, "%Y-%m-%d")
         return day
     except ValueError:
-        return date.today().isoformat()
+        return today.isoformat()
 
 
 def _row(user_id: str, log_date: str) -> Dict[str, Any] | None:
@@ -119,7 +169,7 @@ def _upsert(user_id: str, log_date: str, patch: Dict[str, Any]) -> bool:
 def add_water(user_id: str, ml: int | None = None, glasses: float | None = None,
               day: str | None = None) -> Dict[str, Any]:
     """Add to the day's water. Returns the new total so the reply can state it."""
-    log_date = _day(day)
+    log_date = _day(day, user_id)
     amount = int(ml or 0) + int(round((glasses or 0) * GLASS_ML))
     if amount <= 0:
         return {"error": "nothing to add — say how much, in ml or glasses"}
@@ -140,7 +190,7 @@ def add_water(user_id: str, ml: int | None = None, glasses: float | None = None,
 
 def set_water(user_id: str, ml: int, day: str | None = None) -> Dict[str, Any]:
     """Replace the day's water — for a correction, not an addition."""
-    log_date = _day(day)
+    log_date = _day(day, user_id)
     ml = max(0, int(ml))
     if ml > WATER_MAX_ML:
         return {"error": f"{ml} ml is implausible; confirm the amount"}
@@ -155,7 +205,7 @@ def set_water(user_id: str, ml: int, day: str | None = None) -> Dict[str, Any]:
 def set_weight(user_id: str, value: float, unit: str = "lbs",
                day: str | None = None) -> Dict[str, Any]:
     """Record a weight. Stored in kg, which is what the column holds."""
-    log_date = _day(day)
+    log_date = _day(day, user_id)
     unit = (unit or "lbs").lower()
     kg = float(value) / LB_PER_KG if unit in ("lb", "lbs", "pound", "pounds") else float(value)
 
@@ -315,7 +365,7 @@ async def log_meal(user_id: str, description: str, meal_type: str | None = None,
     to avoid. Here the estimate at least comes from the thing designed to make
     it, and the reply says it is an estimate.
     """
-    log_date = _day(day)
+    log_date = _day(day, user_id)
     try:
         parsed = await _parse_meal(user_id, description)
     except ValueError as exc:
@@ -357,7 +407,7 @@ def _draft_view(meal: Dict[str, Any], parsed: Dict[str, Any], day: str) -> Dict[
 
 async def estimate_meal(user_id: str, description: str, meal_type: str | None = None,
                         day: str | None = None, replace_id: str | None = None) -> Dict[str, Any]:
-    log_date = _day(day)
+    log_date = _day(day, user_id)
     try:
         parsed = await _parse_meal(user_id, description)
     except ValueError as exc:
@@ -518,7 +568,7 @@ def draft_from_parsed(
     a second vision call to recover what we are already holding would double the
     cost of every food photo.
     """
-    log_date = _day(day)
+    log_date = _day(day, user_id)
 
     # The gate. False is a real answer, not a failure — the member gets told what
     # was in the frame and can send another, which is the whole point of asking.
@@ -594,7 +644,7 @@ def get_day(user_id: str, day: str | None = None) -> Dict[str, Any]:
     This is the read the assistant never had. With it, "how much water have I
     had" is answerable from the record instead of refused.
     """
-    log_date = _day(day)
+    log_date = _day(day, user_id)
     row = _row(user_id, log_date) or {}
     water = row.get("water_ml")
     kg = row.get("weight_kg")
@@ -683,7 +733,7 @@ async def remove_meal(user_id: str, meal_id: str, day: str | None = None) -> Dic
     Through the API rather than the table, so daily_totals is recomputed — a
     raw delete would leave the day's calories counting a meal that is gone.
     """
-    log_date = _day(day)
+    log_date = _day(day, user_id)
     base = settings.PERSONALIZATION_API_URL.rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=12.0, headers=get_p_headers()) as c:
@@ -717,7 +767,7 @@ def clear_metric(user_id: str, metric: str, day: str | None = None) -> Dict[str,
     absence of a record, which is what "I never logged that" actually means,
     and it is what every read here already treats as "not logged".
     """
-    log_date = _day(day)
+    log_date = _day(day, user_id)
     column = {"water": "water_ml", "weight": "weight_kg"}.get((metric or "").lower())
     if not column:
         return {"error": "can only clear 'water' or 'weight'"}

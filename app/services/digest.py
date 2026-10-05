@@ -358,52 +358,190 @@ def readiness_line(readiness: Optional[Dict[str, Any]],
     return out + "."
 
 
-def yesterday_line(day: Optional[Dict[str, Any]],
-                   classes_this_week: Optional[int] = None) -> Optional[str]:
-    """`Yesterday: 3 meals, 1.8 L. Third class this week.` or None.
+def yesterday_bullets(day: Optional[Dict[str, Any]],
+                      classes_this_week: Optional[int] = None) -> list[str]:
+    """What they actually logged yesterday, one metric per bullet.
 
-    Built from what the member actually logged, because that is what the
-    assistant recorded — a recap that ignores it reads as having forgotten the
-    conversation they had.
+    Bullets rather than a sentence because this is a list of readings, and a
+    reader at 07:00 scans. "Yesterday: 3 meals, 1.8 L. Third class this week."
+    is three unrelated facts joined by commas; as three lines each one is found
+    at a glance and none of them hides behind the others.
 
-    None on a day with nothing logged. "Yesterday: nothing" is a scolding, and
-    they already know.
+    Built from what the member logged, because that is what the assistant
+    recorded — a recap that ignores it reads as having forgotten the conversation
+    they had.
+
+    Empty list on a day with nothing logged. "Yesterday: nothing" is a scolding,
+    and they already know; the ask for a backfill belongs in `missing_bullets`,
+    phrased as an offer.
     """
     d = day or {}
-    bits: list[str] = []
+    out: list[str] = []
 
     meals = d.get("meals") or []
+    kcal = _kcal(d.get("day_totals") or {})
     if meals:
-        bits.append(f"{len(meals)} meal{'s' if len(meals) != 1 else ''}")
+        line = f"{len(meals)} meal{'s' if len(meals) != 1 else ''}"
+        if kcal:
+            line += f", {kcal}"
+        out.append(line)
+    elif kcal:
+        out.append(kcal)
+
     water = _litres(d.get("water_ml"))
     if water:
-        bits.append(water)
-    kcal = _kcal(d.get("day_totals") or {})
-    if kcal and not meals:
-        bits.append(kcal)
+        out.append(f"{water} water")
 
-    if not bits:
-        return None
+    weight = d.get("weight_kg")
+    if weight:
+        out.append(f"{round(float(weight) * 2.20462)} lb")
 
-    out = f"Yesterday: {', '.join(bits)}."
     # The week trend, only when the number is worth hearing. "First this week"
     # on a Monday is noise; from the third it is a streak.
     if isinstance(classes_this_week, int) and classes_this_week >= 3:
-        out += f" {_ordinal(classes_this_week)} class this week."
+        out.append(f"{_ordinal(classes_this_week)} class this week")
+
     return out
 
 
-def today_line(*, protocol_name: str = "", task_count: int = 0,
-               total_minutes: Optional[int] = None) -> Optional[str]:
-    """`Today: Foundation · 5 tasks · 45 min.` or None when there is no plan."""
-    if not protocol_name and not task_count:
-        return None
-    bits = [b for b in [
+def today_bullets(*, protocol_name: str = "", task_count: int = 0,
+                  total_minutes: Optional[int] = None,
+                  reminders: Optional[list] = None,
+                  sun: Optional[Dict[str, Any]] = None) -> list[str]:
+    """The plan, the reminders and the sun window — what today actually holds.
+
+    REMINDERS ARE PREVIEWED HERE, AND STILL SENT AT THEIR TIME
+
+    `reminders_for_window` decides which reminders a digest DELIVERS, and with a
+    45-minute fold window that is only the ones firing around breakfast. Everything
+    else sends standalone when it is due, which is right — for "leave for the
+    airport at 14:20" the time is the reminder.
+
+    But it left the morning summary unable to say what the day held. A member with
+    a 09:00 supplement and a 21:00 magnesium saw neither at 07:00, and the one
+    message that reads as the day's agenda had no agenda in it.
+
+    So this lists ALL of today's reminders as a preview. The standalone sends are
+    unchanged, which means a 21:00 reminder is named twice across the day: once as
+    something coming, once as something to do now. That is how a diary works, and
+    it is not the duplication the three-text ceiling exists to prevent — that was
+    about one MESSAGE per event, not one mention.
+
+    Times lead the bullet because this is a schedule, and a schedule is read down
+    the left edge.
+    """
+    out: list[str] = []
+
+    plan = [b for b in [
         protocol_name or None,
         f"{task_count} task{'s' if task_count != 1 else ''}" if task_count else None,
         f"{int(total_minutes)} min" if total_minutes else None,
     ] if b]
-    return "Today: " + " · ".join(bits) + "."
+    if plan:
+        out.append(" — ".join([plan[0], ", ".join(plan[1:])]) if len(plan) > 1
+                   else plan[0])
+
+    # Grouped by time, same reason _reminder_lines groups: six supplements at
+    # 07:30 is one line, not six.
+    by_time: dict[str, list[str]] = {}
+    for r in reminders or []:
+        what = (r.get("what") or "").strip()
+        at = (r.get("at") or "").strip()
+        if what and at:
+            by_time.setdefault(at, []).append(what)
+    for at in sorted(by_time):
+        names = by_time[at]
+        what = names[0] if len(names) == 1 else (
+            ", ".join(names[:-1]) + f" and {names[-1]}")
+        out.append(f"{at} — {what}")
+
+    sun_line = sun_bullet(sun)
+    if sun_line:
+        out.append(sun_line)
+
+    return out
+
+
+def sun_bullet(sun: Optional[Dict[str, Any]]) -> Optional[str]:
+    """`Sun — 11:00 to 14:00 is best, about 18 min` or the honest alternative.
+
+    The one genuinely time-sensitive thing in the morning message: everything else
+    can be acted on whenever, and this cannot. It already existed inside the cron
+    that fires the vitamin D push, where the member reading their day could not see
+    it.
+
+    A low-UV day returns a line too. "The sun will not do it today" is a real
+    answer and stops someone standing outside in February for nothing; silence
+    would read as there being no information.
+    """
+    if not sun:
+        return None
+    if not sun.get("available"):
+        if sun.get("reason") == "uv_too_low":
+            return "Sun — UV is too low today to be worth timing"
+        # no_location and no_uv are not the member's problem to hear about every
+        # morning. The assistant can ask for a location when it comes up.
+        return None
+
+    start, end = sun.get("start_hour"), sun.get("end_hour")
+    if start is None or end is None:
+        return None
+    mins = sun.get("minutes_needed")
+    line = f"Sun — {int(start):02d}:00 to {int(end):02d}:00 is best"
+    if isinstance(mins, (int, float)) and mins > 0:
+        line += f", about {int(round(mins))} min"
+    return line
+
+
+def missing_bullets(*, sleep_hours: Optional[float] = None,
+                    weight_logged: bool = True,
+                    yesterday: Optional[Dict[str, Any]] = None,
+                    readiness_scored: bool = True) -> list[str]:
+    """What has no reading yet, and how to give it one.
+
+    PHRASED AS AN OFFER, NOT A LIST OF FAILURES
+
+    Every line here says what to do and for which day, because "log your sleep"
+    leaves a member wondering whether it means last night or tonight. Naming the
+    day is the difference between an instruction and a chore.
+
+    Sleep leads when it is missing, because it is the only one that unblocks
+    something: readiness is computed from the night, so until it is logged there is
+    no score to give — and the summary still sends everything else, because
+    withholding it would punish them for the thing being asked for.
+
+    `yesterday` being None means nobody looked, which is not the same as nothing
+    being logged. Only a dict that came back empty earns the backfill offer — the
+    absence of a reading is not a reading of zero.
+    """
+    out: list[str] = []
+
+    if sleep_hours is None:
+        ask = "Sleep — reply with last night's hours"
+        if not readiness_scored:
+            ask += " and I'll score your readiness"
+        out.append(ask)
+
+    if yesterday is not None and not yesterday_bullets(yesterday):
+        # An offer to backfill, which is a thing the assistant can genuinely do:
+        # every log tool takes a day, so "yesterday" is a valid target.
+        out.append("Yesterday — nothing logged. Tell me what you ate or drank "
+                   "and I'll put it on yesterday")
+
+    if not weight_logged:
+        # Named against yesterday's reading when there is one. Without this the
+        # message said "164 lb" under Yesterday and "Weight — if you are near the
+        # scale" under Not logged yet, which are both true and read as a
+        # contradiction: the member has to work out that the two lines are about
+        # different days.
+        last = (yesterday or {}).get("weight_kg")
+        if last:
+            out.append(f"Weight — none today; you were "
+                       f"{round(float(last) * 2.20462)} lb yesterday")
+        else:
+            out.append("Weight — if you are near the scale")
+
+    return out
 
 
 def steer_line(*, readiness: Optional[Dict[str, Any]] = None,
@@ -455,8 +593,8 @@ def steer_line(*, readiness: Optional[Dict[str, Any]] = None,
         # half is that today restarts it.
         return "Nothing logged yesterday — pick it back up today."
     if isinstance(classes_this_week, int) and classes_this_week >= 3:
-        # The count is already in yesterday_line; repeating it here would be the
-        # same number twice in a four-line text.
+        # The count is already a bullet under Yesterday; repeating it here would
+        # be the same number twice in one message.
         return "That is the habit forming. Keep it."
     label = _PETAL_LABEL.get((_furthest_behind(petals, _MORNING_EXPLAINS) or {}).get("id", ""))
     if label:
@@ -470,14 +608,34 @@ def steer_line(*, readiness: Optional[Dict[str, Any]] = None,
     if score is not None:
         return "Steady. Nothing needs fixing today."
 
-    # No score and nothing else to go on. Silence beats a generic line: the
-    # greeting is already asking them for sleep.
+    # No score and nothing else to go on. Silence beats a generic line — and the
+    # morning is not left without an action: with no readiness there is no sleep
+    # logged, so "Not logged yet" is carrying the ask. (It used to be the greeting
+    # that asked, before the summary was sectioned.)
     return None
 
 
 def _ordinal(n: int) -> str:
     return {3: "Third", 4: "Fourth", 5: "Fifth",
             6: "Sixth", 7: "Seventh"}.get(n, f"{n}th")
+
+
+#: Bullet glyph. A hyphen reads as a dash mid-sentence and iMessage does not
+#: render markdown, so the character has to carry the list on its own.
+_BULLET = "\u2022 "
+
+
+def _section(title: str, bullets: list[str]) -> list[str]:
+    """A titled block, or nothing at all.
+
+    Never a header with an empty body: a "Yesterday" heading over no bullets
+    reads as data that failed to load, which is worse than the section being
+    absent. Every caller relies on this returning [] so it can concatenate
+    unconditionally.
+    """
+    if not bullets:
+        return []
+    return [title] + [_BULLET + b for b in bullets]
 
 
 def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
@@ -488,68 +646,94 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
                   classes_this_week: Optional[int] = None,
                   protocol_name: str = "",
                   task_count: int = 0,
-                  total_minutes: Optional[int] = None) -> Optional[str]:
-    """Last night, where they stand, what today is for, and one line of steer.
+                  total_minutes: Optional[int] = None,
+                  agenda: Optional[list] = None,
+                  sun: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """Where they stand, what yesterday held, what today holds, what is missing.
 
-    Every argument after `reminders` is optional, so a caller that knows only
-    the night still gets the original two-line text. That is deliberate: the
-    enrichment arrives one source at a time, and a half-wired caller should
-    degrade to the old message rather than to an exception.
+    WHY THIS IS SECTIONED AND BULLETED
+
+    It used to be four dense lines — readiness, yesterday, today, steer — each a
+    sentence with commas doing the work of structure. Everything was in there and
+    none of it was findable: "Yesterday: 3 meals, 1.8 L. Third class this week."
+    is three unrelated facts in one breath, and the reminder sat below the plan
+    with no indication it was a different kind of thing.
+
+    A member reads this once, at wake, on a phone. So it is a document now: a
+    headline they always get, then only the sections that have content, each a
+    short list. Length is not the thing to minimise here — scanability is. Four
+    lines nobody can parse is worse than twelve they can.
+
+    This does NOT loosen the three-text ceiling. That rule is about how many
+    MESSAGES a member gets, and this is still one.
+
+    EVERY ARGUMENT AFTER `reminders` IS OPTIONAL
+
+    A caller that knows only the night still gets a usable message. The enrichment
+    arrived one source at a time and a half-wired caller should degrade to a
+    smaller summary rather than to an exception.
 
     READINESS NEEDS SLEEP, AND SAYS SO
 
     The score is computed from the night, so before sleep is logged there is no
-    score to give. When that happens the ask replaces the score and EVERY OTHER
-    SECTION STILL SENDS — the summary stands on its own, and withholding it
-    until someone logs sleep punishes them for the thing being asked for.
+    score. When that happens the ask moves into "Not logged yet" and EVERY OTHER
+    SECTION STILL SENDS — withholding the summary until someone logs sleep
+    punishes them for the thing being asked for.
 
-    The ask only promises a score when `readiness` was actually passed and came
-    back unscored. A caller that was never wired for readiness should not make
-    a promise on behalf of code that is not running.
+    `agenda` is all of today's reminders, for the preview; `reminders` is the
+    subset this digest DELIVERS. When only `reminders` is passed the preview falls
+    back to it, so an un-updated caller shows what it carries rather than nothing.
     """
-    lines: list[str] = []
-
     ready = readiness_line(readiness, petals)
     slept = _hm(sleep_hours)
+    scored = bool(ready)
 
+    # ── the headline, always present ─────────────────────────────────────────
     if ready:
-        lines.append(f"Morning. {ready}")
+        head = f"Morning. {ready}"
     elif slept:
-        # Sleep is known but readiness is not — a wearable gap, or too little
-        # else logged to score it. Report the night; do not invent a score.
-        lines.append(f"Morning. You slept {slept}.")
-    elif readiness is not None:
-        lines.append("Morning. How did you sleep? Reply with the hours and "
-                     "I'll score your readiness.")
+        # Sleep is known, readiness is not — a wearable gap, or too little else
+        # logged to score it. Report the night; never invent a score.
+        head = f"Morning. You slept {slept}."
     else:
-        lines.append("Morning. How did you sleep? Reply with the hours.")
+        head = "Morning."
 
-    yday = yesterday_line(yesterday, classes_this_week)
-    if yday:
-        lines.append(yday)
-    today = today_line(protocol_name=protocol_name, task_count=task_count,
-                       total_minutes=total_minutes)
-    if today:
-        lines.append(today)
+    lines = [head]
 
-    # The steer yields to a reminder — see the ordering note above.
-    if not reminders:
-        steer = steer_line(
-            readiness=readiness, petals=petals,
-            # None, not False, when nobody passed yesterday's data: "we did not
-            # look" and "they logged nothing" are different facts.
-            logged_yesterday=(yday is not None) if yesterday is not None else None,
-            classes_this_week=classes_this_week,
-        )
-        if steer:
-            lines.append(steer)
+    y = _section("Yesterday", yesterday_bullets(yesterday, classes_this_week))
+    t = _section("Today", today_bullets(
+        protocol_name=protocol_name, task_count=task_count,
+        total_minutes=total_minutes,
+        reminders=agenda if agenda is not None else reminders,
+        sun=sun,
+    ))
+    m = _section("Not logged yet", missing_bullets(
+        sleep_hours=sleep_hours,
+        weight_logged=weight_logged,
+        yesterday=yesterday,
+        readiness_scored=scored or readiness is None,
+    ))
 
-    # Only when the morning is otherwise bare. Alongside readiness, a plan and
-    # a steer this is a fifth line in a text already at its ceiling.
-    if not weight_logged and len(lines) == 1:
-        lines.append("Weight too, if you are near the scale.")
+    for block in (y, t, m):
+        if block:
+            lines.append("")          # a blank line between sections
+            lines.extend(block)
 
-    lines.extend(_reminder_lines(reminders))
+    # The steer closes it, because a decision about the day belongs after the
+    # day has been described. It is chosen from the data, never generated —
+    # see steer_line.
+    steer = steer_line(
+        readiness=readiness, petals=petals,
+        # None, not False, when nobody passed yesterday's data: "we did not look"
+        # and "they logged nothing" are different facts.
+        logged_yesterday=(bool(yesterday_bullets(yesterday, classes_this_week))
+                          if yesterday is not None else None),
+        classes_this_week=classes_this_week,
+    )
+    if steer:
+        lines.append("")
+        lines.append(steer)
+
     return _with_link(lines, link)
 
 
