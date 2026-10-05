@@ -694,12 +694,31 @@ async def _morning_extras(user_id: str, day: str, ctx) -> dict:
 
 
 def _due_reminders(user_id: str, db) -> list:
-    """This member's own reminders — the ones they set, not plan tasks.
+    """Every reminder this member has set, plan tasks included.
 
-    Only non-plan prefixes. A CPT_ reminder belongs to the generated day and
-    deep-links into the app, so it stays on push; `custom_`, `SUPP_` and
-    `foundation_` are the member's own and belong in the thread they set them
-    from.
+    WHY CPT_ IS HERE NOW
+
+    It used to be excluded, on the reasoning that a plan-task reminder deep-links
+    into the app and therefore "stays on push". That stopped being true the day the
+    push pipeline started skipping Sendblue members outright
+    (hos-personalization-api 3c32c13, "the push pipeline stops consuming Sendblue
+    members' reminders").
+
+    Both halves were individually right and together they said push owns it AND
+    iMessage owns it, so nobody sent it. Observed: a live `CPT_` reminder at 12:30
+    local, active, that no channel delivered — and `task_reminder` deliveries for
+    this member going 22-29/day, then 4, then 0 for three days straight from the
+    day that commit shipped.
+
+    One pipeline per member is the right shape; this makes it true. The cost is the
+    deep-link a push carried, which is worth less than the reminder arriving.
+
+    VOLUME IS NOT THE OLD VOLUME
+
+    The 22-29/day came from the push side re-nagging: _MAX_FIRES_PER_ARMING 3,
+    every 21 minutes, with no way to answer it. This path sends once on the first
+    fire and again only when the member snoozes. Adding CPT_ adds one message per
+    reminder per day, for reminders the member set by hand.
     """
     try:
         res = (
@@ -714,7 +733,10 @@ def _due_reminders(user_id: str, db) -> list:
     except Exception as e:  # noqa: BLE001
         logger.warning("digest.reminder_read_failed", error=str(e)[:160])
         return []
-    prefixes = ("custom_", "SUPP_", "foundation_")
+    # CPT_ included — see the docstring. Still a prefix allowlist rather than
+    # "everything", so a reminder kind added later has to be considered rather
+    # than inheriting a channel by default.
+    prefixes = ("custom_", "SUPP_", "foundation_", "CPT_")
     return [
         {
             "what": r.get("task_name"),

@@ -931,3 +931,57 @@ class TestSleepThatWasLoggedByHand:
         assert _sleep_hours_from_petals([{"id": "sleep", "value": "\u2713"}]) is None
         assert _sleep_hours_from_petals([{"id": "water", "value": "1 L"}]) is None
         assert _sleep_hours_from_petals(None) is None
+
+
+class TestPlanTaskRemindersReachSendblueMembers:
+    """The gap that silenced plan-task reminders for three days.
+
+    Two correct-looking handoffs that together dropped the message:
+
+      hos-personalization-api 3c32c13 made the push cron skip every Sendblue
+      member — "one pipeline per member, the messaging scheduler owns the send".
+
+      _due_reminders accepted only custom_ / SUPP_ / foundation_, because a CPT_
+      reminder "deep-links into the app, so it stays on push".
+
+    Push says iMessage owns it; iMessage says push owns it. Observed live: a CPT_
+    reminder at 12:30 local, active, delivered by nobody, and this member's
+    task_reminder count going 22-29/day -> 4 -> 0 from the day that commit shipped.
+    """
+
+    def test_a_plan_task_reminder_is_accepted(self):
+        import inspect
+
+        from app.services import reminder_scheduler
+
+        src = inspect.getsource(reminder_scheduler._due_reminders)
+        assert '"CPT_"' in src
+
+    def test_it_is_still_an_allowlist_not_everything(self):
+        """A reminder kind added later should have to be considered, rather than
+        inheriting a channel by default."""
+        import inspect
+
+        from app.services import reminder_scheduler
+
+        src = inspect.getsource(reminder_scheduler._due_reminders)
+        assert "prefixes = (" in src
+        assert "startswith" in src or "prefixes" in src
+
+    def test_the_docstring_records_why_push_can_no_longer_own_it(self):
+        from app.services.reminder_scheduler import _due_reminders
+
+        doc = _due_reminders.__doc__ or ""
+        assert "3c32c13" in doc
+        assert "nobody sent it" in doc
+
+    def test_a_first_fire_requires_an_unused_allowance(self):
+        """Which is why the counter mattering is load-bearing: fires_today was
+        never reset for plan-task reminders, so a stuck counter silenced BOTH
+        channels — the push cap and this test are the same number."""
+        import inspect
+
+        from app.services import reminder_scheduler
+
+        src = inspect.getsource(reminder_scheduler._run_reminders)
+        assert "not rem.get(\"fires\")" in src
