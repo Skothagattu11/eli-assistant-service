@@ -214,7 +214,7 @@ class TestMorningSummary:
         assert "Readiness" not in out             # and never invents one
         assert "0" not in out.split("\n")[0]
         assert "3 meals" in out and "1.8 L" in out
-        assert "Foundation" in out and "5 tasks" in out
+        assert "Protocol —" in out and "5 tasks" in out
 
     def test_a_scored_morning_leads_with_the_number(self):
         out = build_morning(
@@ -264,7 +264,7 @@ class TestMorningSummary:
             agenda=[{"at": "07:30", "what": w} for w in
                     ("Vitamin D", "Creatine", "Zinc", "Magnesium", "Omega 3", "B12")],
         )
-        assert sum(1 for l in out.split("\n") if "07:30" in l) == 1
+        assert sum(1 for l in out.split("\n") if "7:30 am" in l) == 1
         assert "B12" in out
 
     def test_a_reminder_and_the_steer_now_both_fit(self):
@@ -280,7 +280,7 @@ class TestMorningSummary:
         with_reminder = build_morning(**kw, agenda=[{"what": "Zinc", "at": "07:30"}])
         assert "hardest thing" in with_steer
         assert "hardest thing" in with_reminder
-        assert "07:30 — Zinc" in with_reminder
+        assert "7:30 am — Zinc" in with_reminder
         # The steer still closes it, after the day has been described.
         assert with_reminder.rstrip().endswith("hardest thing.")
 
@@ -318,8 +318,9 @@ class TestMorningSummary:
 
     def test_no_plan_and_nothing_due_means_no_today_section(self):
         assert today_bullets() == []
-        assert "Foundation" in today_bullets(
-            protocol_name="Foundation", task_count=2)[0]
+        # The protocol NAME is deliberately absent — see TestTheProtocolLabel.
+        assert today_bullets(protocol_name="Foundation", task_count=2)[0] == \
+            "Protocol — 2 tasks"
 
     def test_each_yesterday_metric_is_its_own_bullet(self):
         """A sentence joined by commas hides its own contents. Three readings are
@@ -339,8 +340,8 @@ class TestMorningSummary:
             {"at": "07:30", "what": "Vitamin D"},
             {"at": "07:30", "what": "Creatine"},
         ])
-        assert bullets[0] == "07:30 — Vitamin D and Creatine"
-        assert bullets[1] == "21:00 — Magnesium"
+        assert bullets[0] == "7:30 am — Vitamin D and Creatine"
+        assert bullets[1] == "9 pm — Magnesium"
 
     def test_a_reminder_without_a_time_is_dropped_not_rendered_blank(self):
         assert today_bullets(reminders=[{"what": "Something", "at": None}]) == []
@@ -444,7 +445,7 @@ class TestTheSunWindow:
 
         out = sun_bullet({"available": True, "slots": [
             {"start_hour": 12, "end_hour": 15, "minutes_needed": 12.9}]})
-        assert out == "Best sunlight — 12:00 to 15:00, about 13 min outside"
+        assert out == "Best sunlight — 12 pm to 3 pm, about 13 min outside"
 
     def test_two_slots_are_offered_as_a_choice(self):
         from app.services.digest import sun_bullet
@@ -452,7 +453,7 @@ class TestTheSunWindow:
         out = sun_bullet({"available": True, "slots": [
             {"start_hour": 11, "end_hour": 12, "minutes_needed": 14.0},
             {"start_hour": 15, "end_hour": 16, "minutes_needed": 16.0}]})
-        assert "11:00 to 12:00 or 15:00 to 16:00" in out
+        assert "11 am to 12 pm or 3 pm to 4 pm" in out
         # The shortest of them: they pick one, so the number has to hold for
         # whichever they reach first.
         assert "about 14 min" in out
@@ -460,7 +461,7 @@ class TestTheSunWindow:
     def test_a_single_digit_hour_is_padded(self):
         from app.services.digest import sun_bullet
 
-        assert "09:00 to 11:00" in sun_bullet(
+        assert "9 am to 11 am" in sun_bullet(
             {"available": True, "slots": [
                 {"start_hour": 9, "end_hour": 11, "minutes_needed": 25}]})
 
@@ -479,7 +480,7 @@ class TestTheSunWindow:
 
         out = sun_bullet({"available": True, "start_hour": 10, "end_hour": 16,
                           "minutes_needed": 4})
-        assert "10:00 to 16:00" in out
+        assert "10 am to 4 pm" in out
 
     def test_low_uv_is_said_out_loud(self):
         """"The sun will not do it today" stops someone standing outside in
@@ -578,8 +579,8 @@ class TestTheSections:
                 {"start_hour": 10, "end_hour": 13, "minutes_needed": 22}]},
         )
         assert "Yesterday" in out and "Today" in out
-        assert "21:00 — Magnesium" in out
-        assert "Best sunlight — 10:00 to 13:00" in out
+        assert "9 pm — Magnesium" in out
+        assert "Best sunlight — 10 am to 1 pm" in out
         assert "Not logged yet" in out
         # And never a score it does not have.
         assert "Readiness 0" not in out
@@ -594,7 +595,7 @@ class TestTheSections:
                     {"at": "09:00", "what": "Walk"},
                     {"at": "21:00", "what": "Magnesium"}],
         )
-        for at in ("07:30", "09:00", "21:00"):
+        for at in ("7:30 am", "9 am", "9 pm"):
             assert at in out, at
 
     def test_an_un_updated_caller_falls_back_to_what_it_carries(self):
@@ -603,7 +604,7 @@ class TestTheSections:
             sleep_hours=7.0, weight_logged=True, link=None,
             reminders=[{"at": "07:30", "what": "Vitamin D"}],
         )
-        assert "07:30 — Vitamin D" in out
+        assert "7:30 am — Vitamin D" in out
 
     def test_the_link_stays_last(self):
         out = build_morning(
@@ -758,15 +759,156 @@ class TestChallenges:
 
 
 class TestTheProtocolLabel:
-    def test_the_plan_bullet_says_protocol(self):
-        """"Foundation" alone is a word the member has to recognise. The label
-        carries the meaning; the name says which one."""
+    def test_it_is_the_task_count_and_nothing_else(self):
+        """The NAME is noise to the person who owns it: every member on the base
+        plan is on "Foundation", so the word distinguishes nothing and still has to
+        be read. The DURATION is dropped because 105 minutes across nine tasks is
+        not a commitment anyone makes in one go — it reads as a cost, and the
+        per-task times are in the app."""
         out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
                             protocol_name="Foundation", task_count=9,
                             total_minutes=105)
-        assert "Protocol — Foundation, 9 tasks, 105 min" in out
+        assert "Protocol — 9 tasks" in out
+        assert "Foundation" not in out
+        assert "105" not in out
 
     def test_tasks_without_a_protocol_name_are_still_labelled(self):
         out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
                             task_count=4)
         assert "Protocol — 4 tasks" in out
+
+    def test_a_protocol_with_no_tasks_points_at_the_app(self):
+        out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
+                            protocol_name="Foundation")
+        assert "Protocol — today's plan is in the app" in out
+
+
+class TestTheClock:
+    """24-hour time is how the database stores a reminder, not how a member reads
+    one at breakfast."""
+
+    @pytest.mark.parametrize("raw,shown", [
+        ("19:00", "7 pm"), ("07:30", "7:30 am"), ("00:15", "12:15 am"),
+        ("12:00", "12 pm"), ("12:30", "12:30 pm"), ("23:59", "11:59 pm"),
+        ("09:00", "9 am"), ("00:00", "12 am"),
+    ])
+    def test_times_read_as_people_say_them(self, raw, shown):
+        from app.services.digest import _ampm
+
+        assert _ampm(raw) == shown
+
+    def test_a_whole_hour_drops_its_minutes(self):
+        """"7 pm" is how it is said out loud; a colon only earns its place when the
+        minutes are not zero."""
+        from app.services.digest import _ampm
+
+        assert _ampm("19:00") == "7 pm"
+        assert _ampm("19:05") == "7:05 pm"
+
+    def test_unreadable_times_are_dropped_not_guessed(self):
+        from app.services.digest import _ampm
+
+        for bad in (None, "", "nope", "25:00", "12:99"):
+            assert _ampm(bad) is None
+
+    @pytest.mark.parametrize("hour,shown", [
+        (0, "12 am"), (9, "9 am"), (12, "12 pm"), (15, "3 pm"), (23, "11 pm")])
+    def test_bare_hours_for_the_sun_slots(self, hour, shown):
+        from app.services.digest import _ampm_hour
+
+        assert _ampm_hour(hour) == shown
+
+    def test_reminders_still_sort_chronologically(self):
+        """Sorted on the 24-hour string, shown in am/pm. Sorting the display text
+        would put "7 pm" before "9 am"."""
+        out = today_bullets(reminders=[
+            {"at": "21:00", "what": "Magnesium"},
+            {"at": "09:00", "what": "Walk"},
+            {"at": "07:30", "what": "Vitamin D"},
+        ])
+        assert out == ["7:30 am — Vitamin D", "9 am — Walk", "9 pm — Magnesium"]
+
+
+class TestCoachProtocols:
+    POSTURE = {"name": "Posture Reset", "week": 1, "weeksTotal": 4,
+               "tasks": [{"name": "Posture Reset"}]}
+    STRENGTH = {"name": "Strength Foundation", "week": 1, "weeksTotal": 4,
+                "tasks": [{"name": "Strength Foundation 4-Week, Day A"}]}
+    RESTING = {"name": "Fiber Maxing", "week": 2, "weeksTotal": 4, "tasks": []}
+
+    def test_a_protocol_with_nothing_due_today_is_absent(self):
+        """A coach protocol is a weekly schedule, so most rest on most days.
+        "Fiber Maxing — rest day" asks to be read and then says there is nothing to
+        do."""
+        from app.services.digest import coach_bullets
+
+        out = coach_bullets([self.RESTING])
+        assert out == []
+
+    def test_a_session_named_after_its_protocol_is_not_repeated(self):
+        """Live data: Posture Reset's Monday task is also called "Posture Reset".
+        "Posture Reset — Posture Reset" reads as a bug."""
+        from app.services.digest import coach_bullets
+
+        assert coach_bullets([self.POSTURE]) == ["Posture Reset (week 1 of 4)"]
+
+    def test_a_session_that_contains_its_protocol_name_is_trimmed(self):
+        """"Strength Foundation 4-Week, Day A" keeps the part that identifies the
+        session and drops the block descriptor the title already implies."""
+        from app.services.digest import coach_bullets
+
+        assert coach_bullets([self.STRENGTH]) == \
+            ["Strength Foundation — Day A (week 1 of 4)"]
+
+    def test_a_session_with_its_own_name_is_kept_whole(self):
+        from app.services.digest import coach_bullets
+
+        out = coach_bullets([{"name": "Posture Reset", "week": 1, "weeksTotal": 4,
+                              "tasks": [{"name": "Walk"}]}])
+        assert out == ["Posture Reset — Walk (week 1 of 4)"]
+
+    def test_the_week_counter_travels_with_the_session(self):
+        from app.services.digest import coach_bullets
+
+        assert "(week 1 of 4)" in coach_bullets([self.POSTURE])[0]
+
+    def test_they_sit_under_today_after_the_protocol_bullet(self):
+        out = build_morning(
+            sleep_hours=7.0, weight_logged=True, link=None,
+            protocol_name="Foundation", task_count=9,
+            coach=[self.POSTURE, self.STRENGTH],
+        )
+        assert out.index("Protocol — 9 tasks") < out.index("Posture Reset (week")
+        assert "Strength Foundation — Day A" in out
+
+    def test_no_coach_protocols_changes_nothing(self):
+        from app.services.digest import coach_bullets
+
+        assert coach_bullets(None) == []
+        assert coach_bullets([]) == []
+
+
+class TestSleepThatWasLoggedByHand:
+    def test_a_logged_night_is_not_asked_for_again(self):
+        """The bug: ctx.sleep_duration_hours is the WEARABLE figure, and a member
+        who tells the assistant how they slept has it written to
+        manual_health_entries instead. The digest kept asking for something they
+        had just given us."""
+        out = build_morning(sleep_hours=7.0, weight_logged=True, link=None)
+        assert "You slept 7h 00m" in out
+        assert "Not logged yet" not in out
+
+    def test_the_petal_parser_reads_the_vitals_format(self):
+        from app.services.reminder_scheduler import _sleep_hours_from_petals
+
+        assert _sleep_hours_from_petals([{"id": "sleep", "value": "7h 00m"}]) == 7.0
+        assert _sleep_hours_from_petals([{"id": "sleep", "value": "6h 45m"}]) == 6.75
+        assert _sleep_hours_from_petals([{"id": "sleep", "value": "8h"}]) == 8.0
+
+    def test_an_unreadable_petal_is_no_reading_rather_than_zero(self):
+        """A zero would be reported as a night of no sleep."""
+        from app.services.reminder_scheduler import _sleep_hours_from_petals
+
+        assert _sleep_hours_from_petals([{"id": "sleep", "value": "\u2713"}]) is None
+        assert _sleep_hours_from_petals([{"id": "water", "value": "1 L"}]) is None
+        assert _sleep_hours_from_petals(None) is None

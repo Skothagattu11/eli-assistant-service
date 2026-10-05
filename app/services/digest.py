@@ -213,6 +213,41 @@ def send_separately(reminders: list, all_windows: Dict[str, int]) -> list:
 # the brand voice rules apply here as much as in the app.
 
 
+def _ampm(hhmm: Optional[str]) -> Optional[str]:
+    """`19:00` -> `7 pm`, `07:30` -> `7:30 am`.
+
+    The digest spoke in 24-hour time because that is how the database stores a
+    reminder. Nobody reading a text at breakfast converts 19:00 in their head, and
+    this is a message rather than a schema.
+
+    `:00` is dropped because "7 pm" is how the time is said out loud; a minute
+    component only earns its colon when it is not zero.
+    """
+    if not hhmm:
+        return None
+    try:
+        h_str, _, m_str = str(hhmm).strip().partition(":")
+        h, m = int(h_str), int(m_str or 0)
+    except ValueError:
+        return None
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        return None
+    suffix = "am" if h < 12 else "pm"
+    h12 = h % 12 or 12
+    return f"{h12}:{m:02d} {suffix}" if m else f"{h12} {suffix}"
+
+
+def _ampm_hour(hour: Any) -> Optional[str]:
+    """An integer hour to `3 pm`. For the sun slots, which carry hours not times."""
+    try:
+        h = int(hour)
+    except (TypeError, ValueError):
+        return None
+    if not 0 <= h <= 23:
+        return None
+    return f"{h % 12 or 12} {'am' if h < 12 else 'pm'}"
+
+
 def _hm(hours: Optional[float]) -> Optional[str]:
     if hours is None:
         return None
@@ -407,7 +442,8 @@ def yesterday_bullets(day: Optional[Dict[str, Any]],
 def today_bullets(*, protocol_name: str = "", task_count: int = 0,
                   total_minutes: Optional[int] = None,
                   reminders: Optional[list] = None,
-                  sun: Optional[Dict[str, Any]] = None) -> list[str]:
+                  sun: Optional[Dict[str, Any]] = None,
+                  coach: Optional[list] = None) -> list[str]:
     """The plan, the reminders and the sun window — what today actually holds.
 
     REMINDERS ARE PREVIEWED HERE, AND STILL SENT AT THEIR TIME
@@ -432,18 +468,22 @@ def today_bullets(*, protocol_name: str = "", task_count: int = 0,
     """
     out: list[str] = []
 
-    # Labelled "Protocol", because "Foundation" on its own is a word the member has
-    # to recognise. It is the name of their protocol, and the bullet should say so
-    # — the label carries the meaning and the name identifies which one.
-    detail = [b for b in [
-        f"{task_count} task{'s' if task_count != 1 else ''}" if task_count else None,
-        f"{int(total_minutes)} min" if total_minutes else None,
-    ] if b]
-    if protocol_name:
-        out.append(f"Protocol — {protocol_name}"
-                   + (f", {', '.join(detail)}" if detail else ""))
-    elif detail:
-        out.append("Protocol — " + ", ".join(detail))
+    # "Protocol — 9 tasks", and nothing else.
+    #
+    # The name is dropped because it is noise to the person who owns it: every
+    # member on the base plan is on "Foundation", so the word distinguishes
+    # nothing and still has to be read. The duration is dropped because a total of
+    # 105 minutes across nine tasks is not a commitment anyone makes in one go —
+    # it reads as a cost, and the per-task times are in the app.
+    #
+    # protocol_name is still accepted so callers need no change, and it is still
+    # used to decide there IS a protocol worth a bullet.
+    if task_count:
+        out.append(f"Protocol — {task_count} task{'s' if task_count != 1 else ''}")
+    elif protocol_name:
+        out.append("Protocol — today's plan is in the app")
+
+    out.extend(coach_bullets(coach))
 
     # Grouped by time, same reason _reminder_lines groups: six supplements at
     # 07:30 is one line, not six.
@@ -457,12 +497,82 @@ def today_bullets(*, protocol_name: str = "", task_count: int = 0,
         names = by_time[at]
         what = names[0] if len(names) == 1 else (
             ", ".join(names[:-1]) + f" and {names[-1]}")
-        out.append(f"{at} — {what}")
+        # Sorted on the 24-hour string so the order is right, displayed in am/pm
+        # so it is readable. Both matter: sorting "7 pm" as text puts it before
+        # "9 am".
+        out.append(f"{_ampm(at) or at} — {what}")
 
     sun_line = sun_bullet(sun)
     if sun_line:
         out.append(sun_line)
 
+    return out
+
+
+def _session_label(task: str, protocol: str) -> str:
+    """Today's session, with the protocol's own name taken back out of it.
+
+    Live data: Posture Reset's Monday task is called "Posture Reset", and Strength
+    Foundation's is "Strength Foundation 4-Week, Day A". Printed beside the
+    protocol name those give "Posture Reset — Posture Reset" and "Strength
+    Foundation — Strength Foundation 4-Week, Day A", which read as bugs.
+
+    An exact match drops to nothing. A label that merely CONTAINS the protocol
+    name keeps its last comma-separated part, which is the part that identifies
+    the session — "Day A" — and discards the block descriptor the protocol title
+    already implies.
+    """
+    t, p = task.strip(), (protocol or "").strip()
+    if not p or not t:
+        return t
+    if t.lower() == p.lower():
+        return ""
+    if p.lower() in t.lower() and "," in t:
+        return t.rsplit(",", 1)[-1].strip()
+    return t
+
+
+def coach_bullets(coach: Optional[list]) -> list[str]:
+    """Today's session from each coach protocol the member is working.
+
+    WHY ONLY THE PROTOCOLS WITH SOMETHING DUE
+
+    A coach protocol is a weekly schedule, so most of them are resting on most
+    days. "Posture Reset — rest day" is a line that asks to be read and then says
+    there is nothing to do; a protocol with nothing due today simply does not
+    appear. The week counter travels with the session instead, which is where it
+    means something.
+
+    The name is NOT repeated when the session is called the same thing as the
+    protocol — live data has Posture Reset whose Monday task is also "Posture
+    Reset", and "Posture Reset — Posture Reset" reads as a bug.
+
+    Locked assignments never reach here: they are filtered out by the endpoint,
+    because locked means intake and coach review are still outstanding and there
+    is no plan yet to report.
+    """
+    out: list[str] = []
+    for p in coach or []:
+        tasks = p.get("tasks") or []
+        if not tasks:
+            continue
+        name = (p.get("name") or "").strip()
+        labels = [str(t.get("name") or "").strip() for t in tasks]
+        labels = [t for t in labels if t]
+
+        distinct = [_session_label(t, name) for t in labels]
+        body = ", ".join(t for t in distinct if t)
+
+        line = name or body or "Coach protocol"
+        if body and name:
+            line = f"{name} — {body}"
+
+        week, total = p.get("week"), p.get("weeksTotal")
+        if week and total:
+            line += f" (week {int(week)} of {int(total)})"
+        elif week:
+            line += f" (week {int(week)})"
+        out.append(line)
     return out
 
 
@@ -506,8 +616,10 @@ def sun_bullet(sun: Optional[Dict[str, Any]]) -> Optional[str]:
                   "minutes_needed": sun.get("minutes_needed")}]
 
     spans = " or ".join(
-        f"{int(sl['start_hour']):02d}:00 to {int(sl['end_hour']):02d}:00"
-        for sl in slots if sl.get("start_hour") is not None
+        f"{_ampm_hour(sl['start_hour'])} to {_ampm_hour(sl['end_hour'])}"
+        for sl in slots
+        if sl.get("start_hour") is not None
+        and _ampm_hour(sl.get("start_hour")) and _ampm_hour(sl.get("end_hour"))
     )
     if not spans:
         return None
@@ -798,7 +910,8 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
                   total_minutes: Optional[int] = None,
                   agenda: Optional[list] = None,
                   sun: Optional[Dict[str, Any]] = None,
-                  challenges: Optional[list] = None) -> Optional[str]:
+                  challenges: Optional[list] = None,
+                  coach: Optional[list] = None) -> Optional[str]:
     """Where they stand, what yesterday held, what today holds, what is missing.
 
     WHY THIS IS SECTIONED AND BULLETED
@@ -859,7 +972,7 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
         protocol_name=protocol_name, task_count=task_count,
         total_minutes=total_minutes,
         reminders=agenda if agenda is not None else reminders,
-        sun=sun,
+        sun=sun, coach=coach,
     ))
     # Between Today and what is missing, deliberately. A challenge is a reason to
     # do the things in Today, so it reads after them; and it is not a gap in their

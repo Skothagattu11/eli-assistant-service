@@ -2,6 +2,7 @@ from datetime import datetime, date, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import os
+import re
 import httpx
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -523,6 +524,28 @@ def _sun_logged(user_id: str, day: str) -> bool:
         return False
 
 
+_SLEEP_PETAL_RE = re.compile(r"(\d+)\s*h(?:\s*(\d+)\s*m)?", re.I)
+
+
+def _sleep_hours_from_petals(petals) -> Optional[float]:
+    """Hours from the vitals sleep petal, whose value is text like "7h 00m".
+
+    None when there is no sleep petal or it cannot be read — which the caller
+    treats as "no reading", not as zero. A zero here would be reported as a night
+    of no sleep.
+    """
+    for p in petals or []:
+        if (p or {}).get("id") != "sleep":
+            continue
+        raw = str((p or {}).get("value") or "")
+        m = _SLEEP_PETAL_RE.search(raw)
+        if not m:
+            return None
+        hours = int(m.group(1)) + (int(m.group(2) or 0) / 60.0)
+        return round(hours, 2) or None
+    return None
+
+
 async def _morning_extras(user_id: str, day: str, ctx) -> dict:
     """Readiness, yesterday and the week — the morning summary's inputs.
 
@@ -559,6 +582,21 @@ async def _morning_extras(user_id: str, day: str, ctx) -> dict:
                 snap = r.json() or {}
                 extras["readiness"] = snap.get("readiness")
                 extras["petals"] = snap.get("petals")
+                # SLEEP COMES FROM HERE, NOT FROM ctx.
+                #
+                # ctx.sleep_duration_hours is the wearable figure out of the
+                # context snapshot. A member who tells the assistant how they
+                # slept has it written to manual_health_entries through the vitals
+                # endpoint, which that snapshot does not pick up — so a logged
+                # night left the digest still saying "Sleep — reply with last
+                # night's hours", asking for something they had just given us.
+                #
+                # The vitals snapshot is the source that sees both: this member's
+                # sleep petal reads "7h 00m" with source "manual" while ctx has
+                # None. The caller falls back to ctx when there is no petal.
+                hours = _sleep_hours_from_petals(snap.get("petals"))
+                if hours is not None:
+                    extras["sleep_hours"] = hours
             else:
                 logger.info("digest.vitals_unavailable", status=r.status_code)
     except Exception as e:  # noqa: BLE001
@@ -625,6 +663,25 @@ async def _morning_extras(user_id: str, day: str, ctx) -> dict:
             logger.info("digest.challenges_unavailable", status=r.status_code)
     except Exception as e:  # noqa: BLE001
         logger.warning("digest.challenges_failed", error=str(e)[:160])
+
+    # Today's session from each coach protocol they are working.
+    #
+    # Only `active` assignments come back — the endpoint excludes `locked`, which
+    # is what this member's most-recently-assigned protocol actually is ("Skin
+    # Health & Acne", awaiting intake and coach review). Locked means there is no
+    # plan yet, so reporting its tasks would be inventing an instruction.
+    try:
+        base = settings.PERSONALIZATION_API_URL.rstrip("/")
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.get(
+                f"{base}/api/v2/entropy/coach-protocol/{user_id}/today",
+                params={"for_date": day}, headers=get_p_headers())
+        if r.status_code == 200:
+            extras["coach"] = (r.json() or {}).get("protocols") or []
+        else:
+            logger.info("digest.coach_unavailable", status=r.status_code)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("digest.coach_failed", error=str(e)[:160])
 
     # Today's plan, already in hand from the context fetch above.
     extras["protocol_name"] = getattr(ctx, "protocol_name", "") or ""
@@ -1010,8 +1067,15 @@ async def _run_reminders():
             )
 
             if due_name == "morning":
+                extras = await _morning_extras(user_id, today, ctx)
+                # The vitals snapshot sees a manually logged night; the context
+                # snapshot only sees the wearable. So when extras carries sleep it
+                # wins, and ctx is the fallback. Popped rather than passed, because
+                # sleep_hours is also an explicit argument below.
+                slept = extras.pop("sleep_hours", None)
                 content = digest.build_morning(
-                    sleep_hours=ctx.sleep_duration_hours,
+                    sleep_hours=(slept if slept is not None
+                                 else ctx.sleep_duration_hours),
                     weight_logged=day.get("weight_kg") is not None,
                     link=link, reminders=mine,
                     # `mine` is what this digest DELIVERS; `agenda` is everything
@@ -1021,7 +1085,7 @@ async def _run_reminders():
                     # a 09:00 supplement and a 21:00 magnesium were both invisible
                     # at 07:00. The standalone sends are unchanged.
                     agenda=all_reminders,
-                    **await _morning_extras(user_id, today, ctx),
+                    **extras,
                 )
             elif due_name == "afternoon":
                 content = digest.build_afternoon(
