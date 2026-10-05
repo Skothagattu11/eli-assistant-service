@@ -606,6 +606,26 @@ async def _morning_extras(user_id: str, day: str, ctx) -> dict:
     except Exception as e:  # noqa: BLE001
         logger.warning("digest.sun_failed", error=str(e)[:160])
 
+    # Active challenges, with progress and what is still needed.
+    #
+    # Fetched rather than read from the DB here because the challenge model is not
+    # obvious and belongs to the service that owns it: every ACTIVE challenge in
+    # production is `tracking: v2`, participation is club membership rather than a
+    # `challenge_participants` row, and progress comes from an RPC indexed by
+    # challenge week. Duplicating that in the scheduler would mean two places to
+    # fix when it changes again.
+    try:
+        base = settings.PERSONALIZATION_API_URL.rstrip("/")
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.get(f"{base}/api/v1/community/challenges/active",
+                            params={"user_id": user_id}, headers=get_p_headers())
+        if r.status_code == 200:
+            extras["challenges"] = (r.json() or {}).get("challenges") or []
+        else:
+            logger.info("digest.challenges_unavailable", status=r.status_code)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("digest.challenges_failed", error=str(e)[:160])
+
     # Today's plan, already in hand from the context fetch above.
     extras["protocol_name"] = getattr(ctx, "protocol_name", "") or ""
     tasks = getattr(ctx, "tasks", None) or []

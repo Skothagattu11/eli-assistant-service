@@ -435,19 +435,51 @@ class TestTheSunWindow:
     reading their day in full could not see it.
     """
 
-    def test_a_window_names_the_hours_and_the_minutes(self):
+    def test_it_says_what_it_is_for_and_names_the_slot(self):
+        """The first version was "Sun — 10:00 to 17:00 is best, about 3 min", and
+        every part of that was a problem: "Sun" is a noun where an instruction
+        should be, seven hours is the daylight rather than a recommendation, and
+        three minutes came from the linear rate that understates by 2-4x."""
         from app.services.digest import sun_bullet
 
-        out = sun_bullet({"available": True, "start_hour": 11, "end_hour": 14,
-                          "minutes_needed": 18.4})
-        assert out == "Sun — 11:00 to 14:00 is best, about 18 min"
+        out = sun_bullet({"available": True, "slots": [
+            {"start_hour": 12, "end_hour": 15, "minutes_needed": 12.9}]})
+        assert out == "Best sunlight — 12:00 to 15:00, about 13 min outside"
+
+    def test_two_slots_are_offered_as_a_choice(self):
+        from app.services.digest import sun_bullet
+
+        out = sun_bullet({"available": True, "slots": [
+            {"start_hour": 11, "end_hour": 12, "minutes_needed": 14.0},
+            {"start_hour": 15, "end_hour": 16, "minutes_needed": 16.0}]})
+        assert "11:00 to 12:00 or 15:00 to 16:00" in out
+        # The shortest of them: they pick one, so the number has to hold for
+        # whichever they reach first.
+        assert "about 14 min" in out
 
     def test_a_single_digit_hour_is_padded(self):
         from app.services.digest import sun_bullet
 
         assert "09:00 to 11:00" in sun_bullet(
-            {"available": True, "start_hour": 9, "end_hour": 11,
-             "minutes_needed": 25})
+            {"available": True, "slots": [
+                {"start_hour": 9, "end_hour": 11, "minutes_needed": 25}]})
+
+    def test_sun_already_gone_is_its_own_answer(self):
+        """Distinct from "too low". The sun was worth catching and it is now too
+        late to say so, which is not the same as there being none."""
+        from app.services.digest import sun_bullet
+
+        out = sun_bullet({"available": False, "reason": "too_late_today"})
+        assert "has passed" in out
+
+    def test_a_legacy_payload_still_renders(self):
+        """An older personalization revision sends start_hour/end_hour with no
+        slots. Degrading to the old shape beats dropping the line."""
+        from app.services.digest import sun_bullet
+
+        out = sun_bullet({"available": True, "start_hour": 10, "end_hour": 16,
+                          "minutes_needed": 4})
+        assert "10:00 to 16:00" in out
 
     def test_low_uv_is_said_out_loud(self):
         """"The sun will not do it today" stops someone standing outside in
@@ -542,12 +574,12 @@ class TestTheSections:
             yesterday={"meals": [1, 2], "water_ml": 1800},
             protocol_name="Foundation", task_count=4,
             agenda=[{"at": "21:00", "what": "Magnesium"}],
-            sun={"available": True, "start_hour": 10, "end_hour": 13,
-                 "minutes_needed": 22},
+            sun={"available": True, "slots": [
+                {"start_hour": 10, "end_hour": 13, "minutes_needed": 22}]},
         )
         assert "Yesterday" in out and "Today" in out
         assert "21:00 — Magnesium" in out
-        assert "Sun — 10:00 to 13:00" in out
+        assert "Best sunlight — 10:00 to 13:00" in out
         assert "Not logged yet" in out
         # And never a score it does not have.
         assert "Readiness 0" not in out
@@ -610,3 +642,131 @@ class TestTheSections:
         out = missing_bullets(sleep_hours=7.0, weight_logged=False,
                               yesterday={"meals": [1]})
         assert out == ["Weight — if you are near the scale"]
+
+
+class TestChallenges:
+    """Grouped by what to do, not listed one by one.
+
+    Real data drove this: the member is in four active challenges and three want
+    exactly the same thing. Listed separately that is three near-identical bullets
+    telling them to do one thing, which reads as three obligations and buries the
+    fourth.
+    """
+
+    ACTIVE_MIN = {
+        "metric": "active_minutes",
+        "requirement": {"metric": "active_minutes", "daysPerWeek": 4,
+                        "minSessionMinutes": 10},
+    }
+
+    def _three_sharing_one_action(self):
+        return [
+            {**self.ACTIVE_MIN, "title": "October Momentum Club",
+             "progress": {"activeDays": 0}},
+            {**self.ACTIVE_MIN, "title": "Move Mavericks",
+             "progress": {"activeDays": 2}},
+            {**self.ACTIVE_MIN, "title": "Most active",
+             "progress": {"activeDays": 0}},
+        ]
+
+    def test_three_challenges_wanting_one_thing_are_one_bullet(self):
+        from app.services.digest import challenge_bullets
+
+        out = challenge_bullets(self._three_sharing_one_action())
+        assert len(out) == 1
+        assert "Most active, Move Mavericks, October Momentum Club" in out[0]
+
+    def test_the_instruction_leads_and_carries_the_numbers(self):
+        from app.services.digest import challenge_bullets
+
+        out = challenge_bullets(self._three_sharing_one_action())[0]
+        assert out.startswith("4 days of 10+ active min")
+
+    def test_progress_is_the_furthest_along_of_the_group(self):
+        """They did the work once; showing the lowest would understate it."""
+        from app.services.digest import challenge_bullets
+
+        assert "(2 of 4)" in challenge_bullets(self._three_sharing_one_action())[0]
+
+    def test_it_stays_short_enough_to_read_on_a_phone(self):
+        """The first version was 112 characters and wrapped to three lines, with
+        more boilerplate than information."""
+        from app.services.digest import challenge_bullets
+
+        assert len(challenge_bullets(self._three_sharing_one_action())[0]) < 95
+
+    def test_different_bars_for_one_metric_stay_separate(self):
+        """"4 days" and "6 days" cannot share a line."""
+        from app.services.digest import challenge_bullets
+
+        out = challenge_bullets([
+            {"title": "Easy", "metric": "active_minutes",
+             "requirement": {"metric": "active_minutes", "daysPerWeek": 4,
+                             "minSessionMinutes": 10}, "progress": {}},
+            {"title": "Hard", "metric": "active_minutes",
+             "requirement": {"metric": "active_minutes", "daysPerWeek": 6,
+                             "minSessionMinutes": 20}, "progress": {}},
+        ])
+        assert len(out) == 2
+
+    def test_a_target_with_no_numbers_gets_no_invented_progress(self):
+        """A monthly show-up says `monthly: true` and nothing else. "0 of 0" would
+        be data we made up."""
+        from app.services.digest import challenge_bullets
+
+        out = challenge_bullets([{"title": "October Show-Up", "metric": "showup",
+                                  "requirement": {"metric": "showup",
+                                                  "period": "month"},
+                                  "progress": {"activeDays": 0}}])
+        assert out == ["Show up (a class or check-in counts) — October Show-Up"]
+        assert " of " not in out[0]
+
+    def test_one_em_dash_per_bullet(self):
+        """The show-up action used to contain its own em-dash, so the line had two
+        doing different jobs."""
+        from app.services.digest import challenge_bullets
+
+        out = challenge_bullets([{"title": "X", "metric": "showup",
+                                  "requirement": {}, "progress": {}}])
+        assert out[0].count("—") == 1
+
+    def test_an_unknown_metric_is_dropped_not_rendered_blank(self):
+        from app.services.digest import challenge_bullets
+
+        assert challenge_bullets([{"title": "Mystery", "metric": "vibes",
+                                   "requirement": {}, "progress": {}}]) == []
+
+    def test_no_challenges_means_no_section(self):
+        from app.services.digest import challenge_bullets
+
+        assert challenge_bullets(None) == []
+        assert challenge_bullets([]) == []
+
+    def test_the_section_sits_between_today_and_what_is_missing(self):
+        """A challenge is a reason to do the things in Today, so it reads after
+        them; it is not a gap in their logging, so it is not under Not logged yet.
+        """
+        out = build_morning(
+            sleep_hours=7.0, weight_logged=False, link=None,
+            readiness={"score": 70, "confidence": "high"},
+            protocol_name="Foundation", task_count=3,
+            challenges=[{"title": "October Show-Up", "metric": "showup",
+                         "requirement": {}, "progress": {}}],
+        )
+        assert out.index("\nToday\n") < out.index("\nChallenges\n")
+        assert out.index("\nChallenges\n") < out.index("\nNot logged yet\n")
+
+
+class TestTheProtocolLabel:
+    def test_the_plan_bullet_says_protocol(self):
+        """"Foundation" alone is a word the member has to recognise. The label
+        carries the meaning; the name says which one."""
+        out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
+                            protocol_name="Foundation", task_count=9,
+                            total_minutes=105)
+        assert "Protocol — Foundation, 9 tasks, 105 min" in out
+
+    def test_tasks_without_a_protocol_name_are_still_labelled(self):
+        out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
+                            task_count=4)
+        assert "Protocol — 4 tasks" in out

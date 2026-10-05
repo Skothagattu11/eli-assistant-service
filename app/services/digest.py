@@ -432,14 +432,18 @@ def today_bullets(*, protocol_name: str = "", task_count: int = 0,
     """
     out: list[str] = []
 
-    plan = [b for b in [
-        protocol_name or None,
+    # Labelled "Protocol", because "Foundation" on its own is a word the member has
+    # to recognise. It is the name of their protocol, and the bullet should say so
+    # — the label carries the meaning and the name identifies which one.
+    detail = [b for b in [
         f"{task_count} task{'s' if task_count != 1 else ''}" if task_count else None,
         f"{int(total_minutes)} min" if total_minutes else None,
     ] if b]
-    if plan:
-        out.append(" — ".join([plan[0], ", ".join(plan[1:])]) if len(plan) > 1
-                   else plan[0])
+    if protocol_name:
+        out.append(f"Protocol — {protocol_name}"
+                   + (f", {', '.join(detail)}" if detail else ""))
+    elif detail:
+        out.append("Protocol — " + ", ".join(detail))
 
     # Grouped by time, same reason _reminder_lines groups: six supplements at
     # 07:30 is one line, not six.
@@ -463,34 +467,179 @@ def today_bullets(*, protocol_name: str = "", task_count: int = 0,
 
 
 def sun_bullet(sun: Optional[Dict[str, Any]]) -> Optional[str]:
-    """`Sun — 11:00 to 14:00 is best, about 18 min` or the honest alternative.
+    """`Best sunlight — 12:00 to 15:00, about 13 min outside` or the honest
+    alternative.
 
-    The one genuinely time-sensitive thing in the morning message: everything else
-    can be acted on whenever, and this cannot. It already existed inside the cron
-    that fires the vitamin D push, where the member reading their day could not see
-    it.
+    WHY NOT "Sun — 10:00 to 17:00 is best, about 3 min"
 
-    A low-UV day returns a line too. "The sun will not do it today" is a real
-    answer and stops someone standing outside in February for nothing; silence
-    would read as there being no information.
+    That was the first version and it told a member nothing. "Sun" is not a label,
+    it is a noun sitting where an instruction should be. Seven hours is not a
+    recommendation, it is the daylight. And three minutes was wrong — it came from
+    the linear synthesis rate, which overstates speed by two to four times against
+    the saturating curve the app itself uses.
+
+    So: the words say what it is for, the hours come from `slots` (tight bands
+    around the genuine peak), and the minutes come from the saturating model. The
+    legacy start_hour/end_hour keys are still read as a fallback so an older
+    payload degrades to the old shape rather than vanishing.
     """
     if not sun:
         return None
+
     if not sun.get("available"):
-        if sun.get("reason") == "uv_too_low":
-            return "Sun — UV is too low today to be worth timing"
+        reason = sun.get("reason")
+        if reason == "uv_too_low":
+            return "Best sunlight — not today, UV is too low to be worth timing"
+        if reason == "too_late_today":
+            return "Best sunlight — today's useful sun has passed"
         # no_location and no_uv are not the member's problem to hear about every
         # morning. The assistant can ask for a location when it comes up.
         return None
 
-    start, end = sun.get("start_hour"), sun.get("end_hour")
-    if start is None or end is None:
+    slots = sun.get("slots") or []
+    if not slots:
+        # An older payload, or one with only the legacy window.
+        start, end = sun.get("start_hour"), sun.get("end_hour")
+        if start is None or end is None:
+            return None
+        slots = [{"start_hour": start, "end_hour": end,
+                  "minutes_needed": sun.get("minutes_needed")}]
+
+    spans = " or ".join(
+        f"{int(sl['start_hour']):02d}:00 to {int(sl['end_hour']):02d}:00"
+        for sl in slots if sl.get("start_hour") is not None
+    )
+    if not spans:
         return None
-    mins = sun.get("minutes_needed")
-    line = f"Sun — {int(start):02d}:00 to {int(end):02d}:00 is best"
-    if isinstance(mins, (int, float)) and mins > 0:
-        line += f", about {int(round(mins))} min"
+
+    line = f"Best sunlight — {spans}"
+    # The shortest of the slots: the member picks one, so the number has to be
+    # the one that is true for whichever they pick soonest.
+    mins = [sl.get("minutes_needed") for sl in slots
+            if isinstance(sl.get("minutes_needed"), (int, float))]
+    if mins:
+        line += f", about {int(round(min(mins)))} min outside"
     return line
+
+
+#: The instruction for a challenge whose target carries no numbers, keyed by
+#: metric. Short verb phrases: the bullet is an instruction, so it starts with the
+#: verb and not with a category label.
+_CHALLENGE_ACTION = {
+    # Parenthesised, not em-dashed: the names are appended after an em-dash, and
+    # "Show up — a class or check-in counts — October Show-Up" has two of them
+    # doing different jobs in one line.
+    "showup": "Show up (a class or check-in counts)",
+    "active_minutes": "Get some active minutes in",
+    "steps": "Hit your step target",
+    "steps_target": "Hit your step target",
+    "protein_g": "Hit your protein target",
+    "nutrition_log": "Log your food",
+    "workout_session": "Get a workout in",
+}
+
+#: The unit each metric is counted in, for a target that does carry numbers.
+_CHALLENGE_UNIT = {
+    "active_minutes": "active min",
+    "workout_session": "workout",
+    "nutrition_log": "food log",
+}
+
+
+def _challenge_instruction(metric: str, req: Dict[str, Any]) -> Optional[str]:
+    """One short instruction combining the action and its numbers.
+
+    WHY THESE ARE NOT TWO SEPARATE PIECES
+
+    The first version read "Get your active minutes in — 4 days this week, 10+ min
+    each (2 of 4) · Most active, Move Mavericks and October Momentum Club": 112
+    characters, three lines on a phone, and the boilerplate was longer than the
+    information. For a metric with a target, the target IS the instruction — "4
+    days of 10+ active min" says everything "get your active minutes in" says, in
+    half the words — so the two are built together and the names get the room.
+
+    None when the metric is unknown, which drops the challenge rather than
+    rendering a bullet that says nothing.
+    """
+    days = req.get("daysPerWeek")
+    total = req.get("totalDays")
+    floor = req.get("minSessionMinutes")
+    bar = req.get("threshold")
+    unit = _CHALLENGE_UNIT.get(metric)
+
+    if days and unit:
+        core = f"{int(days)} days of {int(floor)}+ {unit}" if floor else \
+               f"{int(days)} days of {unit}"
+        return core
+    if days:
+        return f"{int(days)} days this week"
+
+    if total:
+        if bar and metric in ("steps", "steps_target") and int(bar) > 1:
+            return f"{int(bar):,} steps, {int(total)} days"
+        if metric == "workout_session":
+            return f"{int(total)} workout{'s' if total != 1 else ''}"
+        if metric == "nutrition_log":
+            return f"{int(total)} days logging food"
+        if unit:
+            return f"{int(total)} days of {unit}"
+        return f"{int(total)} days"
+
+    return _CHALLENGE_ACTION.get(metric)
+
+
+def _join(names: list[str]) -> str:
+    """Comma-separated, no "and". Three challenge names are long enough without
+    three extra characters, and this is a list rather than a sentence."""
+    return ", ".join(names)
+
+
+def challenge_bullets(challenges: Optional[list]) -> list[str]:
+    """Active challenges, grouped by WHAT TO DO rather than listed one by one.
+
+    THE GROUPING IS THE POINT
+
+    Real data: this member is in four active challenges, and three of them want
+    exactly the same thing — four days of ten-plus active minutes. Listed
+    separately that is three near-identical bullets telling them to do one thing,
+    which reads as three obligations and buries the fourth.
+
+    So the instruction leads and the challenges it counts for follow: "do this,
+    and it counts for these". One bullet per thing to actually do.
+
+    Progress is only shown when the challenge states a target. A monthly show-up
+    says `monthly: true` and nothing else, so "0 of 0" would be invented.
+    """
+    groups: dict[str, dict] = {}
+    for c in challenges or []:
+        metric = c.get("metric") or "custom"
+        req = c.get("requirement") or {}
+        instruction = _challenge_instruction(metric, req)
+        if not instruction:
+            continue
+        # Same instruction is one bullet. Different bars for the same metric —
+        # "4 days" and "6 days" — produce different instructions and so stay apart.
+        g = groups.setdefault(instruction, {"titles": [], "done": None, "target": None})
+        title = (c.get("title") or "").strip()
+        if title:
+            g["titles"].append(title)
+        done = (c.get("progress") or {}).get("activeDays")
+        target = req.get("daysPerWeek") or req.get("totalDays")
+        if isinstance(done, int) and target:
+            # The furthest along of the group: the member has done the work once,
+            # and showing the lowest would understate it.
+            g["done"] = done if g["done"] is None else max(g["done"], done)
+            g["target"] = target
+
+    out: list[str] = []
+    for instruction, g in groups.items():
+        line = instruction
+        if g["target"]:
+            line += f" ({g['done']} of {int(g['target'])})"
+        if g["titles"]:
+            line += f" — {_join(sorted(g['titles']))}"
+        out.append(line)
+    return out
 
 
 def missing_bullets(*, sleep_hours: Optional[float] = None,
@@ -648,7 +797,8 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
                   task_count: int = 0,
                   total_minutes: Optional[int] = None,
                   agenda: Optional[list] = None,
-                  sun: Optional[Dict[str, Any]] = None) -> Optional[str]:
+                  sun: Optional[Dict[str, Any]] = None,
+                  challenges: Optional[list] = None) -> Optional[str]:
     """Where they stand, what yesterday held, what today holds, what is missing.
 
     WHY THIS IS SECTIONED AND BULLETED
@@ -680,6 +830,10 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
     SECTION STILL SENDS — withholding the summary until someone logs sleep
     punishes them for the thing being asked for.
 
+    `challenges` is the member's active challenges from
+    GET /api/v1/community/challenges/active, grouped here by what they ask for
+    rather than listed one by one — see challenge_bullets.
+
     `agenda` is all of today's reminders, for the preview; `reminders` is the
     subset this digest DELIVERS. When only `reminders` is passed the preview falls
     back to it, so an un-updated caller shows what it carries rather than nothing.
@@ -707,6 +861,10 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
         reminders=agenda if agenda is not None else reminders,
         sun=sun,
     ))
+    # Between Today and what is missing, deliberately. A challenge is a reason to
+    # do the things in Today, so it reads after them; and it is not a gap in their
+    # logging, so it does not belong under Not logged yet.
+    c = _section("Challenges", challenge_bullets(challenges))
     m = _section("Not logged yet", missing_bullets(
         sleep_hours=sleep_hours,
         weight_logged=weight_logged,
@@ -714,7 +872,7 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
         readiness_scored=scored or readiness is None,
     ))
 
-    for block in (y, t, m):
+    for block in (y, t, c, m):
         if block:
             lines.append("")          # a blank line between sections
             lines.extend(block)
