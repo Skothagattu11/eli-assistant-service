@@ -133,8 +133,16 @@ async def main() -> int:
         # script is for looking at the message, so fetch it regardless.
         extras["sun"] = await _sun_window(user_id)
 
+    # extras may carry sleep_hours read off the vitals sleep petal, which sees a
+    # manually logged night where ctx (the wearable snapshot) does not. It wins;
+    # ctx is the fallback. Popped because sleep_hours is also passed explicitly.
+    slept = extras.pop("sleep_hours", None)
+    if slept is not None:
+        print(f"    sleep (vitals petal)  {slept}h  <- overrides ctx")
+
     text = digest.build_morning(
-        sleep_hours=getattr(ctx, "sleep_duration_hours", None),
+        sleep_hours=(slept if slept is not None
+                     else getattr(ctx, "sleep_duration_hours", None)),
         weight_logged=day_log.get("weight_kg") is not None,
         link=link,
         reminders=reminders,
