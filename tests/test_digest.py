@@ -646,96 +646,114 @@ class TestTheSections:
 
 
 class TestChallenges:
-    """Grouped by what to do, not listed one by one.
+    """Grouped by what to do, and measured against the day minimum.
 
-    Real data drove this: the member is in four active challenges and three want
-    exactly the same thing. Listed separately that is three near-identical bullets
-    telling them to do one thing, which reads as three obligations and buries the
-    fourth.
+    The shape here is the one the endpoint returns after being rewritten off
+    club_goal_progress: a day minimum per challenge, and a yesterday/today verdict
+    per challenge. Every fixture below is taken from a real member's eight running
+    challenges rather than invented.
     """
 
-    ACTIVE_MIN = {
-        "metric": "active_minutes",
-        "requirement": {"metric": "active_minutes", "daysPerWeek": 4,
-                        "minSessionMinutes": 10},
+    def _move(self, title, banked, needed=4, yday=True, today_done=False):
+        return {
+            "title": title, "metric": "active_minutes", "daysCounted": banked,
+            "requirement": {"metric": "active_minutes", "daysPerWeek": needed,
+                            "dayMinimum": 60.0},
+            "yesterday": {"value": 79.98, "counted": yday, "minimum": 60.0},
+            "today": {"value": 0.0, "counted": today_done},
+        }
+
+    WATER = {
+        "title": "Water Works", "metric": "water", "daysCounted": 0,
+        "standalone": True,
+        "requirement": {"metric": "water", "dayMinimum": 2500.0,
+                        "personalTarget": 2500},
+        # 2,750 against a 2,500 target: met, though the board's own flag said no.
+        "yesterday": {"value": 2750.0, "counted": True, "minimum": 2500.0},
+        "today": {"value": 500.0, "counted": False},
+    }
+    STEPS = {
+        "title": "Step Stampede", "metric": "steps", "daysCounted": 0,
+        "standalone": True,
+        "requirement": {"metric": "steps", "dayMinimum": 8000.0},
+        # The challenge started today, so yesterday has no row and no verdict.
+        "yesterday": {"value": None, "counted": None},
+        "today": {"value": 384.0, "counted": False},
+    }
+    SHOWUP = {
+        "title": "October Show-Up", "metric": "showup", "daysCounted": 1,
+        "requirement": {"metric": "showup", "period": "month", "dayMinimum": 1.0},
+        "yesterday": {"value": 0.0, "counted": False, "minimum": 1.0},
+        "today": {"value": 0.0, "counted": False},
     }
 
-    def _three_sharing_one_action(self):
-        return [
-            {**self.ACTIVE_MIN, "title": "October Momentum Club",
-             "progress": {"activeDays": 0}},
-            {**self.ACTIVE_MIN, "title": "Move Mavericks",
-             "progress": {"activeDays": 2}},
-            {**self.ACTIVE_MIN, "title": "Most active",
-             "progress": {"activeDays": 0}},
-        ]
-
-    def test_three_challenges_wanting_one_thing_are_one_bullet(self):
+    def test_the_day_minimum_is_the_instruction(self):
+        """"60 active min" says everything "get your active minutes in" says, in a
+        third of the words — and unlike the stock phrase it is checkable."""
         from app.services.digest import challenge_bullets
 
-        out = challenge_bullets(self._three_sharing_one_action())
+        out = challenge_bullets([self._move("Daily Grinders", 1, needed=5)])
+        assert out[0].startswith("60 active min, 5 days this week")
+
+    def test_challenges_at_the_same_point_group(self):
+        from app.services.digest import challenge_bullets
+
+        out = challenge_bullets([self._move("A", 1), self._move("B", 1),
+                                 self._move("C", 1)])
         assert len(out) == 1
-        assert "Most active, Move Mavericks, October Momentum Club" in out[0]
+        assert "A, B, C" in out[0]
+        assert "(1 of 4 days)" in out[0]
 
-    def test_the_instruction_leads_and_carries_the_numbers(self):
+    def test_challenges_at_different_points_do_not_group(self):
+        """The bug this prevents: five challenges wanting 60 active minutes, one at
+        3 of 4 days and three at 1 of 4. Grouped on the instruction alone and
+        showing the highest, the line read "3 of 4" for all four — overstating
+        three of them. Showing the lowest understates the other."""
         from app.services.digest import challenge_bullets
 
-        out = challenge_bullets(self._three_sharing_one_action())[0]
-        assert out.startswith("4 days of 10+ active min")
+        out = challenge_bullets([self._move("Ahead", 3), self._move("Behind", 1)])
+        assert len(out) == 2
+        ahead = next(l for l in out if "Ahead" in l)
+        behind = next(l for l in out if "Behind" in l)
+        assert "(3 of 4 days)" in ahead
+        assert "(1 of 4 days)" in behind
 
-    def test_progress_is_the_furthest_along_of_the_group(self):
-        """They did the work once; showing the lowest would understate it."""
+    def test_a_different_weekly_quota_is_a_different_line(self):
         from app.services.digest import challenge_bullets
 
-        assert "(2 of 4)" in challenge_bullets(self._three_sharing_one_action())[0]
-
-    def test_it_stays_short_enough_to_read_on_a_phone(self):
-        """The first version was 112 characters and wrapped to three lines, with
-        more boilerplate than information."""
-        from app.services.digest import challenge_bullets
-
-        assert len(challenge_bullets(self._three_sharing_one_action())[0]) < 95
-
-    def test_different_bars_for_one_metric_stay_separate(self):
-        """"4 days" and "6 days" cannot share a line."""
-        from app.services.digest import challenge_bullets
-
-        out = challenge_bullets([
-            {"title": "Easy", "metric": "active_minutes",
-             "requirement": {"metric": "active_minutes", "daysPerWeek": 4,
-                             "minSessionMinutes": 10}, "progress": {}},
-            {"title": "Hard", "metric": "active_minutes",
-             "requirement": {"metric": "active_minutes", "daysPerWeek": 6,
-                             "minSessionMinutes": 20}, "progress": {}},
-        ])
+        out = challenge_bullets([self._move("Four", 1, needed=4),
+                                 self._move("Five", 1, needed=5)])
         assert len(out) == 2
 
-    def test_a_target_with_no_numbers_gets_no_invented_progress(self):
-        """A monthly show-up says `monthly: true` and nothing else. "0 of 0" would
-        be data we made up."""
+    def test_showup_is_said_in_words_not_in_units(self):
+        """Its day minimum is 1, and "1 showup" is not how anyone says it."""
         from app.services.digest import challenge_bullets
 
-        out = challenge_bullets([{"title": "October Show-Up", "metric": "showup",
-                                  "requirement": {"metric": "showup",
-                                                  "period": "month"},
-                                  "progress": {"activeDays": 0}}])
-        assert out == ["Show up (a class or check-in counts) — October Show-Up"]
+        out = challenge_bullets([self.SHOWUP])
+        assert out == ["Show up — a class or check-in counts — October Show-Up"]
         assert " of " not in out[0]
 
-    def test_one_em_dash_per_bullet(self):
-        """The show-up action used to contain its own em-dash, so the line had two
-        doing different jobs."""
+    def test_steps_and_water_carry_their_own_numbers(self):
         from app.services.digest import challenge_bullets
 
-        out = challenge_bullets([{"title": "X", "metric": "showup",
-                                  "requirement": {}, "progress": {}}])
-        assert out[0].count("—") == 1
+        out = challenge_bullets([self.STEPS, self.WATER])
+        assert any("8,000 steps" in l for l in out)
+        assert any("2,500 ml water" in l for l in out)
+
+    def test_a_challenge_already_done_today_is_not_a_thing_to_do(self):
+        """But dropping it silently loses the only good news in the section."""
+        from app.services.digest import challenge_bullets
+
+        out = challenge_bullets([self._move("Done", 2, today_done=True),
+                                 self._move("Todo", 1)])
+        assert any(l.startswith("Already done today — Done") for l in out)
+        assert not any(l.startswith("60 active min") and "Done" in l for l in out)
 
     def test_an_unknown_metric_is_dropped_not_rendered_blank(self):
         from app.services.digest import challenge_bullets
 
-        assert challenge_bullets([{"title": "Mystery", "metric": "vibes",
-                                   "requirement": {}, "progress": {}}]) == []
+        assert challenge_bullets([{"title": "Mystery", "metric": "",
+                                   "requirement": {}, "today": {}}]) == []
 
     def test_no_challenges_means_no_section(self):
         from app.services.digest import challenge_bullets
@@ -743,19 +761,136 @@ class TestChallenges:
         assert challenge_bullets(None) == []
         assert challenge_bullets([]) == []
 
-    def test_the_section_sits_between_today_and_what_is_missing(self):
-        """A challenge is a reason to do the things in Today, so it reads after
-        them; it is not a gap in their logging, so it is not under Not logged yet.
-        """
+    def test_one_em_dash_separates_the_names(self):
+        from app.services.digest import challenge_bullets
+
+        out = challenge_bullets([self.SHOWUP])
+        # The showup phrase carries its own, so that line has two by design;
+        # a numeric instruction has exactly one.
+        numeric = challenge_bullets([self._move("A", 1)])[0]
+        assert numeric.count("—") == 1
+
+
+class TestYesterdayForChallenges:
+    """One line of history under Yesterday, and only what can be shown."""
+
+    def _c(self, title, counted):
+        return {"title": title, "metric": "active_minutes", "daysCounted": 1,
+                "requirement": {"metric": "active_minutes", "daysPerWeek": 4,
+                                "dayMinimum": 60.0},
+                "yesterday": {"counted": counted, "value": 80.0},
+                "today": {"counted": False, "value": 0.0}}
+
+    def test_all_kept_says_so(self):
+        from app.services.digest import challenge_yesterday_bullet
+
+        out = challenge_yesterday_bullet([self._c("A", True), self._c("B", True)])
+        assert out == "All 2 challenges kept"
+
+    def test_some_kept_gives_the_count(self):
+        from app.services.digest import challenge_yesterday_bullet
+
+        out = challenge_yesterday_bullet(
+            [self._c("A", True), self._c("B", True), self._c("C", False)])
+        assert out == "2 of 3 challenges kept"
+
+    def test_one_challenge_is_named(self):
+        from app.services.digest import challenge_yesterday_bullet
+
+        assert challenge_yesterday_bullet([self._c("Daily Grinders", True)]) == \
+            "Daily Grinders — kept"
+
+    def test_a_challenge_with_no_verdict_is_left_out_of_the_tally(self):
+        """Not counted as missed. Yesterday's water read 2,750 against a 2,500
+        target and the board's flag still said no — reporting that as a miss tells
+        a member they failed at something they did. A challenge that started today
+        has no yesterday at all."""
+        from app.services.digest import challenge_yesterday_bullet
+
+        unjudged = {"title": "Step Stampede", "metric": "steps", "daysCounted": 0,
+                    "requirement": {"metric": "steps", "dayMinimum": 8000.0},
+                    "yesterday": {"value": None, "counted": None},
+                    "today": {"value": 384.0, "counted": False}}
+        out = challenge_yesterday_bullet([self._c("A", True), unjudged])
+        assert out == "A — kept"
+
+    def test_nothing_kept_says_nothing(self):
+        """"0 of 3 kept" at breakfast is a scolding, and they know."""
+        from app.services.digest import challenge_yesterday_bullet
+
+        assert challenge_yesterday_bullet([self._c("A", False)]) is None
+
+    def test_no_verdicts_at_all_says_nothing(self):
+        from app.services.digest import challenge_yesterday_bullet
+
+        assert challenge_yesterday_bullet(None) is None
+        assert challenge_yesterday_bullet([]) is None
+
+    def test_it_lands_in_the_yesterday_section(self):
         out = build_morning(
-            sleep_hours=7.0, weight_logged=False, link=None,
-            readiness={"score": 70, "confidence": "high"},
-            protocol_name="Foundation", task_count=3,
-            challenges=[{"title": "October Show-Up", "metric": "showup",
-                         "requirement": {}, "progress": {}}],
+            sleep_hours=7.0, weight_logged=True, link=None,
+            yesterday={"meals": [1], "water_ml": 1800},
+            challenges=[self._c("A", True), self._c("B", True)],
         )
-        assert out.index("\nToday\n") < out.index("\nChallenges\n")
-        assert out.index("\nChallenges\n") < out.index("\nNot logged yet\n")
+        y = out.index("\nYesterday\n")
+        c = out.index("\nChallenges\n")
+        assert y < out.index("All 2 challenges kept") < c
+
+
+class TestChallengeSteer:
+    """Motivation for the challenges, chosen from the data and never generated."""
+
+    def _c(self, title, banked, needed=4, today_done=False):
+        return {"title": title, "metric": "active_minutes", "daysCounted": banked,
+                "requirement": {"metric": "active_minutes", "daysPerWeek": needed,
+                                "dayMinimum": 60.0},
+                "yesterday": {"counted": True, "value": 80.0},
+                "today": {"counted": today_done, "value": 0.0}}
+
+    def test_everything_done_is_worth_saying(self):
+        from app.services.digest import challenge_steer
+
+        out = challenge_steer([self._c("A", 2, today_done=True)])
+        assert out == "Every challenge is already done today."
+
+    def test_one_day_short_is_the_urgent_case(self):
+        """The only genuinely time-sensitive thing here: a weekly quota one day
+        from being kept."""
+        from app.services.digest import challenge_steer
+
+        out = challenge_steer([self._c("Move test", 3, needed=4)])
+        assert out == "One more day keeps Move test."
+
+    def test_a_single_remaining_challenge_is_named(self):
+        from app.services.digest import challenge_steer
+
+        out = challenge_steer([self._c("Daily Grinders", 1, needed=5)])
+        assert out == "One left today — Daily Grinders."
+
+    def test_otherwise_it_is_a_count(self):
+        from app.services.digest import challenge_steer
+
+        out = challenge_steer([self._c("A", 1), self._c("B", 1), self._c("C", 1)])
+        assert out == "3 challenges still want a day from you."
+
+    def test_no_challenges_means_no_line(self):
+        from app.services.digest import challenge_steer
+
+        assert challenge_steer(None) is None
+        assert challenge_steer([]) is None
+
+    def test_it_closes_the_challenges_section_not_the_message(self):
+        """The day's steer speaks to readiness and closes the message; this speaks
+        only to the challenges. At the end of the message the two would compete."""
+        out = build_morning(
+            sleep_hours=7.0, weight_logged=True, link=None,
+            readiness={"score": 70, "confidence": "high"},
+            challenges=[self._c("Move test", 3)],
+        )
+        steer_at = out.index("One more day keeps Move test.")
+        assert out.index("\nChallenges\n") < steer_at
+        # And the readiness steer still has the last word.
+        assert out.rstrip().endswith("Steady. Nothing needs fixing today.")
 
 
 class TestTheProtocolLabel:

@@ -656,124 +656,201 @@ def sun_bullet(sun: Optional[Dict[str, Any]]) -> Optional[str]:
     return line
 
 
-#: The instruction for a challenge whose target carries no numbers, keyed by
-#: metric. Short verb phrases: the bullet is an instruction, so it starts with the
-#: verb and not with a category label.
-_CHALLENGE_ACTION = {
-    # Parenthesised, not em-dashed: the names are appended after an em-dash, and
-    # "Show up — a class or check-in counts — October Show-Up" has two of them
-    # doing different jobs in one line.
-    "showup": "Show up (a class or check-in counts)",
-    "active_minutes": "Get some active minutes in",
-    "steps": "Hit your step target",
-    "steps_target": "Hit your step target",
-    "protein_g": "Hit your protein target",
+#: How a metric is said, and in what unit. The instruction is built from the
+#: challenge's own day minimum rather than from a stock phrase, because the
+#: minimum IS the instruction — "60 active min" says everything "get your active
+#: minutes in" says, in a third of the words.
+_CHALLENGE_UNIT = {
+    "active_minutes": ("active min", 0),
+    "active_days": ("active min", 0),
+    "steps": ("steps", 0),
+    "water": ("ml water", 0),
+    "showup": (None, 0),
+    "nutrition": ("kcal", 0),
+    "protein_g": ("g protein", 0),
+}
+
+#: What to do when a challenge states no number worth repeating. A monthly
+#: show-up has a minimum of 1, and "1 showup" is not how anyone says it.
+_CHALLENGE_PLAIN = {
+    "showup": "Show up — a class or check-in counts",
     "nutrition_log": "Log your food",
     "workout_session": "Get a workout in",
 }
 
-#: The unit each metric is counted in, for a target that does carry numbers.
-_CHALLENGE_UNIT = {
-    "active_minutes": "active min",
-    "workout_session": "workout",
-    "nutrition_log": "food log",
-}
+
+def _num(v: Any, places: int = 0) -> str:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return ""
+    return f"{f:,.{places}f}" if places else f"{round(f):,}"
 
 
-def _challenge_instruction(metric: str, req: Dict[str, Any]) -> Optional[str]:
-    """One short instruction combining the action and its numbers.
-
-    WHY THESE ARE NOT TWO SEPARATE PIECES
-
-    The first version read "Get your active minutes in — 4 days this week, 10+ min
-    each (2 of 4) · Most active, Move Mavericks and October Momentum Club": 112
-    characters, three lines on a phone, and the boilerplate was longer than the
-    information. For a metric with a target, the target IS the instruction — "4
-    days of 10+ active min" says everything "get your active minutes in" says, in
-    half the words — so the two are built together and the names get the room.
+def _challenge_instruction(c: Dict[str, Any]) -> Optional[str]:
+    """One short instruction, built from the day minimum.
 
     None when the metric is unknown, which drops the challenge rather than
     rendering a bullet that says nothing.
     """
-    days = req.get("daysPerWeek")
-    total = req.get("totalDays")
-    floor = req.get("minSessionMinutes")
-    bar = req.get("threshold")
-    unit = _CHALLENGE_UNIT.get(metric)
+    metric = c.get("metric") or ""
+    req = c.get("requirement") or {}
+    minimum = req.get("dayMinimum")
 
-    if days and unit:
-        core = f"{int(days)} days of {int(floor)}+ {unit}" if floor else \
-               f"{int(days)} days of {unit}"
-        return core
-    if days:
-        return f"{int(days)} days this week"
+    plain = _CHALLENGE_PLAIN.get(metric)
+    unit, places = _CHALLENGE_UNIT.get(metric, (None, 0))
 
-    if total:
-        if bar and metric in ("steps", "steps_target") and int(bar) > 1:
-            return f"{int(bar):,} steps, {int(total)} days"
-        if metric == "workout_session":
-            return f"{int(total)} workout{'s' if total != 1 else ''}"
-        if metric == "nutrition_log":
-            return f"{int(total)} days logging food"
-        if unit:
-            return f"{int(total)} days of {unit}"
-        return f"{int(total)} days"
-
-    return _CHALLENGE_ACTION.get(metric)
+    if unit and minimum:
+        core = f"{_num(minimum, places)} {unit}"
+        days = req.get("daysPerWeek")
+        return f"{core}, {int(days)} days this week" if days else core
+    if plain:
+        return plain
+    if unit:
+        return f"Get your {unit} in"
+    return None
 
 
 def _join(names: list[str]) -> str:
-    """Comma-separated, no "and". Three challenge names are long enough without
-    three extra characters, and this is a list rather than a sentence."""
     return ", ".join(names)
 
 
 def challenge_bullets(challenges: Optional[list]) -> list[str]:
-    """Active challenges, grouped by WHAT TO DO rather than listed one by one.
+    """What today needs, grouped by WHAT TO DO rather than listed per challenge.
 
     THE GROUPING IS THE POINT
 
-    Real data: this member is in four active challenges, and three of them want
-    exactly the same thing — four days of ten-plus active minutes. Listed
-    separately that is three near-identical bullets telling them to do one thing,
-    which reads as three obligations and buries the fourth.
+    Real data: this member is in eight running challenges and five of them want
+    the same thing — 60 active minutes. Listed separately that is five
+    near-identical bullets for one piece of work, which reads as five obligations
+    and buries the three that are actually different.
 
-    So the instruction leads and the challenges it counts for follow: "do this,
-    and it counts for these". One bullet per thing to actually do.
+    So the instruction leads and the challenges it counts for follow. One bullet
+    per thing to do.
 
-    Progress is only shown when the challenge states a target. A monthly show-up
-    says `monthly: true` and nothing else, so "0 of 0" would be invented.
+    ALREADY DONE TODAY IS SAID, NOT REPEATED
+
+    A challenge whose day is already banked is not a thing to do, but dropping it
+    silently loses the only good news in the section. Those collapse into one
+    closing line instead.
     """
-    groups: dict[str, dict] = {}
+    groups: dict[tuple, dict] = {}
+    done: list[str] = []
+
     for c in challenges or []:
-        metric = c.get("metric") or "custom"
-        req = c.get("requirement") or {}
-        instruction = _challenge_instruction(metric, req)
+        title = (c.get("title") or "").strip()
+        if (c.get("today") or {}).get("counted"):
+            if title:
+                done.append(title)
+            continue
+
+        instruction = _challenge_instruction(c)
         if not instruction:
             continue
-        # Same instruction is one bullet. Different bars for the same metric —
-        # "4 days" and "6 days" — produce different instructions and so stay apart.
-        g = groups.setdefault(instruction, {"titles": [], "done": None, "target": None})
-        title = (c.get("title") or "").strip()
+
+        banked = c.get("daysCounted")
+        target = (c.get("requirement") or {}).get("daysPerWeek")
+        has_count = isinstance(banked, int) and bool(target)
+
+        # THE DAY COUNT IS PART OF THE KEY, NOT A SUMMARY OF THE GROUP.
+        #
+        # Five challenges wanting 60 active minutes still group — that is one
+        # piece of work. But they are at different points: on real data Move test
+        # had 3 of 4 days banked while three others had 1. Grouping them and
+        # showing the highest read as "3 of 4" for all four, which overstates
+        # three of them, and showing the lowest understates the one.
+        #
+        # So same instruction AND same position group; different positions are
+        # genuinely different lines, because "one more day keeps this" is true of
+        # one of them and not the others.
+        key = (instruction, banked if has_count else None,
+               target if has_count else None)
+        g = groups.setdefault(key, {"titles": [], "banked": None, "needed": None})
         if title:
             g["titles"].append(title)
-        done = (c.get("progress") or {}).get("activeDays")
-        target = req.get("daysPerWeek") or req.get("totalDays")
-        if isinstance(done, int) and target:
-            # The furthest along of the group: the member has done the work once,
-            # and showing the lowest would understate it.
-            g["done"] = done if g["done"] is None else max(g["done"], done)
-            g["target"] = target
+        if has_count:
+            g["banked"], g["needed"] = banked, target
 
     out: list[str] = []
-    for instruction, g in groups.items():
+    for (instruction, _banked, _needed), g in groups.items():
         line = instruction
-        if g["target"]:
-            line += f" ({g['done']} of {int(g['target'])})"
+        if g["needed"]:
+            line += f" ({g['banked']} of {int(g['needed'])} days)"
         if g["titles"]:
             line += f" — {_join(sorted(g['titles']))}"
         out.append(line)
+
+    if done:
+        out.append(f"Already done today — {_join(sorted(done))}")
     return out
+
+
+def challenge_yesterday_bullet(challenges: Optional[list]) -> Optional[str]:
+    """How yesterday went for the challenges, as one line under Yesterday.
+
+    WHY ONE LINE AND NOT ONE PER CHALLENGE
+
+    Yesterday is a recap, and the member cannot act on it. Eight challenges would
+    be eight lines of history above the three things they can still do today,
+    which inverts what the message is for.
+
+    WHAT COUNTS AS DONE
+
+    Only what can be shown. `counted` is true on evidence — the board's own flag,
+    or a figure clearing a minimum that can be stated — and None when neither is
+    available. A challenge with no verdict is left out of the tally rather than
+    counted as missed: yesterday's water read 2,750 against a 2,500 target and the
+    flag still said no, and reporting that as a miss would be telling a member
+    they failed at something they did.
+    """
+    judged = [c for c in (challenges or [])
+              if (c.get("yesterday") or {}).get("counted") is not None]
+    if not judged:
+        return None
+
+    kept = [c for c in judged if (c.get("yesterday") or {}).get("counted")]
+    if not kept:
+        return None
+
+    if len(kept) == len(judged):
+        if len(judged) == 1:
+            return f"{(kept[0].get('title') or 'Challenge')} — kept"
+        return f"All {len(judged)} challenges kept"
+    return f"{len(kept)} of {len(judged)} challenges kept"
+
+
+def challenge_steer(challenges: Optional[list]) -> Optional[str]:
+    """One line of motivation for the challenges, read off the data.
+
+    Chosen, never generated — the same rule as steer_line. The order is what a
+    person would lead with:
+
+      1. everything already done today, which deserves saying
+      2. a streak about to break, which is the only urgent case here
+      3. one challenge left, which is the easiest thing to finish
+      4. otherwise, the count
+
+    Nothing here invents a number or a stake. "Keep it going" with no evidence
+    behind it is the kind of line that teaches people to stop reading.
+    """
+    live = [c for c in (challenges or []) if c.get("metric")]
+    if not live:
+        return None
+
+    todo = [c for c in live if not (c.get("today") or {}).get("counted")]
+    if not todo:
+        return "Every challenge is already done today."
+
+    # A week's quota that is one day short, where the week is nearly gone.
+    for c in todo:
+        req = c.get("requirement") or {}
+        target, banked = req.get("daysPerWeek"), c.get("daysCounted")
+        if target and isinstance(banked, int) and target - banked == 1:
+            return f"One more day keeps {c.get('title') or 'your challenge'}."
+
+    if len(todo) == 1:
+        return f"One left today — {todo[0].get('title') or 'your challenge'}."
+    return f"{len(todo)} challenges still want a day from you."
 
 
 def missing_bullets(*, sleep_hours: Optional[float] = None,
@@ -989,7 +1066,14 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
 
     lines = [head]
 
-    y = _section("Yesterday", yesterday_bullets(yesterday, classes_this_week))
+    # The challenge recap rides in the Yesterday section rather than the
+    # Challenges one: it is history, and Challenges is the list of things that can
+    # still be done today. Appended last so the metrics they logged come first.
+    y_bullets = yesterday_bullets(yesterday, classes_this_week)
+    kept = challenge_yesterday_bullet(challenges)
+    if kept and y_bullets:
+        y_bullets.append(kept)
+    y = _section("Yesterday", y_bullets)
     t = _section("Today", today_bullets(
         protocol_name=protocol_name, task_count=task_count,
         total_minutes=total_minutes,
@@ -999,7 +1083,15 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
     # Between Today and what is missing, deliberately. A challenge is a reason to
     # do the things in Today, so it reads after them; and it is not a gap in their
     # logging, so it does not belong under Not logged yet.
-    c = _section("Challenges", challenge_bullets(challenges))
+    c_bullets = challenge_bullets(challenges)
+    # One line of motivation, inside the section it is about. The day's overall
+    # steer closes the whole message and speaks to readiness; this speaks only to
+    # the challenges, and putting it at the end of the message would make the two
+    # compete.
+    c_steer = challenge_steer(challenges)
+    if c_bullets and c_steer:
+        c_bullets.append(c_steer)
+    c = _section("Challenges", c_bullets)
     m = _section("Not logged yet", missing_bullets(
         sleep_hours=sleep_hours,
         weight_logged=weight_logged,
