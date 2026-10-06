@@ -814,6 +814,32 @@ class TestYesterdayForChallenges:
         out = challenge_yesterday_bullet([self._c("A", True), unjudged])
         assert out == "A — kept"
 
+    def test_all_is_only_said_when_it_is_all_of_them(self):
+        """The live case once club challenges are filtered out: three challenges,
+        two with a verdict. "All 2 challenges kept" shrinks the member's list to
+        make a cleaner sentence, so the kept ones are named instead."""
+        from app.services.digest import challenge_yesterday_bullet
+
+        unjudged = {"title": "Step Stampede", "metric": "steps", "daysCounted": 0,
+                    "requirement": {"metric": "steps", "dayMinimum": 8000.0},
+                    "yesterday": {"value": None, "counted": None},
+                    "today": {"value": 384.0, "counted": False}}
+        out = challenge_yesterday_bullet(
+            [self._c("Daily Grinders", True), self._c("Water Works", True), unjudged])
+        assert out == "Daily Grinders and Water Works — kept"
+
+    def test_many_kept_with_some_unjudged_falls_back_to_a_count(self):
+        """Four names in one bullet is a list, not a sentence — and without "All"
+        the count no longer claims to cover everything."""
+        from app.services.digest import challenge_yesterday_bullet
+
+        unjudged = {"title": "New one", "metric": "steps", "daysCounted": 0,
+                    "requirement": {"metric": "steps", "dayMinimum": 8000.0},
+                    "yesterday": {"counted": None}, "today": {"counted": False}}
+        out = challenge_yesterday_bullet(
+            [self._c(n, True) for n in "ABCD"] + [unjudged])
+        assert out == "4 challenges kept"
+
     def test_nothing_kept_says_nothing(self):
         """"0 of 3 kept" at breakfast is a scolding, and they know."""
         from app.services.digest import challenge_yesterday_bullet

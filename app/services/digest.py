@@ -711,6 +711,13 @@ def _challenge_instruction(c: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _and(names: list[str]) -> str:
+    """Prose join, for a sentence rather than a list."""
+    if len(names) <= 1:
+        return names[0] if names else ""
+    return ", ".join(names[:-1]) + f" and {names[-1]}"
+
+
 def _join(names: list[str]) -> str:
     return ", ".join(names)
 
@@ -812,10 +819,26 @@ def challenge_yesterday_bullet(challenges: Optional[list]) -> Optional[str]:
     if not kept:
         return None
 
+    titles = [c.get("title") or "Challenge" for c in kept]
+
     if len(kept) == len(judged):
-        if len(judged) == 1:
-            return f"{(kept[0].get('title') or 'Challenge')} — kept"
-        return f"All {len(judged)} challenges kept"
+        # "ALL" ONLY WHEN IT IS ACTUALLY ALL OF THEM.
+        #
+        # The tally covers judged challenges, which is not always every challenge:
+        # one that started today has no yesterday to report. With three challenges
+        # and two judged, "All 2 challenges kept" reads as though there were two —
+        # it quietly shrinks the member's list to make a cleaner sentence.
+        #
+        # So the count is only spoken when it is the whole set. Otherwise the kept
+        # ones are named, which is both shorter at these sizes and unambiguous
+        # about what is being claimed.
+        if len(judged) == len(challenges or []):
+            if len(judged) == 1:
+                return f"{titles[0]} — kept"
+            return f"All {len(judged)} challenges kept"
+        if len(titles) <= 3:
+            return f"{_and(titles)} — kept"
+        return f"{len(kept)} challenges kept"
     return f"{len(kept)} of {len(judged)} challenges kept"
 
 

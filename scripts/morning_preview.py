@@ -45,7 +45,12 @@ import httpx  # noqa: E402
 
 from app.core.config import settings  # noqa: E402
 from app.core.database import get_supabase  # noqa: E402
-from app.services import digest, log_writer  # noqa: E402
+from app.services import digest
+from app.services.reminder_scheduler import (  # noqa: E402
+    _morning_extras,
+    _SUMMARY_ALLOWLIST,
+    log_writer,
+)
 from app.services.context_service import ContextService  # noqa: E402
 
 BAR = "=" * 74
@@ -193,25 +198,61 @@ async def preview(user_id: str, day: str, show_reminders: bool) -> None:
     print(f"    tasks / minutes       {len(getattr(ctx, 'tasks', []) or [])} / {total_min}")
     print(f"    active reminders      {len(reminders)}")
 
-    sun = await _sun_window(user_id)
+    # THE SCHEDULER'S OWN INPUTS, NOT A SECOND SET OF THEM.
+    #
+    # This used to assemble its arguments by hand, and had drifted: it knew
+    # nothing of challenges or coach protocols, so the preview showed a message
+    # with sections the member would actually receive simply missing. A preview
+    # that renders a subset of the real thing is worse than no preview, because it
+    # is trusted.
+    #
+    # _morning_extras is what the 07:00 job calls. Using it means the only things
+    # assembled here are the three the job reads from elsewhere — the night, the
+    # scale and the reminders — and anything added to the digest in future appears
+    # here without this file being touched.
+    # THE ROLLOUT GATE IS NOT A PREVIEW GATE.
+    #
+    # _morning_extras returns {} for anyone outside MORNING_SUMMARY_USER_IDS, and
+    # that variable lives in Cloud Run, not in .env — so run locally this script
+    # silently rendered the stripped-down fallback digest (no readiness, no
+    # challenges, no coach, no protocol) and labelled it as the member's message.
+    # The same class of mistake as the one above: a preview that is a subset of
+    # the real thing, and trusted.
+    #
+    # Scoped to the one member being previewed rather than "*", so this cannot
+    # turn into a way of previewing a digest nobody is enrolled in and believing
+    # it ships.
+    os.environ[_SUMMARY_ALLOWLIST] = str(user_id)
+
+    extras = await _morning_extras(user_id, day, ctx)
+    if "sun" not in extras:
+        # _morning_extras only fetches the window for allowlisted members; this
+        # script exists to look at the message, so fetch it regardless.
+        extras["sun"] = await _sun_window(user_id)
+
+    slept = extras.pop("sleep_hours", None)
+    sun = extras.get("sun")
     print(f"    sun window            {sun}")
+    ch = extras.get("challenges") or []
+    print(f"    challenges            {len(ch)}"
+          + (f"  ({sum(1 for c in ch if (c.get('today') or {}).get('counted'))} already done today)"
+             if ch else "  <- none came back; is the endpoint deployed?"))
+    coach = extras.get("coach") or []
+    print(f"    coach protocols       {len(coach)}"
+          f"  ({sum(1 for c in coach if c.get('tasks'))} with a session today)")
+    if slept is not None:
+        print(f"    sleep (vitals petal)  {slept}h  <- overrides ctx")
 
     text = digest.build_morning(
-        sleep_hours=getattr(ctx, "sleep_duration_hours", None),
+        sleep_hours=(slept if slept is not None
+                     else getattr(ctx, "sleep_duration_hours", None)),
         weight_logged=today_log.get("weight_kg") is not None,
         link="https://entropylifestyle.com/m#<code>",
         reminders=reminders,
         # Everything due today, which is what the Today section previews. The
         # scheduler passes the same list.
         agenda=reminders,
-        sun=sun,
-        readiness=readiness,
-        petals=petals,
-        yesterday=yesterday_log,
-        classes_this_week=classes,
-        protocol_name=getattr(ctx, "protocol_name", "") or "",
-        task_count=len(getattr(ctx, "tasks", []) or []),
-        total_minutes=total_min,
+        **extras,
     )
 
     print("\n  MESSAGE OUT")
