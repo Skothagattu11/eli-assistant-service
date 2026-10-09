@@ -940,9 +940,11 @@ def _member_local_now(user_id: str) -> datetime:
 async def _run_reminders():
     """Called every 5 minutes. Sends due task reminders and morning briefs."""
     db = get_supabase()
-    today = date.today().isoformat()
     from datetime import timedelta
-    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    # No server-wide `today` here on purpose. It is resolved per member inside
+    # the loop, because one UTC date for everybody is what sent "Nothing logged
+    # yet today" to members who had logged all day. _member_today falls back to
+    # the server's date itself when a timezone cannot be resolved.
 
     activations = get_active_activations(db)
     if not activations:
@@ -982,6 +984,23 @@ async def _run_reminders():
         number = act.get("phone_number")
         if not number:
             continue
+
+        # TODAY WHERE THE MEMBER IS, NOT WHERE THE SERVER IS.
+        #
+        # This loop used one `date.today()` computed once, for everybody. Cloud
+        # Run is UTC, and the evening digest goes out at 20:30 local — 00:30
+        # UTC — so for every Eastern member that date was ALREADY TOMORROW. The
+        # evening message then read an empty day and said "Nothing logged yet
+        # today" to someone who had logged all day.
+        #
+        # It was not intermittent, it was the evening: morning (07:00 local,
+        # 11:00 UTC) and afternoon (13:00, 17:00 UTC) both fall before the
+        # rollover and were always right, which is what made it look random.
+        #
+        # log_writer._member_today is the fix that already existed for exactly
+        # this bug on the logging side; the digests simply never used it.
+        today = log_writer._member_today(user_id).isoformat()
+        yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
 
         try:
             ctx = await _context_service.fetch(user_id, today)

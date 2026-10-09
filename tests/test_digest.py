@@ -1187,3 +1187,61 @@ def test_solo_or_missing_standing_says_nothing():
 def test_at_most_three_standings():
     many = [_ch(f"C{i}", rank=1, members=2, tied=False, gap=1, unit="days", doneToday=0) for i in range(5)]
     assert len(standing_bullets(many)) == 3
+
+
+class TestTheEveningDigestReadsTheMembersOwnDay:
+    """"Nothing logged yet today" reached members who had logged all day.
+
+    _run_reminders computed ONE `date.today()` for everybody. Cloud Run is UTC
+    and the evening digest goes out at 20:30 local, which is 00:30 UTC — so for
+    every Eastern member that date was already TOMORROW, and the evening message
+    read an empty day.
+
+    It was not intermittent, it was the evening. These cases are the three
+    windows against America/New_York (UTC-4), which is the fallback timezone and
+    the one most members are in.
+    """
+
+    @staticmethod
+    def _utc_date_at(local_hour: int, local_minute: int = 0, offset: int = 4):
+        """The UTC calendar date when it is this local time, as date.today() saw it."""
+        from datetime import datetime, timedelta, timezone
+
+        local = datetime(2026, 10, 9, local_hour, local_minute, tzinfo=timezone.utc)
+        return (local + timedelta(hours=offset)).date()
+
+    def test_morning_and_afternoon_were_always_right(self):
+        """Which is exactly why the bug read as random rather than as the evening."""
+        day = __import__("datetime").date(2026, 10, 9)
+        assert self._utc_date_at(7, 0) == day, "07:00 local -> 11:00 UTC"
+        assert self._utc_date_at(13, 0) == day, "13:00 local -> 17:00 UTC"
+
+    def test_the_evening_window_fell_on_the_next_utc_day(self):
+        from datetime import date
+
+        assert self._utc_date_at(20, 30) == date(2026, 10, 10), \
+            "20:30 local is 00:30 UTC — the server date is tomorrow"
+
+    def test_the_default_evening_window_is_the_one_that_breaks(self):
+        """Not a hypothetical hour: FIXED['evening'] is 20:30."""
+        from app.services.digest import FIXED
+        from datetime import date
+
+        hour, minute = FIXED["evening"]
+        assert (hour, minute) == (20, 30)
+        assert self._utc_date_at(hour, minute) == date(2026, 10, 10)
+
+    def test_the_loop_no_longer_holds_a_server_wide_today(self):
+        """The fix is that the date is per member, so a single shared one must
+        not come back. Asserted on the source because the alternative is
+        standing up the whole scheduler loop to observe one variable."""
+        import inspect
+
+        from app.services import reminder_scheduler
+
+        src = inspect.getsource(reminder_scheduler._run_reminders)
+        head = src.split("for act in activations:")[0]
+        assert "date.today()" not in head, \
+            "a server-wide today is back in _run_reminders"
+        assert "_member_today(user_id)" in src, \
+            "the per-member date is gone"
