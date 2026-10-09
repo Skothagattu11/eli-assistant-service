@@ -301,16 +301,17 @@ DECLARATIONS = [
             "save to their photos or post. Use it when they ask for their card, ask to "
             "share their day, say yes to being offered one, or ask how to post their "
             "progress. Pick the kind from what the day holds: 'nutrition' when the "
-            "conversation is about food they logged, 'sunlight' for a sun session, and "
-            "'day' for everything else - the whole day on one card. The link opens the "
-            "card ready to save or share, so do not explain how; just send it."
+            "conversation is about food they logged, 'sunlight' for a sun session, "
+            "'weight' for a weigh-in, and 'day' for everything else - the whole day on "
+            "one card. The link opens the card ready to save or share, so do not explain "
+            "how; just send it."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
                 "kind": types.Schema(
                     type=types.Type.STRING,
-                    enum=["day", "nutrition", "sunlight"],
+                    enum=["day", "nutrition", "sunlight", "weight"],
                     description="Which card. 'day' is the whole day and the safe default.",
                 ),
                 "day": types.Schema(
@@ -1092,6 +1093,7 @@ async def execute(
             "day": (None, "vitals"),
             "nutrition": ("food", "nutrition"),
             "sunlight": ("sunlight", "sunlight"),
+            "weight": ("weight", "weight"),
         }
         kind = (args.get("kind") or "day").strip().lower()
         metric, share = CARDS.get(kind, CARDS["day"])
