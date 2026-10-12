@@ -65,6 +65,12 @@ def format_moment(row: dict) -> Optional[str]:
     extra = row.get("extra_data") or {}
     title = (extra.get("title") or "").strip()
     body = (extra.get("body") or row.get("reference_preview") or "").strip()
+
+    # Who the teammate is to THIS member (companion C1b puts it on their own
+    # row): "Sammy hit today's goal" becomes "Your wife Sammy hit today's goal".
+    rel, name = (extra.get("relationship") or "").strip(), (extra.get("source_name") or "").strip()
+    if rel and name and title.startswith(name):
+        title = f"Your {rel} {title}"
     if not title and not body:
         return None
     return f"{title}\n{body}".strip() if title and body else (title or body)

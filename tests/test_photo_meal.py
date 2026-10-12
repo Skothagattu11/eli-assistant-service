@@ -27,6 +27,7 @@ import pytest
 
 from app.api import sendblue_webhook as wh
 from app.services import log_writer
+from tests.fake_drafts import FakeDrafts
 
 PLATE = {
     "is_food": True,
@@ -46,12 +47,11 @@ NOT_FOOD = {"is_food": False, "saw": "a laptop on a desk"}
 
 @pytest.fixture
 def held():
-    """Capture the pending draft instead of writing it."""
-    store = {}
-    with patch.object(log_writer, "set_pending",
-                      side_effect=lambda uid, db, val: store.__setitem__(uid, val)), \
+    """Capture drafts in memory instead of writing them."""
+    fake = FakeDrafts()
+    with patch.object(log_writer, "meal_drafts", fake.module()), \
          patch.object(log_writer, "get_supabase", return_value=object()):
-        yield store
+        yield fake
 
 
 class TestTheFoodGate:
@@ -61,7 +61,8 @@ class TestTheFoodGate:
         assert out["pending"] is True
         assert out["from_photo"] is True
         assert out["total"]["calories"] == 485
-        assert held["u-1"]["meal"]["totals"]["calories"] == 485
+        assert held.open_drafts("u-1")[-1]["meal"]["totals"]["calories"] == 485
+        assert held.open_drafts("u-1")[-1]["source"] == "photo"
 
     async def test_a_photo_of_something_else_is_named_not_guessed(self, held):
         """The water-bottle case. No draft, no numbers, no log."""
@@ -70,7 +71,7 @@ class TestTheFoodGate:
         assert out["not_food"] is True
         assert out["saw"] == "a laptop on a desk"
         assert "total" not in out and "items" not in out
-        assert held == {}                       # nothing held for confirmation
+        assert held.rows == []                  # nothing held for confirmation
 
     async def test_food_with_nothing_itemised_refuses(self, held):
         """is_food true and an empty plate. Refusing beats inventing a meal."""
@@ -78,14 +79,14 @@ class TestTheFoodGate:
                           AsyncMock(return_value={"is_food": True, "items": []})):
             out = await log_writer.estimate_meal_from_photo("u-1", b"x", "image/jpeg")
         assert "error" in out
-        assert held == {}
+        assert held.rows == []
 
     async def test_an_unreadable_photo_is_an_error_not_a_meal(self, held):
         with patch.object(log_writer, "_parse_photo",
                           AsyncMock(side_effect=ValueError("could not read that photo"))):
             out = await log_writer.estimate_meal_from_photo("u-1", b"x", "image/jpeg")
         assert out["error"] == "could not read that photo"
-        assert held == {}
+        assert held.rows == []
 
 
 class TestGuardsBeforeTheModel:

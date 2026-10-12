@@ -68,6 +68,32 @@ async def _fetch_plan(user_id: str, for_date: str) -> Optional[dict]:
         return None
 
 
+#: How long a meal draft keeps "done" / "ok" for itself.
+DRAFT_CLAIM_MINUTES = 30
+
+
+def _fresh_draft(user_id: str, db: Client) -> bool:
+    """An open meal draft created in the last DRAFT_CLAIM_MINUTES."""
+    try:
+        from app.crud import meal_drafts  # noqa: PLC0415
+
+        drafts = meal_drafts.open_drafts(user_id, db)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("dispatch.drafts_read_failed", error=str(exc)[:120])
+        return False
+    if not drafts:
+        return False
+    # A nudge counts: "yes" to "want me to log it?" is an answer, not a task.
+    newest = max(meal_drafts.last_touched(d) or "" for d in drafts)
+    try:
+        ts = datetime.fromisoformat(newest.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - ts).total_seconds() < DRAFT_CLAIM_MINUTES * 60
+
+
 async def _patch_checkin_rating(user_id: str, date_str: str, rating: int) -> None:
     base = settings.PERSONALIZATION_API_URL
     try:
@@ -122,7 +148,11 @@ async def dispatch(
         session["pending_checkin"] = True
     if _lc.get("pending_swap"):
         session["pending_swap"] = True
-    if _lc.get("pending_meal"):
+    # A meal draft claims "done" / "ok" / 👍 as answers to "Good to log?" — but
+    # only while it is fresh. It used to claim them all day, so "done" for a
+    # task at 4pm confirmed a breakfast estimate instead. After 30 minutes the
+    # router is itself again; the assistant still sees the draft and can ask.
+    if can_write and _fresh_draft(user_id, db):
         session["pending_meal"] = True
 
     intent = _intent_router.classify_regex(text, session)

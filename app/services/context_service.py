@@ -178,6 +178,16 @@ class UserContext:
     weekly_category_progress: dict = field(default_factory=dict)
     # {category: {target, actual, completion_pct}}
 
+    # ── Challenges ────────────────────────────────────────────────────
+    # The member's running challenges from /community/challenges/active —
+    # participation-scoped, so standalone challenges are included — with
+    # requirement, today, daysCounted and standing (rank, leader, gap).
+    challenges: list = field(default_factory=list)
+    # True only when the list was actually read. An empty list that loaded means
+    # "in no running challenges"; one that did not load means "unknown" — and
+    # the model must be told which, because given silence it invented two.
+    challenges_loaded: bool = False
+
 
 class ContextService:
     """Fetches and caches user context. One instance per app (singleton in main.py)."""
@@ -229,13 +239,26 @@ class ContextService:
             # return_exceptions so one failing does not cancel the other: the
             # SC profile is explicitly non-fatal, and losing the snapshot
             # because an enrichment call timed out would be a bad trade.
-            snap_r, sc_r = await asyncio.gather(
+            snap_r, sc_r, ch_r = await asyncio.gather(
                 client.get(f"{base}/api/v1/context/{user_id}/snapshot",
                            params={"date": for_date}),
                 client.get(f"{base}/api/v1/sc/profile",
                            params={"user_id": user_id}),
+                # The same list the morning digest reads. The chat had none of
+                # it, so "how am I doing in Step Stampede" was answered blind.
+                client.get(f"{base}/api/v1/community/challenges/active",
+                           params={"user_id": user_id}),
                 return_exceptions=True,
             )
+
+            # Mapped first: the snapshot branch below returns early on failure,
+            # and a missing plan is no reason to forget the challenges.
+            try:
+                if not isinstance(ch_r, BaseException) and ch_r.status_code == 200:
+                    ctx.challenges = (ch_r.json() or {}).get("challenges") or []
+                    ctx.challenges_loaded = True
+            except Exception:  # noqa: BLE001
+                pass  # best-effort, like the SC profile
 
             try:
                 r = snap_r

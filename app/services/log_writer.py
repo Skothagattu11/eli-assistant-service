@@ -48,7 +48,7 @@ import structlog
 
 from app.core.config import settings, get_p_headers
 from app.core.database import get_supabase
-from app.crud.sessions import get_pending, set_pending
+from app.crud import meal_drafts
 
 logger = structlog.get_logger(__name__)
 
@@ -405,8 +405,52 @@ def _draft_view(meal: Dict[str, Any], parsed: Dict[str, Any], day: str) -> Dict[
     }
 
 
+def _others(user_id: str, db: Any, keep_id: Optional[str]) -> list:
+    """The member's OTHER open drafts, oldest first — what the reply must not
+    let them walk away from."""
+    try:
+        return [meal_drafts.summary(d) for d in meal_drafts.open_drafts(user_id, db)
+                if d.get("id") != keep_id]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("log_writer.open_drafts_failed", error=str(exc)[:160])
+        return []
+
+
 async def estimate_meal(user_id: str, description: str, meal_type: str | None = None,
-                        day: str | None = None, replace_id: str | None = None) -> Dict[str, Any]:
+                        day: str | None = None, replace_id: str | None = None,
+                        draft_id: str | None = None) -> Dict[str, Any]:
+    """Estimate a meal and hold it as a draft. Logs nothing.
+
+    `draft_id` says what this estimate IS, and it is not optional when there is
+    anything open, because guessing is exactly how meals were lost:
+
+        "new"        a different meal — a new draft beside the open ones
+        <ref>        a correction to that open draft, revised in place
+        omitted      allowed only when nothing is open
+
+    The old single slot read every estimate as a replacement, so "eggs" then
+    "lunch was a wrap" left only the wrap. Making the model say which it means
+    costs one round trip in the rare case it forgets, and never a meal.
+    """
+    db = get_supabase()
+    try:
+        drafts = meal_drafts.open_drafts(user_id, db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("log_writer.open_drafts_failed", error=str(exc)[:160])
+        return {"error": "could not hold that meal for confirmation — try again"}
+
+    want = (draft_id or "").strip().lower()
+    target = None
+    if want and want != "new":
+        target = meal_drafts.resolve(drafts, want)
+        if target is None:
+            return {"error": f"no open draft '{draft_id}'",
+                    "open_drafts": [meal_drafts.summary(d) for d in drafts]}
+    elif not want and drafts:
+        return {"error": "there are open drafts — pass draft_id='new' if this is a "
+                         "different meal, or the ref of the one it corrects",
+                "open_drafts": [meal_drafts.summary(d) for d in drafts]}
+
     log_date = _day(day, user_id)
     try:
         parsed = await _parse_meal(user_id, description)
@@ -414,14 +458,24 @@ async def estimate_meal(user_id: str, description: str, meal_type: str | None = 
         return {"error": str(exc)}
     meal = _build_meal(parsed, description, meal_type)
     try:
-        set_pending(user_id, get_supabase(), {
-            "meal": meal, "day": log_date, "replace_id": (replace_id or "").strip() or None,
-        })
+        if target is not None:
+            row = meal_drafts.revise(user_id, db, target, meal, log_date, replace_id)
+        else:
+            row = meal_drafts.add(user_id, db, meal, log_date, replace_id)
     except Exception as exc:  # noqa: BLE001
         logger.warning("log_writer.pending_save_failed", error=str(exc)[:160])
         return {"error": "could not hold that meal for confirmation — try again"}
     logger.info("log_writer.meal_estimated", meal_type=meal["type"], kcal=meal["totals"]["calories"])
-    return _draft_view(meal, parsed, log_date)
+    view = _draft_view(meal, parsed, log_date)
+    view["ref"] = meal_drafts.ref(row)
+    view["revised"] = target is not None
+    others = _others(user_id, db, row.get("id"))
+    if others:
+        view["other_open_drafts"] = others
+        view["about_the_others"] = ("These were shown earlier and are NOT logged. After "
+                                    "this breakdown, add one short line asking whether "
+                                    "to log them too.")
+    return view
 
 
 # ── a photo of a meal ────────────────────────────────────────────────────────
@@ -592,10 +646,9 @@ def draft_from_parsed(
     title = (parsed.get("title") or "").strip() or (caption or "").strip() or "meal from a photo"
     meal = _build_meal(parsed, title, parsed.get("meal_type"))
 
+    db = get_supabase()
     try:
-        set_pending(user_id, get_supabase(), {
-            "meal": meal, "day": log_date, "replace_id": None,
-        })
+        row = meal_drafts.add(user_id, db, meal, log_date, None, source="photo")
     except Exception as exc:  # noqa: BLE001
         logger.warning("log_writer.photo_pending_failed", error=str(exc)[:160])
         return {"error": "could not hold that meal for confirmation — try again"}
@@ -605,35 +658,99 @@ def draft_from_parsed(
     view = _draft_view(meal, parsed, log_date)
     view["from_photo"] = True
     view["title"] = title
+    view["ref"] = meal_drafts.ref(row)
+    others = _others(user_id, db, row.get("id"))
+    if others:
+        # The webhook's breakdown names these, which IS the reminder — stamped so
+        # the next reply does not say it again.
+        view["other_open_drafts"] = others
+        try:
+            for d in meal_drafts.open_drafts(user_id, db):
+                if d.get("id") != row.get("id"):
+                    meal_drafts.mark(db, d, "reminded_at")
+        except Exception as exc:  # noqa: BLE001
+            logger.info("log_writer.remind_mark_failed", error=str(exc)[:120])
     return view
 
 
-async def confirm_meal(user_id: str) -> Dict[str, Any]:
-    db = get_supabase()
-    pending = get_pending(user_id, db)
-    if not pending or not pending.get("meal"):
-        return {"error": "there is no meal waiting — estimate it first"}
-    meal = dict(pending["meal"])
+async def _log_draft(user_id: str, db: Any, row: Dict[str, Any]) -> Dict[str, Any]:
+    meal = dict(row["meal"])
     # A fresh timestamp and id: when it was logged, not when it was estimated.
     meal["logged_at"] = datetime.now(timezone.utc).isoformat()
     meal["id"] = f"asst-{int(datetime.now(timezone.utc).timestamp())}-{uuid.uuid4().hex[:6]}"
     replaced = None
-    if pending.get("replace_id"):
-        gone = await remove_meal(user_id, pending["replace_id"], pending.get("day"))
+    if row.get("replace_id"):
+        gone = await remove_meal(user_id, row["replace_id"], row.get("log_date"))
         if "error" in gone:
             return {"error": f"could not replace the old entry: {gone['error']}"}
-        replaced = pending["replace_id"]
-    out = await _post_meal(user_id, pending["day"], meal)
+        replaced = row["replace_id"]
+    out = await _post_meal(user_id, str(row["log_date"]), meal)
     if "error" not in out:
-        set_pending(user_id, db, None)
+        meal_drafts.close(user_id, db, row, "logged")
         if replaced:
             out["replaced"] = replaced
     return out
 
 
-def discard_meal(user_id: str) -> Dict[str, Any]:
-    set_pending(user_id, get_supabase(), None)
-    return {"discarded": True}
+def _pick(drafts: list, draft_id: Optional[str], all_open: bool) -> list:
+    if all_open:
+        return list(drafts)
+    one = meal_drafts.resolve(drafts, draft_id)
+    return [one] if one else []
+
+
+async def confirm_meal(user_id: str, draft_id: Optional[str] = None,
+                       all_open: bool = False) -> Dict[str, Any]:
+    """Log one draft (by ref, or the newest) or every open one.
+
+    Several logged at once come back as `logged_meals`, with the day's running
+    total from the LAST one — which by then includes all of them.
+    """
+    db = get_supabase()
+    drafts = meal_drafts.open_drafts(user_id, db)
+    if not drafts:
+        return {"error": "there is no meal waiting — estimate it first"}
+    chosen = _pick(drafts, draft_id, all_open)
+    if not chosen:
+        return {"error": f"no open draft '{draft_id}'",
+                "open_drafts": [meal_drafts.summary(d) for d in drafts]}
+
+    results = [await _log_draft(user_id, db, row) for row in chosen]
+    chosen_ids = {r["id"] for r in chosen}
+    still_open = [meal_drafts.summary(d) for d in drafts if d["id"] not in chosen_ids]
+    if len(results) == 1:
+        out = results[0]
+    else:
+        ok = [r for r in results if "error" not in r]
+        out = {
+            "logged": bool(ok),
+            "logged_meals": [{"name": r.get("name"), "this_meal": r.get("this_meal")} for r in ok],
+            "failed": [r["error"] for r in results if "error" in r],
+            "day_so_far": (ok[-1].get("day_so_far") if ok else None),
+            "day": (ok[-1].get("day") if ok else None),
+        }
+    if still_open and "error" not in out:
+        out["still_not_logged"] = still_open
+    return out
+
+
+def discard_meal(user_id: str, draft_id: Optional[str] = None,
+                 all_open: bool = False) -> Dict[str, Any]:
+    db = get_supabase()
+    drafts = meal_drafts.open_drafts(user_id, db)
+    if not drafts:
+        return {"discarded": 0, "note": "nothing was waiting"}
+    chosen = _pick(drafts, draft_id, all_open)
+    if not chosen:
+        return {"error": f"no open draft '{draft_id}'",
+                "open_drafts": [meal_drafts.summary(d) for d in drafts]}
+    gone = [meal_drafts.summary(r) for r in chosen if meal_drafts.close(user_id, db, r, "discarded")]
+    chosen_ids = {r["id"] for r in chosen}
+    left = [meal_drafts.summary(d) for d in drafts if d["id"] not in chosen_ids]
+    out: Dict[str, Any] = {"discarded": len(gone), "meals": gone}
+    if left:
+        out["still_not_logged"] = left
+    return out
 
 
 # ── read-back ─────────────────────────────────────────────────────────────────

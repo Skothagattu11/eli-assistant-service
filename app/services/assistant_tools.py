@@ -371,8 +371,10 @@ DECLARATIONS = [
     types.FunctionDeclaration(
         name="get_challenges",
         description=(
-            "The live challenges at one club, with each one's id, name and dates. Use "
-            "it to answer what is running before linking to a leaderboard."
+            "The live challenges at one club, with each one's id, name and dates, "
+            "including ones the member has not joined. The member's OWN challenges, "
+            "with today and standing, are already in THEIR CHALLENGES — use this only "
+            "for what else a club is running, or for an id to link."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
@@ -543,6 +545,11 @@ DECLARATIONS = [
                     type=types.Type.STRING,
                     description="Id of an already-logged meal this one replaces (from get_logged_day).",
                 ),
+                "draft_id": types.Schema(
+                    type=types.Type.STRING,
+                    description="'new' for a different meal, or the ref of the UNLOGGED MEALS "
+                                "draft this corrects. Required whenever UNLOGGED MEALS lists any.",
+                ),
             },
             required=["description"],
         ),
@@ -550,15 +557,32 @@ DECLARATIONS = [
     types.FunctionDeclaration(
         name="confirm_meal",
         description=(
-            "Log the meal from the last estimate_meal, exactly as shown. Only after the "
-            "member has said yes to that breakdown."
+            "Log a meal draft exactly as shown. Only after the member has said yes to "
+            "that breakdown. No arguments logs the most recent draft; draft_id logs that "
+            "one; all=true logs every draft in UNLOGGED MEALS ('log both', 'log them all')."
         ),
-        parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "draft_id": types.Schema(type=types.Type.STRING,
+                                         description="Ref from UNLOGGED MEALS."),
+                "all": types.Schema(type=types.Type.BOOLEAN),
+            },
+        ),
     ),
     types.FunctionDeclaration(
         name="discard_meal",
-        description="Drop the meal waiting for confirmation, when they say not to log it.",
-        parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+        description=(
+            "Drop a meal draft when they say not to log it. No arguments drops the most "
+            "recent; draft_id drops that one; all=true drops every open draft."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "draft_id": types.Schema(type=types.Type.STRING),
+                "all": types.Schema(type=types.Type.BOOLEAN),
+            },
+        ),
     ),
     types.FunctionDeclaration(
         name="remove_meal",
@@ -652,6 +676,71 @@ DECLARATIONS = [
             required=["club_slug"],
         ),
     ),
+    # ── the people in their challenges ──────────────────────────────────────
+    types.FunctionDeclaration(
+        name="find_challenge_people",
+        description=(
+            "Who is in the member's active challenges, with the name the member gave "
+            "each and who they are to the member. Use for 'who's in my challenge', and "
+            "before naming someone you are unsure of."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={"who": types.Schema(type=types.Type.STRING,
+                                            description="Optional: a username, name or 'my wife'.")},
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="set_contact",
+        description=(
+            "Save what the member calls someone in their challenges, and/or who that "
+            "person is to them. Use when they say 'call sam Sammy', 'sam is my wife', "
+            "'actually she's my girlfriend', or answer your question about someone. "
+            "Private to the member. Pass only what they said; leave the other field out."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "who": types.Schema(type=types.Type.STRING,
+                                    description="Their username, or the name the member already uses."),
+                "nickname": types.Schema(type=types.Type.STRING,
+                                         description="The name to show instead of their username. Empty string clears it."),
+                "relationship": types.Schema(
+                    type=types.Type.STRING,
+                    enum=["wife", "husband", "partner", "girlfriend", "boyfriend", "other", "none"],
+                    description="'other' with relationship_other for anything else; 'none' clears it."),
+                "relationship_other": types.Schema(type=types.Type.STRING,
+                                                   description="Their words for it, e.g. 'gym buddy', 'sister'."),
+            },
+            required=["who"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="forget_contact",
+        description="Remove the name and relationship the member gave someone ('forget sam').",
+        parameters=types.Schema(type=types.Type.OBJECT,
+                                properties={"who": types.Schema(type=types.Type.STRING)},
+                                required=["who"]),
+    ),
+    types.FunctionDeclaration(
+        name="decline_contact",
+        description=("The member does not want to say who someone is ('skip', 'don't ask'). "
+                     "You will never ask about that person again."),
+        parameters=types.Schema(type=types.Type.OBJECT,
+                                properties={"who": types.Schema(type=types.Type.STRING)},
+                                required=["who"]),
+    ),
+    types.FunctionDeclaration(
+        name="get_contact_progress",
+        description=(
+            "How someone in the member's challenges is doing IN THOSE CHALLENGES: done "
+            "today, days counted, rank. 'How's my wife doing', 'did sam do it today'. "
+            "This is the only thing you may say about another member."
+        ),
+        parameters=types.Schema(type=types.Type.OBJECT,
+                                properties={"who": types.Schema(type=types.Type.STRING)},
+                                required=["who"]),
+    ),
 ]
 
 # Tools that write. Withheld entirely when the caller cannot vouch for who it
@@ -667,7 +756,11 @@ _WRITE_TOOLS = {"log_water", "log_weight", "log_sleep", "log_workout",
                 "log_sun_from_activity",
                 # Moves an object out of the expiring prefix, so it changes stored
                 # state. find_my_photos only reads and is deliberately not here.
-                "save_photo"}
+                "save_photo",
+                # Every contact tool speaks for one member about other members, so
+                # even the reads need the caller to be that member.
+                "find_challenge_people", "set_contact", "forget_contact",
+                "decline_contact", "get_contact_progress"}
 
 
 def tools_for(can_write: bool) -> list:
@@ -896,6 +989,9 @@ def _recent_activity(user_id: str, hint: Optional[str] = None) -> Optional[Dict[
     return rows[0]
 
 
+PENDING_SUN = "pending_sun"
+
+
 async def _activity_vitamin_d(user_id: str, hint: Optional[str]) -> Dict[str, Any]:
     event = _recent_activity(user_id, hint)
     if not event:
@@ -928,6 +1024,8 @@ async def _activity_vitamin_d(user_id: str, hint: Optional[str]) -> Dict[str, An
         from app.crud.sessions import set_pending  # noqa: PLC0415
         from app.core.database import get_supabase  # noqa: PLC0415
 
+        # Its own key. It used to share the meal's, so estimating a run's
+        # vitamin D silently threw away a meal waiting for "yes".
         set_pending(user_id, get_supabase(), {"sun": {
             "event_id": event["id"],
             "started_at": event["start_time"],
@@ -935,7 +1033,7 @@ async def _activity_vitamin_d(user_id: str, hint: Optional[str]) -> Dict[str, An
             "iu": out["iu"],
             "avg_uv": out.get("avg_uv"),
             "minutes": out.get("minutes"),
-        }})
+        }}, key=PENDING_SUN)
     except Exception as exc:  # noqa: BLE001
         logger.warning("assistant.sun_pending_failed", error=str(exc)[:160])
         return {"error": "could not hold that estimate — ask them to try again"}
@@ -956,7 +1054,7 @@ async def _log_sun_from_activity(user_id: str) -> Dict[str, Any]:
     from app.core.database import get_supabase  # noqa: PLC0415
     from app.crud.sessions import get_pending, set_pending  # noqa: PLC0415
 
-    pending = (get_pending(user_id, get_supabase()) or {}).get("sun")
+    pending = (get_pending(user_id, get_supabase(), key=PENDING_SUN) or {}).get("sun")
     if not pending:
         return {"error": "there is no estimate waiting — work it out first"}
 
@@ -978,7 +1076,7 @@ async def _log_sun_from_activity(user_id: str) -> Dict[str, Any]:
         return {"error": "could not save that to their sun log"}
 
     try:
-        set_pending(user_id, db, None)
+        set_pending(user_id, db, None, key=PENDING_SUN)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1342,13 +1440,14 @@ async def execute(
         # log_meal is no longer offered; a stale call still only estimates, so
         # nothing reaches the log without a yes.
         return await log_writer.estimate_meal(
-            user_id, desc, args.get("meal_type"), args.get("day"), args.get("replace_id"))
+            user_id, desc, args.get("meal_type"), args.get("day"), args.get("replace_id"),
+            args.get("draft_id"))
 
     if name == "confirm_meal":
-        return await log_writer.confirm_meal(user_id)
+        return await log_writer.confirm_meal(user_id, args.get("draft_id"), bool(args.get("all")))
 
     if name == "discard_meal":
-        return log_writer.discard_meal(user_id)
+        return log_writer.discard_meal(user_id, args.get("draft_id"), bool(args.get("all")))
 
     if name == "remove_meal":
         mid = (args.get("meal_id") or "").strip()
@@ -1395,6 +1494,27 @@ async def execute(
             "log": logs[:20],
             "note": "Class logs only. There is no history for water, sleep, weight or meals.",
         }
+
+    if name in ("find_challenge_people", "set_contact", "forget_contact",
+                "decline_contact", "get_contact_progress"):
+        from app.core.database import get_supabase  # noqa: PLC0415
+        from app.services import contacts  # noqa: PLC0415
+
+        db, who = get_supabase(), (args.get("who") or "").strip()
+        if name == "find_challenge_people":
+            everyone = contacts.people(contacts.challenges(user_id, db))
+            found = contacts.resolve(everyone, who) if who else everyone
+            return {"people": [contacts.view(p) for p in found][:25]}
+        if not who:
+            return {"error": "say who — a username or the name they use"}
+        if name == "set_contact":
+            return contacts.set_contact(user_id, db, who, args.get("nickname"),
+                                        args.get("relationship"), args.get("relationship_other"))
+        if name == "forget_contact":
+            return contacts.forget(user_id, db, who)
+        if name == "decline_contact":
+            return contacts.decline(user_id, db, who)
+        return contacts.progress(user_id, db, who)
 
     if name == "get_challenges":
         slug = (args.get("club_slug") or "").strip()

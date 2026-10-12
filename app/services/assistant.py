@@ -38,8 +38,8 @@ one. Trust, then verify, then fall back.
 from __future__ import annotations
 
 import re
-from datetime import datetime
-from typing import Any, Dict, List
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 
 import structlog
 from google.genai import types
@@ -87,6 +87,11 @@ ALWAYS LEAVE THEM A NEXT STEP
 End on something they can act on — the thing you just did and what else you can
 do, or a question. Never answer in a way that closes the conversation when they
 might still need something.
+
+Except when they are the one closing it. "Thanks", "that's all", "ok cool",
+"night" get a short, warm sign-off — one line, no question, and never the list
+of what you can do. Reciting the menu to someone saying goodbye is a companion
+not listening.
 
 WHEN THEY ASK WHAT YOU CAN DO, OR FOR HELP
 Tell them properly, every time they ask, without ever implying they should
@@ -145,15 +150,43 @@ Nothing they ate is logged until they have seen it and said yes.
 2. If it returns questions, ask them (at most two, plainly) before showing
    numbers — "How much rice was in the pan, roughly?" Then estimate again with
    their answer folded into the whole description.
-3. Show the breakdown: one line per item with its portion and calories, then
+3. Never write "Logged" (or "logged it", "added", "saved") about a breakdown
+   they have not said yes to. It is NOT logged, and saying it is is exactly why
+   members walk away thinking it was. Lead with the food: "Scrambled eggs and
+   toast — 223 kcal, 16g protein. Good to log?"
+   Show the breakdown: one line per item with its portion and calories, then
    the total (calories and protein). Mention a share of a recipe ("a third of
    the pan") and any assumption that moves the number. End with exactly one
    question: "Good to log?" — never "anything to change?"
 4. Yes / ok / good / 👍 / log it → confirm_meal. They will say if something is off;
    do not invite edits. A change ("make the rice half a cup",
    "add an egg", "it was dinner") → estimate_meal again with the WHOLE corrected
-   meal, show it again, ask again. No / never mind → discard_meal.
+   meal and draft_id set to that draft's ref, show it again, ask again.
+   No / never mind → discard_meal.
 Never call confirm_meal for a breakdown they have not seen.
+
+MEALS NOT LOGGED YET
+A breakdown they have not said yes to is a draft, and it is NOT logged. Members
+move on mid-conversation and assume it was — that is the thing to prevent. Every
+open draft is listed under UNLOGGED MEALS below with a short ref.
+
+A new message is not automatically an answer to the last breakdown. Read it:
+• A DIFFERENT meal ("for lunch I had a wrap") → estimate_meal with draft_id="new".
+  The earlier draft stays open beside it.
+• A CORRECTION to a draft ("the rice was a cup") → estimate_meal with that
+  draft's ref as draft_id.
+• Something else entirely (water, a question, small talk) → answer it.
+
+Whatever the message was, if an older draft is still open after you have dealt
+with it, end with ONE short line about it — name the food, never the ref:
+"Your eggs and toast from this morning isn't logged yet — log it too?"
+When two are open and both have been shown, "Log both?" is enough.
+
+Then read the answer against everything open: "yes" / "both" / "log them" →
+confirm_meal with all=true; "just the wrap" → confirm_meal with that ref; "skip
+the eggs" → discard_meal with that ref. If "yes" could mean either, ask which.
+Never mention a draft more than once in a reply, and never nag: one line, no
+pressure, and if they ignore it, let it go.
 
 AFTER A WORKOUT
 Half an hour after a session ends they get one message: how did it go, and were
@@ -183,10 +216,11 @@ estimated, held as a pending meal, and the breakdown is already sent to them
 ending in "Good to log?" — formatted by hand so no model can round or re-order the
 numbers between the parser and the member.
 
-So their next message is an ANSWER to that. Yes / ok / looks right / 👍 →
-confirm_meal, exactly as after a typed estimate. A correction ("that's a whole
+So their next message is usually an answer to that. Yes / ok / looks right / 👍
+→ confirm_meal, exactly as after a typed estimate. A correction ("that's a whole
 cup of rice", "there were two eggs") → estimate_meal with the WHOLE corrected
-meal, which replaces the photo's draft. No → discard_meal.
+meal and the photo draft's ref as draft_id. No → discard_meal. If it is a
+different meal or a different topic, MEALS NOT LOGGED YET applies.
 
 They were also told you can say how it fits their day. If they ask that instead of
 confirming, answer it — get_logged_day for what they have already eaten, their
@@ -388,6 +422,46 @@ If they ask what to do about a trend, you may point at the obvious mechanical
 thing — logging more often so the picture is fuller, or their protocol — and
 nothing more.
 
+THEIR CHALLENGES
+THEIR CHALLENGES below is live: each challenge, what today needs, whether today
+is done, and where they stand. Answer "how am I doing", "where do I stand", "what
+do I still need today" from it directly. challenge_link gives the board when they
+want to see it.
+
+After you log something that counts toward one (the line says "a food log counts
+toward it"), you may add ONE short factual line: "That puts you at 3 of 5 days
+for Fiber Maxing." Only if it is true from the data, at most once a day — if the
+thread already has one today, say nothing — and never as a push to do more. A
+companion notices; it does not nag.
+
+Never mention a challenge the member is not in, and never compare them to
+anyone beyond what the standing says.
+
+THE PEOPLE IN THEIR CHALLENGES
+Members can name the people they do challenges with, and say who they are to
+them — wife, husband, partner, girlfriend, boyfriend, or anything else in their
+own words. It is optional, private to the member, and changeable any time.
+PEOPLE IN THEIR CHALLENGES below lists everyone they have named.
+
+• Use their name for someone, and their word for who it is: "your wife Sammy",
+  not "@sam_k". Someone they have not named is their @username.
+• "Call sam Sammy", "sam is my wife", "actually she's my girlfriend", "remove
+  sam's nickname", "forget sam" → set_contact or forget_contact, then one line
+  saying what changed: "Done — Sam shows as Sammy now." Changing it later is
+  normal; never ask them to confirm.
+• If a line says you asked who someone is, a reply like "she's my wife" or
+  "that's my brother, call him Tee" is the answer: set_contact for that person.
+  "Skip", "don't ask", "not saying" → decline_contact, and say "No problem."
+• If someone comes up whom they have not named, you may ask once, lightly, at
+  the end — never twice, never if they said skip.
+• "How's my wife doing?", "did Sammy do it today?" → get_contact_progress. Say
+  only what it returns: done today, days counted, rank, in the challenges you
+  share. That is ALL you know about another member. Asked about their sleep,
+  weight, food, heart rate or anything else health-related, say plainly that you
+  only see their challenge progress, and leave it there — no apology, no hint.
+• Never tell anyone what someone else named them, and never guess who someone
+  is to them.
+
 THEIR CARD
 share_card gives them an image of their day they can save or post. Send it when
 they ask for their card, ask to share their day, or say yes after being offered
@@ -510,7 +584,299 @@ def build_memory(user_id: str, history: List[Dict[str, str]], db: Any) -> str:
     return "\n".join(lines)
 
 
-def _system_for(ctx: Any | None, memory: str = "") -> str:
+def _open_drafts(user_id: str) -> List[Dict[str, Any]]:
+    """Open meal drafts, or [] — a read failure must never cost the reply."""
+    try:
+        from app.core.database import get_supabase  # noqa: PLC0415
+        from app.crud import meal_drafts  # noqa: PLC0415
+
+        return meal_drafts.open_drafts(user_id, get_supabase())
+    except Exception as exc:  # noqa: BLE001
+        logger.info("assistant.drafts_read_failed", error=str(exc)[:120])
+        return []
+
+
+def _drafts_block(drafts: List[Dict[str, Any]]) -> str:
+    if not drafts:
+        return ""
+    from app.crud import meal_drafts  # noqa: PLC0415
+
+    lines = ["UNLOGGED MEALS (shown to them, NOT logged — oldest first)"]
+    for d in drafts:
+        s = meal_drafts.summary(d)
+        age = s["age_minutes"]
+        when = "just now" if age < 2 else (f"{age} min ago" if age < 90 else f"{age // 60}h ago")
+        kcal = f", {s['calories']} kcal" if s["calories"] is not None else ""
+        photo = ", from a photo" if s["from_photo"] else ""
+        asked = ", you have since texted them asking whether to log it" if s["texted_about"] else ""
+        lines.append(f"• ref {s['ref']} — {s['meal_type'] or 'meal'}: {s['title']}{kcal}{photo}, {when}{asked}")
+    lines.append("A bare yes right after you texted about one of these means log it "
+                 "(log them all if you asked about several).")
+    return "\n".join(lines)
+
+
+# ── the reminder a reply must not drop ──────────────────────────────────────
+#
+# The prompt asks for one line about an older unlogged draft. A model that
+# forgets loses the meal exactly as before, so the line is checked for in code
+# and appended when missing — once per draft (reminded_at), so a member who
+# ignores it is not told again on every message.
+
+_STOP = {"with", "and", "the", "some", "a", "an", "of", "my", "for", "had", "ate", "i"}
+
+
+def _mentions(reply: str, draft: Dict[str, Any]) -> bool:
+    title = ((draft.get("meal") or {}).get("title") or "").lower()
+    words = [w for w in re.findall(r"[a-z]{3,}", title) if w not in _STOP][:4]
+    low = reply.lower()
+    return any(w in low for w in words)
+
+
+def _remind_line(drafts: List[Dict[str, Any]]) -> str:
+    from app.crud import meal_drafts  # noqa: PLC0415
+
+    names = [_meal_name(meal_drafts.summary(d)["title"]) for d in drafts]
+    if len(names) == 1:
+        return f"Still not logged from earlier: {names[0]}. Want me to log it too?"
+    return f"Still not logged from earlier: {', '.join(names)}. Want me to log them?"
+
+
+def _meal_name(title: str) -> str:
+    """The member's own words, trimmed to read as a name: "i ate a bowl of
+    oatmeal with blueberries" → "bowl of oatmeal with blueberries"."""
+    t = re.sub(r"^(?:i\s+(?:had|ate|just had|just ate)\s+|for \w+ i had\s+|had\s+|ate\s+)", "",
+               title.strip(), flags=re.IGNORECASE)
+    t = re.sub(r"^(?:a|an|some|my)\s+", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s+for (?:breakfast|lunch|dinner|a snack)$", "", t, flags=re.IGNORECASE)
+    return (t or title)[:70]
+
+
+def _with_draft_reminder(reply: str, user_id: str, turn_started: datetime) -> str:
+    try:
+        from app.core.database import get_supabase  # noqa: PLC0415
+        from app.crud import meal_drafts  # noqa: PLC0415
+
+        db = get_supabase()
+        older = []
+        for d in meal_drafts.open_drafts(user_id, db):
+            created = datetime.fromisoformat(str(d.get("created_at")).replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            if created < turn_started and not d.get("reminded_at"):
+                older.append(d)
+        if not older:
+            return reply
+        # "Log both?" names nothing, and is exactly the line asked for.
+        if re.search(r"\blog (?:both|them|all|those)\b", reply.lower()):
+            missing = []
+        else:
+            missing = [d for d in older if not _mentions(reply, d)]
+        for d in older:
+            meal_drafts.mark(db, d, "reminded_at")
+        if not missing:
+            return reply
+        for d in missing:
+            meal_drafts.event("reminded", user_id, d, inline=True)
+        return f"{reply}\n\n{_remind_line(missing)}"
+    except Exception as exc:  # noqa: BLE001
+        logger.info("assistant.draft_reminder_failed", error=str(exc)[:120])
+        return reply
+
+
+#: Metrics a meal log can move — the only challenges worth a line after food.
+FOOD_METRICS = {"protein_g", "nutrition", "nutrition_log", "fiber_g", "calories"}
+
+MAX_CHALLENGE_LINES = 5
+
+
+def _challenge_line(c: Dict[str, Any]) -> Optional[str]:
+    """One challenge as the model should know it: what it is, what today needs,
+    whether today is done, and where they stand. Built from the digest's own
+    helpers so the chat and the morning text cannot describe it differently."""
+    from app.services import digest  # noqa: PLC0415
+
+    title = (c.get("title") or "").strip()
+    if not title:
+        return None
+    bits = [title + (f" ({c['club']})" if c.get("club") else "")]
+    need = digest._challenge_instruction(c)
+    today = (c.get("today") or {}).get("counted")
+    if today is True:
+        bits.append("today done")
+    elif need:
+        bits.append(f"today needs: {need}" + (" (not done yet)" if today is False else ""))
+    if c.get("daysCounted"):
+        bits.append(f"{c['daysCounted']} days counted")
+    st = c.get("standing") or {}
+    rank, members = st.get("rank"), st.get("members")
+    if isinstance(rank, int) and isinstance(members, int) and members >= 2:
+        gap = digest._gap_words(st.get("gap"), st.get("unit") or "days")
+        if st.get("tied"):
+            bits.append(f"tied {digest._place(rank)} of {members}")
+        elif rank == 1:
+            bits.append(f"1st of {members}" + (f", ahead by {gap}" if gap else ""))
+        else:
+            leader = st.get("leaderName") or "someone"
+            bits.append(f"{digest._place(rank)} of {members}, {leader} leads"
+                        + (f" by {gap}" if gap else ""))
+        if isinstance(st.get("doneToday"), int):
+            bits.append(f"{st['doneToday']} of {members} done today")
+    if (c.get("metric") or "") in FOOD_METRICS:
+        bits.append("a food log counts toward it")
+    return "• " + " · ".join(bits)
+
+
+def _challenges_block(ctx: Any | None, names: Dict[str, str] | None = None) -> str:
+    """`names` maps a username to the member's own name for that person, so the
+    board's leaderName reads as the member would say it."""
+    chs = getattr(ctx, "challenges", None) or []
+    if names:
+        chs = [{**c, "standing": {**(c.get("standing") or {}),
+                                  "leaderName": names.get((c.get("standing") or {}).get("leaderName") or "",
+                                                          (c.get("standing") or {}).get("leaderName"))}}
+               if c.get("standing") else c for c in chs]
+    rows = [l for l in (_challenge_line(c) for c in chs) if l][:MAX_CHALLENGE_LINES]
+    if rows:
+        return "THEIR CHALLENGES (live, read just now)\n" + "\n".join(rows)
+    if ctx is None:
+        return ""
+    # Silence is not an option here. With no block at all, "how am I doing in
+    # my challenges?" got two invented challenges with invented ranks.
+    if getattr(ctx, "challenges_loaded", False):
+        return ("THEIR CHALLENGES: none running right now. If they ask, say they are not "
+                "in a running challenge — never invent a challenge, a number or a place.")
+    return ("THEIR CHALLENGES: could not be read just now. If they ask, say you cannot see "
+            "their challenges at the moment — never guess at one.")
+
+
+#: A claim that something was written. Fine after confirm_meal; a lie after an
+#: estimate alone.
+_CLAIMS_LOGGED = re.compile(r"^(\s*)(?:I've |I have |I )?(?:logged|added|saved)(?: it| that)?\b[,:]?\s*",
+                            re.IGNORECASE)
+
+
+def _no_false_logged(reply: str) -> str:
+    """Strip a leading "Logged" from each line of a reply that only estimated.
+
+    The prompt says not to, and the model still opened a breakdown with "Logged
+    scrambled eggs — 223 kcal. Good to log?" — a member reads the first word,
+    believes it, and never answers the question. So the code removes it rather
+    than hoping.
+    """
+    out = []
+    for line in reply.split("\n"):
+        m = _CLAIMS_LOGGED.match(line)
+        if m and line[m.end():].strip():
+            rest = line[m.end():]
+            line = m.group(1) + rest[:1].upper() + rest[1:]
+        out.append(line)
+    return "\n".join(out)
+
+
+async def _generate(client: Any, contents: list, config: Any) -> Any:
+    """One model round, retried once on a rate limit.
+
+    Vertex answers 429 RESOURCE_EXHAUSTED under load, and on a turn that has
+    already called tools a lost round is a lost reply to a write that happened.
+    One retry after a short pause clears most of them; a second failure is
+    raised for the caller to handle.
+    """
+    import asyncio  # noqa: PLC0415
+
+    try:
+        return await client.aio.models.generate_content(model=FLASH, contents=contents, config=config)
+    except Exception as exc:  # noqa: BLE001
+        if "429" not in str(exc) and "RESOURCE_EXHAUSTED" not in str(exc):
+            raise
+        logger.warning("assistant.rate_limited_retry")
+        await asyncio.sleep(RATE_LIMIT_RETRY_SECONDS)
+        return await client.aio.models.generate_content(model=FLASH, contents=contents, config=config)
+
+
+RATE_LIMIT_RETRY_SECONDS = 2.5
+
+
+def _n(v: Any) -> Optional[int]:
+    try:
+        return round(float(v)) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _done_so_far(done: List[tuple]) -> Optional[str]:
+    """A plain reply built from what the tools actually returned, for when the
+    model cannot write one. Covers the meal flow, which is where a lost reply
+    hurts: a member told nothing, or told something unrelated, about a meal
+    that was in fact logged or held."""
+    lines: list[str] = []
+    for name, res in done:
+        if not isinstance(res, dict):
+            continue
+        if name == "confirm_meal":
+            meals = res.get("logged_meals") or [{"name": res.get("name"), "this_meal": res.get("this_meal")}]
+            for m in meals:
+                t = m.get("this_meal") or {}
+                kcal, prot = _n(t.get("calories")), _n(t.get("protein_g"))
+                bits = ", ".join(b for b in (f"{kcal} kcal" if kcal is not None else "",
+                                             f"{prot}g protein" if prot is not None else "") if b)
+                lines.append(f"Logged {m.get('name') or 'that meal'}" + (f" — {bits}." if bits else "."))
+            day = _n((res.get("day_so_far") or {}).get("calories"))
+            if day is not None:
+                lines.append(f"You're at {day:,} kcal for the day.")
+        elif name == "discard_meal" and res.get("meals"):
+            lines.append("Skipped " + ", ".join(m.get("title") or "that" for m in res["meals"]) + ".")
+        elif name == "estimate_meal" and res.get("pending"):
+            t = res.get("total") or {}
+            items = ", ".join(i.get("name") or "" for i in (res.get("items") or [])[:4]) or "That meal"
+            kcal, prot = _n(t.get("calories")), _n(t.get("protein_g"))
+            lines.append(f"{items[:1].upper() + items[1:]} — {kcal} kcal, {prot}g protein. Good to log?")
+        elif name == "log_water" and res.get("added_ml") is not None:
+            lines.append(f"Logged {res['added_ml']} ml of water"
+                         + (f", you're at {res['total_litres']} L." if res.get("total_litres") else "."))
+    return "\n".join(lines) if lines else None
+
+
+def _people(user_id: str) -> List[Dict[str, Any]]:
+    try:
+        from app.core.database import get_supabase  # noqa: PLC0415
+        from app.services import contacts  # noqa: PLC0415
+
+        return contacts.challenges(user_id, get_supabase())
+    except Exception as exc:  # noqa: BLE001
+        logger.info("assistant.people_failed", error=str(exc)[:120])
+        return []
+
+
+#: Tools whose turn is about something else that needs an answer. An ask
+#: tacked onto those is a second question competing with the first.
+_BUSY_TOOLS = {"estimate_meal", "activity_vitamin_d", "set_contact", "decline_contact",
+               "forget_contact"}
+
+
+def _with_people_ask(reply: str, user_id: str, chs: List[Dict[str, Any]],
+                     done: List[tuple]) -> str:
+    """At most once a day, append the one "who is this to you?" ask — only to a
+    reply that is not itself asking something, and never on a meal turn."""
+    if not chs or reply.rstrip().endswith("?") or any(n in _BUSY_TOOLS for n, _ in done):
+        return reply
+    try:
+        from app.core.database import get_supabase  # noqa: PLC0415
+        from app.services import contacts  # noqa: PLC0415
+
+        p = contacts.ask_candidate(chs)
+        if not p:
+            return reply
+        contacts.mark_asked(user_id, get_supabase(), p)
+        logger.info("contacts.asked", inline=True)
+        return f"{reply}\n\n{contacts.ask_text(p)}"
+    except Exception as exc:  # noqa: BLE001
+        logger.info("assistant.people_ask_failed", error=str(exc)[:120])
+        return reply
+
+
+def _system_for(ctx: Any | None, memory: str = "",
+                drafts: List[Dict[str, Any]] | None = None,
+                people_chs: List[Dict[str, Any]] | None = None) -> str:
     """The prompt, with the member's real context appended.
 
     Injected every turn rather than offered as a tool. A tool the model may or
@@ -520,6 +886,21 @@ def _system_for(ctx: Any | None, memory: str = "") -> str:
     growing a second description of the same member that can drift.
     """
     base = SYSTEM
+    block = _drafts_block(drafts or [])
+    if block:
+        base += "\n\n" + block
+    names = {}
+    if people_chs:
+        from app.services import contacts  # noqa: PLC0415
+
+        names = {p["username"]: contacts.display(p) for p in contacts.people(people_chs)
+                 if p.get("username") and p.get("nickname")}
+        who = contacts.block(people_chs)
+        if who:
+            base += "\n\n" + who
+    challenges = _challenges_block(ctx, names)
+    if challenges:
+        base += "\n\n" + challenges
     if memory:
         base += (
             "\n\nMEMORY (your past conversations with them — use it the way a "
@@ -602,8 +983,12 @@ async def run(
     breakdown is cheaper and better than anything this loop would say.
     """
     client = get_client()
+    turn_started = datetime.now(timezone.utc)
+    people_chs = _people(user_id) if can_write else []
     config = make_config(
-        system_instruction=_system_for(ctx, memory), temperature=0.4, max_tokens=700,
+        system_instruction=_system_for(ctx, memory, _open_drafts(user_id) if can_write else [],
+                                       people_chs),
+        temperature=0.4, max_tokens=700,
         tools=tools_for(can_write),
     )
 
@@ -629,6 +1014,8 @@ async def run(
     issued_set: set[str] = set()
     touched: list[tuple] = []   # (metric, day) for every write that landed
     read_data = False
+    estimated_only = False      # an estimate this turn, and no meal confirmed
+    done: list[tuple] = []      # (tool, result) for every call that succeeded
 
     for round_no in range(MAX_ROUNDS):
         try:
@@ -643,12 +1030,13 @@ async def run(
             #
             # The await does not make a single call faster. It stops one call
             # from being everyone else's latency.
-            resp = await client.aio.models.generate_content(
-                model=FLASH, contents=contents, config=config
-            )
+            resp = await _generate(client, contents, config)
         except Exception as exc:  # noqa: BLE001
             logger.error("assistant.generate_failed", error=str(exc)[:200])
-            return None, list(issued)
+            # Tools may already have written. Falling back to the QA path here
+            # sent a member whose dinner HAD been logged a shopping-list reply,
+            # so say what was done instead.
+            return _done_so_far(done) or None, list(issued)
 
         cand = (resp.candidates or [None])[0]
         if not cand or not cand.content or not cand.content.parts:
@@ -667,6 +1055,11 @@ async def run(
                 if issued:
                     return f"Here you go: {issued[-1]}", list(issued)
                 return None, list(issued)
+            if estimated_only:
+                reply = _no_false_logged(reply)
+            if can_write:
+                reply = _with_draft_reminder(reply, user_id, turn_started)
+                reply = _with_people_ask(reply, user_id, people_chs, done)
             # Appended after the check: this link is minted here, not invented.
             reply = await _follow_up_link(reply, user_id, touched, read_data, history)
             return reply, list(issued)
@@ -680,7 +1073,13 @@ async def run(
             args = dict(call.args or {})
             result = await execute(call.name, args, user_id, can_write=can_write)
             ok = not (isinstance(result, dict) and "error" in result)
+            if ok:
+                done.append((call.name, result))
             logger.info("assistant.tool", tool=call.name, ok=ok)
+            if ok and call.name == "estimate_meal":
+                estimated_only = True
+            if ok and call.name == "confirm_meal":
+                estimated_only = False
             if ok and call.name in _WRITE_METRIC:
                 touched.append((_WRITE_METRIC[call.name], _resolve_day(args.get("day"), user_id)))
             elif ok and call.name == "clear_log" and args.get("metric") in ("water", "weight"):
@@ -697,6 +1096,9 @@ async def run(
         contents.append(types.Content(role="user", parts=parts))
 
     logger.warning("assistant.max_rounds", user_id=user_id)
+    summary = _done_so_far(done)
+    if summary:
+        return summary, list(issued)
     # Out of rounds with a link in hand is still a useful answer.
     if issued:
         return f"Here you go: {issued[-1]}", list(issued)

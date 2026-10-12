@@ -1,0 +1,130 @@
+"""Companion C: the people in a member's challenges."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock
+
+from app.services import assistant, challenge_moments, contacts
+
+NOW = datetime(2026, 10, 12, 18, 0, tzinfo=timezone.utc)
+
+
+def _p(username, nickname=None, relationship=None, other=None, declined=False, asked=None, uid=None):
+    return {"user_id": uid or f"id-{username}", "username": username, "nickname": nickname,
+            "relationship": relationship, "relationship_other": other,
+            "declined": declined, "asked_at": asked, "done_today": False}
+
+
+def _ch(title, members, *ppl):
+    return {"id": f"g-{title}", "title": title, "members": members, "people": list(ppl)}
+
+
+SMALL = _ch("Step Stampede", 3, _p("sam_k"), _p("maya_q"))
+BIG = _ch("October Show-Up", 21, _p("theo_k"), _p("sam_k"))
+
+
+def test_people_are_listed_once_with_every_challenge_they_share():
+    ppl = contacts.people([SMALL, BIG])
+    sam = next(p for p in ppl if p["username"] == "sam_k")
+    assert sam["challenges"] == ["Step Stampede", "October Show-Up"] and len(ppl) == 3
+
+
+def test_resolve_by_username_name_or_relationship_and_nobody_else():
+    ppl = contacts.people([_ch("X", 3, _p("sam_k", nickname="Sammy", relationship="wife"),
+                               _p("maya_q"))])
+    assert [p["username"] for p in contacts.resolve(ppl, "@sam_k")] == ["sam_k"]
+    assert [p["username"] for p in contacts.resolve(ppl, "sammy")] == ["sam_k"]
+    assert [p["username"] for p in contacts.resolve(ppl, "my wife")] == ["sam_k"]
+    assert [p["username"] for p in contacts.resolve(ppl, "sa")] == ["sam_k"]
+    assert contacts.resolve(ppl, "zara_m") == []        # not in their challenges
+
+
+def test_ask_only_in_small_challenges():
+    assert contacts.ask_candidate([BIG], NOW) is None
+    assert contacts.ask_candidate([SMALL], NOW)["username"] in ("sam_k", "maya_q")
+
+
+def test_never_ask_about_someone_named_labelled_or_declined():
+    chs = [_ch("S", 4, _p("a", nickname="Al"), _p("b", relationship="partner"), _p("c", declined=True))]
+    assert contacts.ask_candidate(chs, NOW) is None
+
+
+def test_one_ask_a_day_and_no_reask_for_a_month():
+    today = (NOW - timedelta(hours=3)).isoformat()
+    assert contacts.ask_candidate([_ch("S", 3, _p("a", asked=today), _p("b"))], NOW) is None
+    last_week = (NOW - timedelta(days=7)).isoformat()
+    assert contacts.ask_candidate([_ch("S", 3, _p("a", asked=last_week))], NOW) is None
+    long_ago = (NOW - timedelta(days=40)).isoformat()
+    assert contacts.ask_candidate([_ch("S", 3, _p("a", asked=long_ago))], NOW)["username"] == "a"
+
+
+def test_the_ask_lists_the_options_and_skip():
+    text = contacts.ask_text({"username": "sam_k", "challenges": ["Step Stampede"]})
+    for w in ("@sam_k", "Step Stampede", "wife", "husband", "partner", "girlfriend",
+              "boyfriend", "something else", "skip"):
+        assert w in text
+
+
+def test_the_block_names_people_and_flags_an_open_question():
+    asked = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    chs = [_ch("S", 3, _p("sam_k", nickname="Sammy", relationship="wife"),
+               _p("tee_b", relationship="other", other="gym buddy"),
+               _p("maya_q", asked=asked), _p("quiet_one"))]
+    block = contacts.block(chs)
+    assert "@sam_k — you call them Sammy — your wife" in block
+    assert "your gym buddy" in block
+    assert "@maya_q" in block and "YOU ASKED" in block
+    assert "quiet_one" not in block                     # unnamed, unasked: not listed
+
+
+def test_set_contact_validates_the_relationship(monkeypatch):
+    db = MagicMock()
+    monkeypatch.setattr(contacts, "challenges", lambda uid, db: [SMALL])
+    out = contacts.set_contact("me", db, "sam_k", relationship="other")
+    assert "error" in out                               # 'other' needs words
+    out = contacts.set_contact("me", db, "sam_k", relationship="sister")
+    assert out["saved"] and out["who_they_are_to_you"] == "sister"
+    out = contacts.set_contact("me", db, "sam_k", nickname="x" * 41)
+    assert "error" in out
+    out = contacts.set_contact("me", db, "stranger", nickname="Bob")
+    assert "error" in out                               # cannot label outside challenges
+
+
+def test_progress_carries_only_the_board_and_says_so(monkeypatch):
+    db = MagicMock()
+    db.rpc.return_value.execute.return_value.data = [
+        {"challenge": "Step Stampede", "done_today": True, "days_counted": 5, "rank": 1, "members": 3}]
+    monkeypatch.setattr(contacts, "challenges",
+                        lambda uid, d: [_ch("Step Stampede", 3, _p("sam_k", nickname="Sammy", relationship="wife"))])
+    out = contacts.progress("me", db, "my wife")
+    assert out["shared_challenges"][0]["done_today"] is True
+    assert set(out) == {"username", "your_name_for_them", "who_they_are_to_you", "challenges",
+                        "done_today", "shared_challenges", "only_this"}
+
+
+# ── the turn ────────────────────────────────────────────────────────────────
+
+
+def test_an_ask_is_never_added_to_a_question_or_a_meal_turn(monkeypatch):
+    monkeypatch.setattr(contacts, "mark_asked", lambda *a: None)
+    monkeypatch.setattr("app.core.database.get_supabase", lambda: MagicMock())
+    assert assistant._with_people_ask("Good to log?", "me", [SMALL], []) == "Good to log?"
+    assert assistant._with_people_ask("Noted.", "me", [SMALL], [("estimate_meal", {})]) == "Noted."
+    out = assistant._with_people_ask("You're 2nd in Step Stampede.", "me", [SMALL], [])
+    assert "Want to tell me who" in out
+
+
+def test_the_leader_is_named_as_the_member_names_them():
+    ctx = type("C", (), {"challenges": [{
+        "title": "Step Stampede", "metric": "steps", "requirement": {}, "today": {},
+        "standing": {"rank": 2, "members": 3, "leaderName": "sam_k", "gap": 1, "unit": "days"}}]})()
+    block = assistant._challenges_block(ctx, {"sam_k": "Sammy"})
+    assert "Sammy leads by 1 day" in block
+
+
+def test_a_teammate_moment_says_who_they_are():
+    row = {"extra_data": {"title": "Sammy hit today's goal in Steps", "body": "2 of 4 done today.",
+                          "source_name": "Sammy", "relationship": "wife"}}
+    assert challenge_moments.format_moment(row) == "Your wife Sammy hit today's goal in Steps\n2 of 4 done today."
+    row["extra_data"]["relationship"] = None
+    assert challenge_moments.format_moment(row).startswith("Sammy hit")

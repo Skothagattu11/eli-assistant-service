@@ -363,6 +363,15 @@ def _photo_breakdown(draft: dict) -> str:
     # is hedging.
     lines.append("Estimated from the photo. Good to log? I can also tell you how "
                  "it fits today, or what to pair it with.")
+
+    # A meal shown earlier and never confirmed. Said here because this reply is
+    # written by hand and never passes the assistant's own reminder check.
+    others = [o.get("title") for o in (draft.get("other_open_drafts") or []) if o.get("title")]
+    if len(others) == 1:
+        lines.append(f"\nYour {others[0]} from earlier isn't logged yet either. Say \"both\" to log it too.")
+    elif others:
+        lines.append(f"\nThese from earlier aren't logged yet either: {', '.join(others)}. "
+                     "Say \"all\" to log them too.")
     return "\n".join(lines)
 
 

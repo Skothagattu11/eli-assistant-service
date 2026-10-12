@@ -14,7 +14,7 @@ from app.crud.activations import get_active_activations, update_last_reminder_se
 from app.crud.sessions import get_session, save_session
 from app.services.context_service import ContextService, UserContext
 from app.services.gemini_client import get_client, make_config, FLASH
-from app.services import activity_checkin, challenge_moments, digest, log_writer
+from app.services import activity_checkin, challenge_moments, digest, draft_nudges, log_writer
 from app.services.sendblue_client import get_sendblue_client
 
 logger = structlog.get_logger(__name__)
@@ -963,6 +963,14 @@ async def _run_reminders():
         await challenge_moments.run(activations, db, _send_text, _member_local_now)
     except Exception as exc:  # noqa: BLE001
         logger.warning("moments.run_failed", error=str(exc)[:160])
+
+    # Meals shown and never confirmed: one nudge, one last call. Same shape and
+    # the same isolation as the moments above.
+    if settings.DRAFT_NUDGES_ENABLED:
+        try:
+            await draft_nudges.run(activations, db, _send_text, _member_local_now)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("nudges.run_failed", error=str(exc)[:160])
 
     for act in activations:
         user_id = act["user_id"]

@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     # per environment rather than by deploying.
     ASSISTANT_ENABLED: bool = False
 
+    # Proactive texts about meals shown and never confirmed (draft_nudges).
+    # Off by default: it is a new kind of unprompted text, so it is switched on
+    # once the inline reminder has been watched in production.
+    DRAFT_NUDGES_ENABLED: bool = False
+
     SUPABASE_URL: str = ""
     SUPABASE_KEY: str = ""
     SUPABASE_SERVICE_KEY: str = ""   # service-role key; preferred by get_supabase() when set

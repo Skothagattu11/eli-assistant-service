@@ -433,10 +433,11 @@ PARSED = {"meal_type": "lunch", "portion_eaten": 0.333,
 @pytest.fixture
 def kitchen(monkeypatch):
     """A session store and a fake log, so the flow runs end to end."""
-    store, posted, removed = {}, [], []
+    from tests.fake_drafts import FakeDrafts
+
+    store, posted, removed = FakeDrafts(), [], []
     monkeypatch.setattr(log_writer, "get_supabase", lambda: MagicMock())
-    monkeypatch.setattr(log_writer, "get_pending", lambda uid, db: store.get(uid))
-    monkeypatch.setattr(log_writer, "set_pending", lambda uid, db, v: store.__setitem__(uid, v))
+    monkeypatch.setattr(log_writer, "meal_drafts", store.module())
     monkeypatch.setattr(log_writer, "_parse_meal", AsyncMock(side_effect=lambda uid, d: dict(PARSED)))
 
     async def post(uid, day, meal):
@@ -457,7 +458,7 @@ async def test_estimate_logs_nothing_and_shows_portions(kitchen):
     assert posted == [] and view["pending"] is True
     assert view["items"][0]["portion"] == "1 cup dry (185 g)"
     assert view["total"]["calories"] == 421 and view["share_of_recipe"] == 0.333
-    assert store["u-1"]["meal"]["totals"]["calories"] == 421
+    assert store.open_drafts("u-1")[-1]["meal"]["totals"]["calories"] == 421
 
 
 async def test_confirm_logs_exactly_what_was_shown(kitchen):
@@ -465,7 +466,7 @@ async def test_confirm_logs_exactly_what_was_shown(kitchen):
     shown = await log_writer.estimate_meal("u-1", "fried rice and omelette")
     out = await log_writer.confirm_meal("u-1")
     assert out["logged"] and posted[0]["totals"]["calories"] == shown["total"]["calories"]
-    assert store["u-1"] is None                       # nothing left waiting
+    assert store.open_drafts("u-1") == []             # nothing left waiting
     assert log_writer._parse_meal.await_count == 1    # no second parse to drift
 
 
@@ -485,7 +486,7 @@ async def test_discard(kitchen):
     store, posted, _ = kitchen
     await log_writer.estimate_meal("u-1", "a muffin")
     log_writer.discard_meal("u-1")
-    assert store["u-1"] is None and posted == []
+    assert store.open_drafts("u-1") == [] and posted == []
 
 
 def test_while_a_meal_waits_done_and_thumbs_up_are_answers():
