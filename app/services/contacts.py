@@ -62,8 +62,10 @@ def people(chs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for c in chs:
         for p in c.get("people") or []:
             uid = str(p.get("user_id"))
-            row = out.setdefault(uid, {**p, "user_id": uid, "challenges": []})
+            row = out.setdefault(uid, {**p, "user_id": uid, "challenges": [], "shared": []})
             row["challenges"].append(c.get("title"))
+            row["shared"].append({"id": c.get("id"), "title": c.get("title"),
+                                  "done_today": p.get("done_today")})
     return list(out.values())
 
 
@@ -206,6 +208,85 @@ def progress(user_id: str, db: Any, who: str) -> Dict[str, Any]:
                       "challenges you share. You have NOTHING else — no sleep, weight, food, "
                       "water, heart rate or anything health-related — and must say so if asked."),
     }
+
+
+# ── poking ───────────────────────────────────────────────────────────────────
+#
+# The app's poke, asked for in words: "poke my husband", "nudge sam to get his
+# steps in". fn_challenge_poke_as applies the app's rules (both in the running
+# challenge, no self-pokes) plus a 2-hour cooldown, writes the in-app notice
+# naming the poker as the POKED person knows them, and records the poke — which
+# is what hos-notification-system checks before it sends the push.
+
+
+def _which_challenge(p: Dict[str, Any], challenge: Optional[str]) -> tuple:
+    """(the shared challenge to poke in, or None, and the choices if ambiguous)."""
+    shared = [s for s in p.get("shared") or [] if s.get("id")]
+    if challenge:
+        q = challenge.strip().lower()
+        hit = [s for s in shared if q in (s.get("title") or "").lower()]
+        return (hit[0], []) if len(hit) == 1 else (None, shared)
+    if len(shared) == 1:
+        return shared[0], []
+    not_done = [s for s in shared if not s.get("done_today")]
+    return (not_done[0], []) if len(not_done) == 1 else (None, shared)
+
+
+async def _push(poker_id: str, pokee_id: str, poker_name: str, ch: Dict[str, Any],
+                club_id: Optional[str]) -> bool:
+    import httpx  # noqa: PLC0415
+
+    from app.core.config import settings  # noqa: PLC0415
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.post(f"{settings.NOTIFICATION_API_URL.rstrip('/')}/api/v1/events/challenge/poke",
+                             json={"user_id": pokee_id, "poker_id": poker_id, "poker_name": poker_name,
+                                   "challenge_id": ch["id"], "challenge_name": ch.get("title") or "your challenge",
+                                   "club_id": club_id})
+        return r.status_code == 200
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("contacts.poke_push_failed", error=str(exc)[:140])
+        return False
+
+
+async def poke(user_id: str, db: Any, who: str, challenge: Optional[str] = None,
+               anyway: bool = False) -> Dict[str, Any]:
+    everyone = people(challenges(user_id, db))
+    found = resolve(everyone, who)
+    if not found:
+        return {"error": f"no one called '{who}' is in your challenges"}
+    if len(found) > 1:
+        return {"error": "more than one person matches — ask which", "matches": [view(p) for p in found]}
+    p = found[0]
+    ch, choices = _which_challenge(p, challenge)
+    if ch is None:
+        return {"ask_which": True, "challenges": [s.get("title") for s in choices],
+                "note": "You share more than one challenge — ask which one to poke them in."}
+    if ch.get("done_today") and not anyway:
+        return {"already_done": True, "who": display(p), "challenge": ch.get("title"),
+                "note": "They already did today. Say so; poke only if the member still wants to (anyway=true)."}
+    try:
+        out = db.rpc("fn_challenge_poke_as", {"p_poker": user_id, "p_goal": ch["id"],
+                                               "p_user_ids": [p["user_id"]]}).execute().data or {}
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        logger.warning("contacts.poke_failed", error=msg[:160])
+        if "running" in msg:
+            return {"error": "that challenge is not running, so there is no one to poke"}
+        return {"error": "could not send the poke"}
+    if out.get("skipped_recent"):
+        return {"already_poked": True, "who": display(p), "challenge": ch.get("title"),
+                "note": "You poked them in the last 2 hours. Say so — no second poke."}
+    poked = out.get("poked") or []
+    if not poked:
+        return {"error": "they could not be poked in that challenge"}
+    pushed = await _push(user_id, p["user_id"], poked[0].get("poker_name") or "Someone", ch,
+                         out.get("club_id"))
+    logger.info("contacts.poked", pushed=pushed)
+    return {"poked": True, "who": display(p), "challenge": ch.get("title"),
+            "they_see": f"{poked[0].get('poker_name')} poked you — Show up for {ch.get('title')} today.",
+            "note": "Done. One line back: who you poked and in which challenge."}
 
 
 # ── asking ───────────────────────────────────────────────────────────────────

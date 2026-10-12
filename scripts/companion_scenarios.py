@@ -278,8 +278,60 @@ async def asks_once(r: Run):
         undo()
 
 
-SCENARIOS =[two_meals, moved_on, correction, pick_one, no_means_no, done_is_a_task_later,
-             challenge_status, people_flow, asks_once]
+#: A real running v2 challenge both demo accounts are in (club challenge,
+#: hidden from people lookups while clubs are off — hence the fixture).
+POKE_GOAL = ("00000000-0000-4000-8000-00000000a003", "October Show-Up")
+
+
+async def poke_flow(r: Run):
+    """'Poke my husband' pokes him for real, once; a second ask within 2 hours does not."""
+    from datetime import datetime, timezone  # noqa: PLC0415
+
+    from app.services import contacts  # noqa: PLC0415
+
+    theo = FIXTURE_PEOPLE["theo_k"]
+    _forget_all(r)
+    r.db.table("member_contacts").insert({"owner_id": r.user, "subject_id": theo,
+                                          "nickname": "T", "relationship": "husband",
+                                          "source": "app"}).execute()
+    real = contacts.challenges
+
+    def fixture(uid, db):
+        if uid != r.user:
+            return real(uid, db)
+        return [{"id": POKE_GOAL[0], "title": POKE_GOAL[1], "members": 17,
+                 "people": [{"user_id": theo, "username": "theo_k", "nickname": "T",
+                             "relationship": "husband", "done_today": False}]}]
+
+    contacts.challenges = fixture
+    started = datetime.now(timezone.utc).isoformat()
+
+    def pokes():
+        return (r.db.table("challenge_pokes").select("id").eq("poker_id", r.user)
+                .eq("pokee_id", theo).gte("created_at", started).execute().data or [])
+    try:
+        reply = await r.say("can you poke my husband to show up today")
+        r.check(len(pokes()) == 1, "one poke recorded")
+        r.check("poked" in reply.lower(), "says the poke went")
+        note = (r.db.table("notifications").select("title").eq("user_id", theo).eq("type", "poke")
+                .gte("created_at", started).execute().data or [{}])[0]
+        r.check(note.get("title") == "zara_m poked you", f"theo sees the poker's handle ({note.get('title')})")
+
+        reply = await r.say("poke him again")
+        r.check(len(pokes()) == 1, "no second poke within 2 hours")
+        r.check(any(w in reply.lower() for w in ("already", "just", "recently", "earlier")),
+                "says he was poked recently")
+    finally:
+        contacts.challenges = real
+        r.db.table("challenge_pokes").delete().eq("poker_id", r.user).eq("pokee_id", theo) \
+            .gte("created_at", started).execute()
+        r.db.table("notifications").delete().eq("user_id", theo).eq("type", "poke") \
+            .gte("created_at", started).execute()
+        _forget_all(r)
+
+
+SCENARIOS = [two_meals, moved_on, correction, pick_one, no_means_no, done_is_a_task_later,
+             challenge_status, people_flow, asks_once, poke_flow]
 
 
 async def main() -> int:

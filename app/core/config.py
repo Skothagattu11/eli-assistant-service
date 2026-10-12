@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     # once the inline reminder has been watched in production.
     DRAFT_NUDGES_ENABLED: bool = False
 
+    # hos-notification-system, for the push that follows a poke. Same service
+    # and endpoint the app calls after fn_challenge_poke.
+    NOTIFICATION_API_URL: str = "https://hos-notification-system-000000000000.us-central1.run.app"
+
     SUPABASE_URL: str = ""
     SUPABASE_KEY: str = ""
     SUPABASE_SERVICE_KEY: str = ""   # service-role key; preferred by get_supabase() when set

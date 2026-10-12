@@ -731,6 +731,26 @@ DECLARATIONS = [
                                 required=["who"]),
     ),
     types.FunctionDeclaration(
+        name="poke",
+        description=(
+            "Poke someone in the member's challenges, exactly like the Poke button in "
+            "the app: they get a notification to show up today. Use when the member asks "
+            "you to poke, nudge or remind someone ('poke my husband', 'nudge sam to get "
+            "his steps in'). Never poke on your own initiative."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "who": types.Schema(type=types.Type.STRING),
+                "challenge": types.Schema(type=types.Type.STRING,
+                                          description="Only when they share several and the member named one."),
+                "anyway": types.Schema(type=types.Type.BOOLEAN,
+                                       description="True only if the member insists after hearing they already did today."),
+            },
+            required=["who"],
+        ),
+    ),
+    types.FunctionDeclaration(
         name="get_contact_progress",
         description=(
             "How someone in the member's challenges is doing IN THOSE CHALLENGES: done "
@@ -760,7 +780,7 @@ _WRITE_TOOLS = {"log_water", "log_weight", "log_sleep", "log_workout",
                 # Every contact tool speaks for one member about other members, so
                 # even the reads need the caller to be that member.
                 "find_challenge_people", "set_contact", "forget_contact",
-                "decline_contact", "get_contact_progress"}
+                "decline_contact", "get_contact_progress", "poke"}
 
 
 def tools_for(can_write: bool) -> list:
@@ -1496,7 +1516,7 @@ async def execute(
         }
 
     if name in ("find_challenge_people", "set_contact", "forget_contact",
-                "decline_contact", "get_contact_progress"):
+                "decline_contact", "get_contact_progress", "poke"):
         from app.core.database import get_supabase  # noqa: PLC0415
         from app.services import contacts  # noqa: PLC0415
 
@@ -1514,6 +1534,8 @@ async def execute(
             return contacts.forget(user_id, db, who)
         if name == "decline_contact":
             return contacts.decline(user_id, db, who)
+        if name == "poke":
+            return await contacts.poke(user_id, db, who, args.get("challenge"), bool(args.get("anyway")))
         return contacts.progress(user_id, db, who)
 
     if name == "get_challenges":

@@ -128,3 +128,70 @@ def test_a_teammate_moment_says_who_they_are():
     assert challenge_moments.format_moment(row) == "Your wife Sammy hit today's goal in Steps\n2 of 4 done today."
     row["extra_data"]["relationship"] = None
     assert challenge_moments.format_moment(row).startswith("Sammy hit")
+
+
+# ── poking ──────────────────────────────────────────────────────────────────
+
+
+def _db_poke(result=None, exc=None):
+    db = MagicMock()
+    if exc:
+        db.rpc.return_value.execute.side_effect = exc
+    else:
+        db.rpc.return_value.execute.return_value.data = result
+    return db
+
+
+ONE = [_ch("Couples Step Week", 3, _p("theo_k", nickname="T", relationship="husband"), _p("ruth_a"))]
+TWO = ONE + [_ch("Water Works", 2, _p("theo_k", nickname="T", relationship="husband"))]
+
+
+async def test_a_poke_goes_through_the_rpc_then_the_push(monkeypatch):
+    monkeypatch.setattr(contacts, "challenges", lambda uid, db: ONE)
+    pushed = []
+
+    async def push(*a):
+        pushed.append(a)
+        return True
+    monkeypatch.setattr(contacts, "_push", push)
+    db = _db_poke({"poked": [{"user_id": "id-theo_k", "poker_name": "Your wife Z"}], "club_id": None})
+    out = await contacts.poke("me", db, "my husband")
+    assert out["poked"] and out["who"] == "T" and out["challenge"] == "Couples Step Week"
+    db.rpc.assert_called_with("fn_challenge_poke_as", {"p_poker": "me", "p_goal": "g-Couples Step Week",
+                                                        "p_user_ids": ["id-theo_k"]})
+    assert pushed and pushed[0][2] == "Your wife Z"     # their name for the poker, in the push
+
+
+async def test_two_shared_challenges_asks_which(monkeypatch):
+    monkeypatch.setattr(contacts, "challenges", lambda uid, db: TWO)
+    out = await contacts.poke("me", _db_poke({}), "T")
+    assert out["ask_which"] and set(out["challenges"]) == {"Couples Step Week", "Water Works"}
+    monkeypatch.setattr(contacts, "_push", lambda *a: _async_true())
+    out = await contacts.poke("me", _db_poke({"poked": [{"user_id": "id-theo_k", "poker_name": "Z"}]}),
+                              "T", challenge="water")
+    assert out["challenge"] == "Water Works"
+
+
+async def _async_true():
+    return True
+
+
+async def test_already_done_today_is_said_not_poked(monkeypatch):
+    done = [_ch("Couples Step Week", 3, {**_p("theo_k"), "done_today": True})]
+    monkeypatch.setattr(contacts, "challenges", lambda uid, db: done)
+    db = _db_poke({})
+    out = await contacts.poke("me", db, "theo_k")
+    assert out["already_done"] and not db.rpc.called
+
+
+async def test_a_recent_poke_is_not_repeated(monkeypatch):
+    monkeypatch.setattr(contacts, "challenges", lambda uid, db: ONE)
+    out = await contacts.poke("me", _db_poke({"poked": [], "skipped_recent": ["id-theo_k"]}), "T")
+    assert out["already_poked"]
+
+
+async def test_nobody_outside_their_challenges(monkeypatch):
+    monkeypatch.setattr(contacts, "challenges", lambda uid, db: ONE)
+    db = _db_poke({})
+    out = await contacts.poke("me", db, "kai_t")
+    assert "error" in out and not db.rpc.called
