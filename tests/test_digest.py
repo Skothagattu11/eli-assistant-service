@@ -1146,3 +1146,44 @@ class TestPlanTaskRemindersReachSendblueMembers:
 
         src = inspect.getsource(reminder_scheduler._run_reminders)
         assert "not rem.get(\"fires\")" in src
+
+
+# hos-messaging-service#3: where the member stands, from the live board.
+
+from app.services.digest import standing_bullets  # noqa: E402
+
+
+def _ch(title, **st):
+    return {"title": title, "standing": st or None}
+
+
+def test_standing_second_names_the_leader_and_the_gap():
+    out = standing_bullets([_ch("Step Stampede", rank=2, members=4, tied=False,
+                                leaderName="maya", gap=2, unit="days", doneToday=1)])
+    assert out == ["You're 2nd in Step Stampede, maya leads by 2 days · 1 of 4 done today"]
+
+
+def test_standing_leading_and_tied():
+    assert standing_bullets([_ch("Water Works", rank=1, members=2, tied=False, gap=30,
+                                 unit="%", doneToday=0)]) == ["You lead Water Works by 30%"]
+    assert standing_bullets([_ch("Daily Grinders", rank=1, members=2, tied=True, gap=0,
+                                 unit="days", doneToday=2)]) == ["You're tied 1st in Daily Grinders · 2 of 2 done today"]
+
+
+def test_standing_singular_units_and_ordinals():
+    out = standing_bullets([_ch("Lift", rank=3, members=5, tied=False, leaderName="sam",
+                                gap=1, unit="sessions", doneToday=0)])
+    assert out == ["You're 3rd in Lift, sam leads by 1 session"]
+    out = standing_bullets([_ch("Show-Up", rank=11, members=12, tied=False, leaderName="jo",
+                                gap=1, unit="classes", doneToday=0)])
+    assert out == ["You're 11th in Show-Up, jo leads by 1 class"]
+
+
+def test_solo_or_missing_standing_says_nothing():
+    assert standing_bullets([_ch("Solo"), {"title": "No field"}]) == []
+    assert standing_bullets(None) == []
+
+
+def test_at_most_three_standings():
+    many = [_ch(f"C{i}", rank=1, members=2, tied=False, gap=1, unit="days", doneToday=0) for i in range(5)]
+    assert len(standing_bullets(many)) == 3

@@ -792,6 +792,65 @@ def challenge_bullets(challenges: Optional[list]) -> list[str]:
     return out
 
 
+def _place(n: int) -> str:
+    """'2nd', '11th': a board position, in digits (the existing _ordinal spells words)."""
+    if 10 <= n % 100 <= 20:
+        return f"{n}th"
+    return f"{n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th') }"
+
+
+def _gap_words(gap: Any, unit: str) -> str:
+    """'1 day', '2 sessions', '30%'."""
+    try:
+        n = int(round(float(gap)))
+    except (TypeError, ValueError):
+        return ""
+    if unit == "%":
+        return f"{n}%"
+    word = {"days": "day", "sessions": "session", "classes": "class"}.get(unit, unit)
+    plural = "classes" if word == "class" else f"{word}s"
+    return f"{n} {word if n == 1 else plural}"
+
+
+#: A digest that lists every race reads like a spreadsheet. Three is enough to
+#: say where the member stands where it matters.
+_MAX_STANDINGS = 3
+
+
+def standing_bullets(challenges: Optional[list]) -> list[str]:
+    """Where the member stands in each group challenge, from the live board.
+
+    hos-messaging-service#3. One line each, from `standing` (cc_c28 via the
+    personalization API): "You're 2nd in Step Stampede, maya leads by 2 days ·
+    1 of 4 done today". The leader is named by handle only.
+
+    Solo challenges have no standing and say nothing here. "0 of N done today"
+    is left off: first thing in the morning it is always true and never news.
+    """
+    out: list[str] = []
+    for c in challenges or []:
+        st = c.get("standing") or {}
+        title = (c.get("title") or "").strip()
+        rank, members = st.get("rank"), st.get("members")
+        if not title or not isinstance(rank, int) or not isinstance(members, int) or members < 2:
+            continue
+        gap = _gap_words(st.get("gap"), st.get("unit") or "days")
+        if st.get("tied"):
+            line = f"You're tied {_place(rank)} in {title}"
+        elif rank == 1:
+            line = f"You lead {title}" + (f" by {gap}" if gap else "")
+        else:
+            leader = st.get("leaderName") or "Someone"
+            line = f"You're {_place(rank)} in {title}, {leader} leads" + (f" by {gap}" if gap else "")
+        done = st.get("doneToday")
+        if isinstance(done, int) and done > 0:
+            line += f" · {done} of {members} done today"
+        out.append(line)
+        if len(out) >= _MAX_STANDINGS:
+            break
+    return out
+
+
 def challenge_yesterday_bullet(challenges: Optional[list]) -> Optional[str]:
     """How yesterday went for the challenges, as one line under Yesterday.
 
@@ -1107,6 +1166,9 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
     # do the things in Today, so it reads after them; and it is not a gap in their
     # logging, so it does not belong under Not logged yet.
     c_bullets = challenge_bullets(challenges)
+    # Where they stand, after what to do: the to-do is the action, the standing
+    # is the reason (hos-messaging-service#3).
+    c_bullets.extend(standing_bullets(challenges))
     # One line of motivation, inside the section it is about. The day's overall
     # steer closes the whole message and speaks to readiness; this speaks only to
     # the challenges, and putting it at the end of the message would make the two

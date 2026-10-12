@@ -14,7 +14,7 @@ from app.crud.activations import get_active_activations, update_last_reminder_se
 from app.crud.sessions import get_session, save_session
 from app.services.context_service import ContextService, UserContext
 from app.services.gemini_client import get_client, make_config, FLASH
-from app.services import activity_checkin, digest, log_writer
+from app.services import activity_checkin, challenge_moments, digest, log_writer
 from app.services.sendblue_client import get_sendblue_client
 
 logger = structlog.get_logger(__name__)
@@ -925,6 +925,18 @@ async def _run_activity_checkins(activations: list, db) -> None:
                 logger.warning("activity.checkin_send_failed")
 
 
+def _member_local_now(user_id: str) -> datetime:
+    """The member's local clock, from their profile timezone (same lookup the
+    day boundaries use). UTC when it cannot be resolved."""
+    try:
+        from app.core.database import get_user_local_date  # noqa: PLC0415
+
+        _today, tz_name = get_user_local_date(user_id, get_supabase())
+        return _now_in_timezone(tz_name)
+    except Exception:  # noqa: BLE001
+        return datetime.now(timezone.utc)
+
+
 async def _run_reminders():
     """Called every 5 minutes. Sends due task reminders and morning briefs."""
     db = get_supabase()
@@ -942,6 +954,15 @@ async def _run_reminders():
     # timed off a session's own end, not off the member's day, so they do not
     # belong in the three-window loop below.
     await _run_activity_checkins(activations, db)
+
+    # Live challenge moments (hos-messaging-service#3): "maya hit today's goal",
+    # "Goal reached in Steps". The push side leaves these for assistant members;
+    # texting them here is what replaces the push. Never lets a failure stop the
+    # digests below.
+    try:
+        await challenge_moments.run(activations, db, _send_text, _member_local_now)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("moments.run_failed", error=str(exc)[:160])
 
     for act in activations:
         user_id = act["user_id"]
