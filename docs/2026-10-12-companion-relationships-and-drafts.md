@@ -24,7 +24,7 @@ deployed.
 | A2 nudges | built behind `DRAFT_NUDGES_ENABLED` (default off) |
 | B challenge context | built — every turn; "none" / "could not be read" said explicitly |
 | C1 contacts table | LIVE in flowly (RLS verified as 7 cases in a rolled-back transaction) |
-| C1b viewer names | **HELD** — `resolve_nicknames` + `fn_cc_tell_teammates` rewrites, verified in a rolled-back transaction only |
+| C1b viewer names | LIVE — `resolve_nicknames` + `fn_cc_tell_teammates` rewrites, applied 2026-10-12 after re-checking the production definition was unchanged |
 | C2 people functions | LIVE — `fn_challenge_people`, `fn_contact_progress` (service role), `fn_my_challenge_people` (member) |
 | C3 assistant | built — 5 contact tools, PEOPLE block, once-a-day ask, "Your wife Sammy" moments |
 | C4 app | built — Settings → People, name sheet, long-press in the challenge members sheet, "Name them" on a profile; self-nickname editing removed from 6 surfaces |
@@ -45,9 +45,15 @@ Departures from the plan below, and why:
 * **Clubs are switched off in production**, so club challenges are hidden from
   the chat and from the people functions, same as the app.
 
-Before applying C1b: `fn_cc_tell_teammates` is being changed by the live-
-challenges work (cc_c30+). Re-read the production definition and re-apply the
-per-recipient name change on top of it rather than replacing it with this file.
+`fn_cc_tell_teammates` is also touched by the live-challenges work (cc_c30+).
+Whoever changes it next must keep the per-recipient name and relationship
+lookup inside the recipient loop.
+
+Double food entries (same day): hos-personalization-api `f5cc775` mirrored
+every assistant meal into `user_daily_logs.food_entries` as one cumulative row
+beside the per-item breakdown. Its revert sat unpushed since 2026-10-09; it is
+now on master (`2613e8d`, revision 00237), and the 9 mirrored rows (2 members,
+Oct 8–12) were deleted.
 
 ## Decisions taken (do not relitigate)
 
