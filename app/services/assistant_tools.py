@@ -447,7 +447,12 @@ DECLARATIONS = [
             "and duplicates of the same session are merged. Do not use it for steps: "
             "those come from the phone and cannot be typed in. Repeat the activity name "
             "back in your reply - phone keyboards produce 'Walkinh' and 'Strength "
-            "trainy', and the member is the only one who can catch it."
+            "trainy', and the member is the only one who can catch it. "
+            "It also goes to their workout challenges by itself. The result says "
+            "where it counts now, where it is waiting for a teammate to approve, and "
+            "why it doesn't count anywhere else: tell them that in one short line. "
+            "If it asks for minutes, ask how long it was and call again with them; "
+            "nothing was logged yet."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
@@ -751,6 +756,31 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="review_workouts",
+        description=(
+            "Workouts teammates logged by hand that are waiting for the member to approve "
+            "before they count in a shared challenge. action='list' for 'what's waiting', "
+            "'approve' or 'decline' for 'approve Sammy's run' / 'that wasn't a real "
+            "workout, decline it'. Only approve or decline when the member says so, "
+            "never on your own. If several are waiting, ask which. When they just reply "
+            "'approve' or 'decline' to the approval text, call it without who: that works "
+            "when one workout is waiting."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "action": types.Schema(type=types.Type.STRING, enum=["list", "approve", "decline"]),
+                "who": types.Schema(type=types.Type.STRING,
+                                    description="Whose workout: a username, the member's name for them, or 'my wife'."),
+                "challenge": types.Schema(type=types.Type.STRING,
+                                          description="Only when the member named one."),
+                "workout": types.Schema(type=types.Type.STRING,
+                                        description="Which workout, their words ('the run'), when several are waiting."),
+            },
+            required=["action"],
+        ),
+    ),
+    types.FunctionDeclaration(
         name="get_contact_progress",
         description=(
             "How someone in the member's challenges is doing IN THOSE CHALLENGES: done "
@@ -780,7 +810,9 @@ _WRITE_TOOLS = {"log_water", "log_weight", "log_sleep", "log_workout",
                 # Every contact tool speaks for one member about other members, so
                 # even the reads need the caller to be that member.
                 "find_challenge_people", "set_contact", "forget_contact",
-                "decline_contact", "get_contact_progress", "poke"}
+                "decline_contact", "get_contact_progress", "poke",
+                # Approves or declines a teammate's workout in a challenge.
+                "review_workouts"}
 
 
 def tools_for(can_write: bool) -> list:
@@ -1307,6 +1339,14 @@ async def execute(
             return {"error": "ask what they did before logging it"}
         day = _log_day(args.get("day"), user_id)
         minutes = args.get("duration_minutes")
+        from app.core.database import get_supabase  # noqa: PLC0415
+        from app.services import workout_reviews  # noqa: PLC0415
+        db = get_supabase()
+        # Without minutes it can't count in a challenge, and logging it now then
+        # again with the minutes would be two workouts: ask first.
+        if not minutes and workout_reviews.in_workout_challenge(user_id, db):
+            return {"logged": False, "ask": "how many minutes it was",
+                    "why": "it counts in their challenge only with the minutes"}
         out = await _api_post(
             "/api/v2/entropy/manual-activity",
             {"user_id": user_id, "date": day, "activity_name": activity,
@@ -1319,6 +1359,7 @@ async def execute(
         return {"logged": "workout", "day": day, "activity": activity,
                 "duration_minutes": minutes,
                 "counted_toward": out.get("goal_id") or "nothing specific",
+                "challenges": workout_reviews.routes(user_id, out.get("id"), db),
                 "note": "merged with any matching session the watch recorded"}
 
     if name == "create_reminder":
@@ -1537,6 +1578,13 @@ async def execute(
         if name == "poke":
             return await contacts.poke(user_id, db, who, args.get("challenge"), bool(args.get("anyway")))
         return contacts.progress(user_id, db, who)
+
+    if name == "review_workouts":
+        from app.core.database import get_supabase  # noqa: PLC0415
+        from app.services import workout_reviews  # noqa: PLC0415
+
+        return workout_reviews.review(user_id, get_supabase(), (args.get("action") or "list").strip(),
+                                      args.get("who"), args.get("challenge"), args.get("workout"))
 
     if name == "get_challenges":
         slug = (args.get("club_slug") or "").strip()

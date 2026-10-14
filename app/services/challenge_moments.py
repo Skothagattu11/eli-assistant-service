@@ -32,8 +32,12 @@ import structlog
 
 logger = structlog.get_logger(__name__)
 
-TYPES = ("challenge_goal_reached", "challenge_teammate_goal")
+TYPES = ("challenge_goal_reached", "challenge_teammate_goal", "challenge_approval_needed")
 STALE_AFTER_HOURS = 3
+# A teammate's workout waiting for approval doesn't go off like news: it still
+# needs deciding tomorrow morning (cc_w1). The reply goes to review_workouts.
+STALE_AFTER = {"challenge_approval_needed": 48}
+APPROVAL_ASK = 'Reply "approve" and I\'ll count it, or "decline".'
 MAX_PER_RUN = 2
 WAKING_START, WAKING_END = 6, 23
 
@@ -48,11 +52,12 @@ def _parse_ts(value) -> Optional[datetime]:
     return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
 
 
-def is_stale(created_at, now: datetime) -> bool:
+def is_stale(created_at, now: datetime, kind: Optional[str] = None) -> bool:
     """Older than the freshness window. Unparseable counts as fresh: one late
     text is better than a dropped one."""
     ts = _parse_ts(created_at)
-    return ts is not None and now - ts > timedelta(hours=STALE_AFTER_HOURS)
+    hours = STALE_AFTER.get(kind or "", STALE_AFTER_HOURS)
+    return ts is not None and now - ts > timedelta(hours=hours)
 
 
 def is_waking(local_now: datetime) -> bool:
@@ -73,6 +78,8 @@ def format_moment(row: dict) -> Optional[str]:
         title = f"Your {rel} {title}"
     if not title and not body:
         return None
+    if row.get("notification_type") == "challenge_approval_needed":
+        body = f"{body.replace('Tap to review.', '').strip()}\n{APPROVAL_ASK}".strip()
     return f"{title}\n{body}".strip() if title and body else (title or body)
 
 
@@ -138,7 +145,7 @@ async def run(
         waking = is_waking(local_now(user_id))
         sent = 0
         for row in rows:
-            if is_stale(row.get("created_at"), now):
+            if is_stale(row.get("created_at"), now, row.get("notification_type")):
                 _claim(row["id"], db, now)  # drop: processed, never sent
                 continue
             if not waking or sent >= MAX_PER_RUN:
