@@ -426,13 +426,19 @@ DECLARATIONS = [
             "hours'), work the times back from their usual wake time and say what you "
             "assumed, so they can correct it. A night that ends after midnight is "
             "normal: a wake time earlier on the clock than the bedtime means the next "
-            "morning."
+            "morning. A BROKEN night is still ONE call: 'slept at 10:30, woke at 5:15, "
+            "back asleep, up at 7:15' is bedtime 22:30, wake_time 07:15 and the time "
+            "they were up as awake_minutes (ask how long if they didn't say). Never "
+            "log the two halves separately - a second call replaces the first."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
                 "bedtime": types.Schema(type=types.Type.STRING, description="HH:MM, 24h"),
                 "wake_time": types.Schema(type=types.Type.STRING, description="HH:MM, 24h"),
+                "awake_minutes": types.Schema(
+                    type=types.Type.INTEGER,
+                    description="Minutes awake in the middle of the night, if they woke up and went back to sleep."),
                 "day": types.Schema(type=types.Type.STRING),
             },
             required=["bedtime", "wake_time"],
@@ -1357,15 +1363,19 @@ async def execute(
         token = await _vitals_token(user_id)
         if not token:
             return {"error": "could not reach the log right now"}
-        out = await _api_post(f"/api/v1/vitals/{day}/sleep",
-                              {"bedtime": bed, "wakeTime": wake},
+        awake = max(0, int(args.get("awake_minutes") or 0))
+        payload = {"bedtime": bed, "wakeTime": wake}
+        if awake:
+            payload["awakeMinutes"] = awake
+        out = await _api_post(f"/api/v1/vitals/{day}/sleep", payload,
                               headers={"x-vitals-token": token})
         if out.get("error"):
             return out
         petal = next((p for p in (out.get("petals") or [])
                       if p.get("id") == "sleep"), {})
-        return {"logged": "sleep", "day": day, "bedtime": bed,
-                "wake_time": wake, "duration": petal.get("value")}
+        return {"logged": "sleep", "day": day, "bedtime": bed, "wake_time": wake,
+                "awake_minutes": awake, "duration": petal.get("value"),
+                "note": "One night: this replaces anything logged for that night before."}
 
     if name == "log_workout":
         activity = (args.get("activity") or "").strip()
