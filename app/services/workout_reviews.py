@@ -44,6 +44,23 @@ def routes(user_id: str, workout_id: Optional[str], db: Any) -> Optional[Dict[st
     except Exception as exc:  # noqa: BLE001
         logger.info("workout_reviews.routes_failed", error=str(exc)[:140])
         return None
+    return shape(rows)
+
+
+def sun_routes(user_id: str, session_id: Optional[str], db: Any) -> Optional[Dict[str, Any]]:
+    """The same, for sun logged after the fact (cc_s1) in Sunlight challenges."""
+    if not session_id:
+        return None
+    try:
+        rows = db.rpc("fn_sun_challenge_routes_as",
+                      {"p_user": user_id, "p_session": session_id}).execute().data or []
+    except Exception as exc:  # noqa: BLE001
+        logger.info("workout_reviews.sun_routes_failed", error=str(exc)[:140])
+        return None
+    return shape(rows)
+
+
+def shape(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not rows:
         return None
     out: Dict[str, Any] = {"counts": [], "waiting_for_approval": [], "not_counted": []}

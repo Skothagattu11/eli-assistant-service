@@ -468,6 +468,30 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="log_sun",
+        description=(
+            "Record time the member ALREADY spent in the sun, from what they say: 'I was "
+            "out 10 to 10:30', 'sat in the sun for 20 minutes at lunch', 'walked outside "
+            "from 7 to 7:45 yesterday'. Pass the times on a 24h clock as they said them; "
+            "any two of start, end and minutes are enough. It saves to their sun log and, "
+            "in a Sunlight challenge, counts at once or goes to a teammate to approve "
+            "(that challenge's rule) - the result says which: tell them in one short "
+            "line. If it asks for the times, ask and call again; nothing was logged yet. "
+            "Not for a sun session happening now (the app's sun timer does that) and "
+            "not for an outdoor workout their watch recorded (activity_vitamin_d)."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "start": types.Schema(type=types.Type.STRING, description="HH:MM, 24h"),
+                "end": types.Schema(type=types.Type.STRING, description="HH:MM, 24h"),
+                "minutes": types.Schema(type=types.Type.INTEGER),
+                "day": types.Schema(type=types.Type.STRING,
+                                    description="'today', 'yesterday', or YYYY-MM-DD. Defaults to today."),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
         name="create_reminder",
         description=(
             "Set a reminder for something the member wants to be nudged about - a "
@@ -758,8 +782,9 @@ DECLARATIONS = [
     types.FunctionDeclaration(
         name="review_workouts",
         description=(
-            "Workouts teammates logged by hand that are waiting for the member to approve "
-            "before they count in a shared challenge. action='list' for 'what's waiting', "
+            "Workouts and sunlight teammates logged by hand that are waiting for the member "
+            "to approve before they count in a shared challenge (sunlight shows as the "
+            "workout 'Sunlight'). action='list' for 'what's waiting', "
             "'approve' or 'decline' for 'approve Sammy's run' / 'that wasn't a real "
             "workout, decline it'. Only approve or decline when the member says so, "
             "never on your own. If several are waiting, ask which. When they just reply "
@@ -803,7 +828,7 @@ _WRITE_TOOLS = {"log_water", "log_weight", "log_sleep", "log_workout",
                 # Writes a row to sun_exposure_sessions. activity_vitamin_d is
                 # deliberately NOT here: it only estimates, the same split as
                 # estimate_meal and confirm_meal.
-                "log_sun_from_activity",
+                "log_sun_from_activity", "log_sun",
                 # Moves an object out of the expiring prefix, so it changes stored
                 # state. find_my_photos only reads and is deliberately not here.
                 "save_photo",
@@ -1042,6 +1067,15 @@ def _recent_activity(user_id: str, hint: Optional[str] = None) -> Optional[Dict[
 
 
 PENDING_SUN = "pending_sun"
+
+
+async def _window_iu(user_id: str, started: datetime, ended: datetime) -> Optional[Dict[str, Any]]:
+    """The personalization API's estimate for one window outdoors (home UV)."""
+    base = settings.PERSONALIZATION_API_URL.rstrip("/")
+    async with httpx.AsyncClient(timeout=20.0, headers=get_p_headers()) as c:
+        r = await c.post(f"{base}/api/v1/vitamin-d/activity-iu", json={
+            "user_id": user_id, "started_at": started.isoformat(), "ended_at": ended.isoformat()})
+    return r.json() if r.status_code == 200 else None
 
 
 async def _activity_vitamin_d(user_id: str, hint: Optional[str]) -> Dict[str, Any]:
@@ -1361,6 +1395,17 @@ async def execute(
                 "counted_toward": out.get("goal_id") or "nothing specific",
                 "challenges": workout_reviews.routes(user_id, out.get("id"), db),
                 "note": "merged with any matching session the watch recorded"}
+
+    if name == "log_sun":
+        from app.core.database import get_supabase, get_user_local_date  # noqa: PLC0415
+        from app.services import past_sun  # noqa: PLC0415
+
+        db = get_supabase()
+        today, tz_name = get_user_local_date(user_id, db)
+        return await past_sun.log(
+            user_id, db, day=_log_day(args.get("day"), user_id), today=today, tz_name=tz_name,
+            start=args.get("start"), end=args.get("end"), minutes=args.get("minutes"),
+            estimate=lambda a, b: _window_iu(user_id, a, b))
 
     if name == "create_reminder":
         what = (args.get("what") or "").strip()
