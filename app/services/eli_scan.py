@@ -154,19 +154,23 @@ def _fmt_reasons(reasons: Any) -> str:
 async def build_context(user_id: str, conversation: Dict[str, Any]) -> str:
     today, _tz = get_user_local_date(user_id)
     loop = asyncio.get_running_loop()
-    scans, profile, targets, past, (_, _, plus) = await asyncio.gather(
+    async def _member_context():
+        try:
+            return await _context_service.fetch(user_id, today)
+        except Exception:
+            return None
+
+    # Every read at once: the reply waits on the slowest, not the sum.
+    scans, profile, targets, past, plus, ctx = await asyncio.gather(
         loop.run_in_executor(None, _recent_scans, user_id),
         loop.run_in_executor(None, _profile, user_id),
         loop.run_in_executor(None, _nutrition_targets, user_id),
         loop.run_in_executor(None, _past_summaries, user_id, conversation.get("id")),
-        loop.run_in_executor(None, usage_today, user_id),
+        loop.run_in_executor(None, is_plus, user_id),
+        _member_context(),
     )
-    try:
-        ctx = await _context_service.fetch(user_id, today)
-        challenges = [c for c in (ctx.challenges or [])][:8]
-        primary = ctx.primary_goals or []
-    except Exception:
-        challenges, primary = [], []
+    challenges = list(getattr(ctx, "challenges", None) or [])[:8]
+    primary = getattr(ctx, "primary_goals", None) or []
 
     p = conversation.get("product_snapshot") or {}
     lines = ["## The product they asked about"]
@@ -216,7 +220,12 @@ async def build_context(user_id: str, conversation: Dict[str, Any]) -> str:
 
 # ── replies ────────────────────────────────────────────────────────────────
 
-async def _generate(system: str, history: List[Dict[str, str]], model: str = FLASH,
+# Flash-Lite: the quickest model, so an answer lands while the member is
+# still in the aisle. The context is all facts, so it needs no reasoning.
+REPLY_MODEL = FLASH_LITE
+
+
+async def _generate(system: str, history: List[Dict[str, str]], model: str = REPLY_MODEL,
                     max_tokens: int = 700, temperature: float = 0.5) -> str:
     client = get_client()
     config = make_config(system_instruction=system, temperature=temperature,

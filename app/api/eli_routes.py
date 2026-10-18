@@ -14,6 +14,8 @@ so the app can say so (and, on a US storefront only, offer Plus).
 """
 from __future__ import annotations
 
+import asyncio
+
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -53,6 +55,9 @@ class Product(BaseModel):
 
 class StartBody(BaseModel):
     product: Product
+    # The member's first question, typed in the app's quick-ask sheet. Without
+    # one, Eli opens with the gist of the product.
+    question: Optional[str] = Field(None, max_length=1000)
 
 
 class AskBody(BaseModel):
@@ -94,11 +99,26 @@ def _append(conv_id: str, user_id: str, role: str, content: str) -> None:
 
 
 async def _remember(conv: Dict[str, Any], history: List[Dict[str, str]]) -> None:
-    summary = await eli_scan.summarize(conv, history)
-    patch: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc).isoformat()}
-    if summary:
-        patch["summary"] = summary
-    get_supabase().table("eli_conversations").update(patch).eq("id", conv["id"]).execute()
+    try:
+        summary = await eli_scan.summarize(conv, history)
+        patch: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc).isoformat()}
+        if summary:
+            patch["summary"] = summary
+        get_supabase().table("eli_conversations").update(patch).eq("id", conv["id"]).execute()
+    except Exception as e:
+        logger.warning("eli.remember_failed", error=str(e))
+
+
+_pending: set = set()
+
+
+def _remember_later(conv: Dict[str, Any], history: List[Dict[str, str]]) -> None:
+    # The memory note is for the next chat; the member shouldn't wait for it.
+    # Cloud Run keeps CPU after the response (--no-cpu-throttling), and the set
+    # holds the task so it is not collected half way.
+    task = asyncio.create_task(_remember(conv, list(history)))
+    _pending.add(task)
+    task.add_done_callback(_pending.discard)
 
 
 @router.get("/usage")
@@ -109,22 +129,28 @@ async def usage(user_id: str = Depends(_member)):
 
 @router.post("/conversations")
 async def start(body: StartBody, user_id: str = Depends(_member)):
-    """Open a chat about a product; Eli speaks first. The opener counts as one question."""
+    """Open a chat about a product with the member's first question (or, with
+    none, Eli's gist of the product). Either way it counts as one question."""
     before = _gate(user_id)
     p = body.product
+    question = (body.question or "").strip()
     row = get_supabase().table("eli_conversations").insert({
         "user_id": user_id, "domain": p.domain, "product_key": p.barcode,
         "product_name": p.name, "product_snapshot": p.model_dump(exclude_none=True),
     }).execute().data[0]
     try:
-        text = await eli_scan.opening(user_id, row)
+        if question:
+            text = await eli_scan.reply(user_id, row, [{"role": "user", "content": question}])
+        else:
+            text = await eli_scan.opening(user_id, row)
     except Exception as e:
         logger.error("eli.opening_failed", error=str(e))
+        get_supabase().table("eli_conversations").delete().eq("id", row["id"]).execute()
         raise HTTPException(status_code=502, detail="Eli couldn't answer just now. Try again in a moment.")
-    # The opener is a question the member asked by tapping, so it counts.
-    _append(row["id"], user_id, "user", f"Tell me about {p.name or 'this product'}.")
+    asked = question or f"Tell me about {p.name or 'this product'}."
+    _append(row["id"], user_id, "user", asked)
     _append(row["id"], user_id, "assistant", text)
-    await _remember(row, [{"role": "assistant", "content": text}])
+    _remember_later(row, [{"role": "user", "content": asked}, {"role": "assistant", "content": text}])
     usage_after = {**before, "used": before["used"] + 1, "remaining": max(0, before["remaining"] - 1)}
     return {"conversation_id": row["id"], "reply": text, "usage": usage_after}
 
@@ -143,7 +169,7 @@ async def ask(conv_id: str, body: AskBody, user_id: str = Depends(_member)):
     _append(conv_id, user_id, "user", body.text.strip())
     _append(conv_id, user_id, "assistant", text)
     history.append({"role": "assistant", "content": text})
-    await _remember(conv, history)
+    _remember_later(conv, history)
     usage_after = {**before, "used": before["used"] + 1, "remaining": max(0, before["remaining"] - 1)}
     return {"reply": text, "usage": usage_after}
 

@@ -94,3 +94,50 @@ def test_context_names_the_product_scans_goals_and_memory(monkeypatch):
 def test_persona_keeps_the_privacy_and_medical_rules():
     assert "not medical advice" in eli_scan.PERSONA
     assert "Never reveal anyone else's" in eli_scan.PERSONA
+
+
+def test_start_with_a_question_answers_it_and_stores_it(monkeypatch):
+    monkeypatch.setattr(eli_scan, "ai_consent_granted", lambda u: True)
+    monkeypatch.setattr(eli_scan, "usage_today", lambda u: (0, 10, False))
+    seen = {}
+
+    async def _reply(user_id, conv, history):
+        seen["history"] = history
+        return "Try a low-sodium hot sauce."
+
+    async def _summary(conv, history):
+        return None
+
+    monkeypatch.setattr(eli_scan, "reply", _reply)
+    monkeypatch.setattr(eli_scan, "summarize", _summary)
+    stored = []
+
+    class _Q:
+        def __init__(self, table):
+            self.table = table
+        def insert(self, row):
+            stored.append((self.table, row))
+            return self
+        def __getattr__(self, _):
+            return lambda *a, **k: self
+        def execute(self):
+            class R:
+                data = [{"id": "c1"}]
+            return R()
+
+    class _DB:
+        def table(self, name):
+            return _Q(name)
+
+    monkeypatch.setattr(eli_routes, "get_supabase", lambda: _DB())
+    r = _client().post("/api/eli/conversations", json={**PRODUCT, "question": "What should I buy instead?"})
+    assert r.status_code == 200
+    assert r.json()["reply"] == "Try a low-sodium hot sauce."
+    assert r.json()["usage"]["used"] == 1
+    assert seen["history"] == [{"role": "user", "content": "What should I buy instead?"}]
+    turns = [row["content"] for t, row in stored if t == "eli_messages"]
+    assert turns == ["What should I buy instead?", "Try a low-sodium hot sauce."]
+
+
+def test_replies_use_the_quickest_model():
+    assert eli_scan.REPLY_MODEL == eli_scan.FLASH_LITE
