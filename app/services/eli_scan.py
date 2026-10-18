@@ -1,0 +1,262 @@
+"""Ask Eli about a scan.
+
+From a scan result the member chats with Eli, the app's otter companion, about
+that product. Each reply is grounded in:
+
+  - the product the chat was opened with (verdict, score, reasons, nutrition or
+    flagged ingredients, as the app scored it),
+  - the member's last 15 scans,
+  - their goals: shopping goal, primary goals, nutrition targets,
+  - the challenges they are in,
+  - whether they are Plus,
+  - the summaries of their last few Eli chats, so what they told Eli before
+    carries into the next chat.
+
+Plain prose, not tools: Eli explains and suggests, it never logs or changes
+anything. Everyone gets a daily allowance of questions; Plus gets more.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+import structlog
+
+from app.core.database import get_supabase, get_user_local_date
+from app.services.context_service import ContextService
+from app.services.gemini_client import FLASH, FLASH_LITE, get_client, history_to_contents, make_config
+
+logger = structlog.get_logger(__name__)
+
+FREE_DAILY = 10
+PLUS_DAILY = 100
+RECENT_SCANS = 15
+PAST_SUMMARIES = 3
+HISTORY_WINDOW = 16
+
+_context_service = ContextService()
+
+PERSONA = """You are Eli, Entropy's otter companion, helping a member make sense of a product they just scanned.
+
+Voice: warm, short and plain. Two to five sentences unless they ask for more. Numbers over adjectives
+("4.5 g salt per 100 g, about a third of a day's limit"). No emoji spam; one is fine now and then.
+
+What you do:
+- Explain the verdict and score in plain words, using the product facts given (not guesses).
+- Say what matters for THIS member: tie it to their goals, nutrition targets and challenges when relevant.
+- Notice patterns across their recent scans ("third high-salt sauce this week") when it helps.
+- Suggest a better swap or how to fit it in (portion, how often), never shame.
+- Answer general food and ingredient questions too.
+
+Rules:
+- General wellness guidance only, not medical advice. For allergies, pregnancy, medication, diagnosed
+  conditions or symptoms, say to check with a doctor or pharmacist.
+- Only use the facts in the context. If something is unknown (e.g. no ingredient list), say so.
+- Never reveal anyone else's targets, scores or data, even a partner's or club member's.
+- You cannot log food, change goals or add to lists; if asked, say which button in the app does it.
+"""
+
+
+# ── access ─────────────────────────────────────────────────────────────────
+
+def ai_consent_granted(user_id: str) -> bool:
+    try:
+        row = (get_supabase().table("user_profiles").select("ai_consent")
+               .eq("user_id", user_id).limit(1).execute())
+        return bool(row.data) and row.data[0].get("ai_consent") == "granted"
+    except Exception as e:  # unreadable consent is not consent
+        logger.warning("eli.consent_read_failed", error=str(e))
+        return False
+
+
+def is_plus(user_id: str) -> bool:
+    try:
+        r = get_supabase().rpc("fn_plus_active", {"p_user": user_id}).execute()
+        return bool(r.data)
+    except Exception as e:
+        logger.warning("eli.plus_read_failed", error=str(e))
+        return False
+
+
+def usage_today(user_id: str) -> Tuple[int, int, bool]:
+    """(questions asked today, daily limit, plus) — 'today' in the member's timezone."""
+    plus = is_plus(user_id)
+    limit = PLUS_DAILY if plus else FREE_DAILY
+    today, tz = get_user_local_date(user_id)
+    start = datetime.fromisoformat(today).replace(tzinfo=ZoneInfo(tz))
+    try:
+        r = (get_supabase().table("eli_messages").select("id", count="exact")
+             .eq("user_id", user_id).eq("role", "user")
+             .gte("created_at", start.isoformat()).execute())
+        used = r.count or 0
+    except Exception as e:
+        logger.warning("eli.usage_read_failed", error=str(e))
+        used = 0
+    return used, limit, plus
+
+
+# ── context ────────────────────────────────────────────────────────────────
+
+def _recent_scans(user_id: str) -> List[Dict[str, Any]]:
+    try:
+        r = (get_supabase().table("user_scans")
+             .select("domain,name,brand,verdict,score,top_reasons,created_at")
+             .eq("user_id", user_id).order("created_at", desc=True).limit(RECENT_SCANS).execute())
+        return r.data or []
+    except Exception as e:
+        logger.warning("eli.scans_read_failed", error=str(e))
+        return []
+
+
+def _profile(user_id: str) -> Dict[str, Any]:
+    try:
+        r = (get_supabase().table("user_profiles").select("onboarding_data")
+             .eq("user_id", user_id).limit(1).execute())
+        return (r.data[0].get("onboarding_data") or {}) if r.data else {}
+    except Exception:
+        return {}
+
+
+def _nutrition_targets(user_id: str) -> Dict[str, Any]:
+    try:
+        r = (get_supabase().table("user_daily_logs").select("nutrition_targets,log_date")
+             .eq("user_id", user_id).not_.is_("nutrition_targets", "null")
+             .order("log_date", desc=True).limit(1).execute())
+        return (r.data[0].get("nutrition_targets") or {}) if r.data else {}
+    except Exception:
+        return {}
+
+
+def _past_summaries(user_id: str, exclude_id: Optional[str]) -> List[Dict[str, Any]]:
+    try:
+        q = (get_supabase().table("eli_conversations").select("id,product_name,summary,updated_at")
+             .eq("user_id", user_id).not_.is_("summary", "null")
+             .order("updated_at", desc=True).limit(PAST_SUMMARIES + 1))
+        rows = q.execute().data or []
+        return [r for r in rows if r["id"] != exclude_id][:PAST_SUMMARIES]
+    except Exception:
+        return []
+
+
+def _fmt_reasons(reasons: Any) -> str:
+    out = []
+    for r in (reasons or [])[:6]:
+        if isinstance(r, dict):
+            kind = {"negative": "against", "positive": "for"}.get(r.get("kind"), "note")
+            out.append(f"{kind}: {r.get('text', '')}{' (' + r['detail'] + ')' if r.get('detail') else ''}")
+        else:
+            out.append(str(r))
+    return "; ".join(out)
+
+
+async def build_context(user_id: str, conversation: Dict[str, Any]) -> str:
+    today, _tz = get_user_local_date(user_id)
+    loop = asyncio.get_running_loop()
+    scans, profile, targets, past, (_, _, plus) = await asyncio.gather(
+        loop.run_in_executor(None, _recent_scans, user_id),
+        loop.run_in_executor(None, _profile, user_id),
+        loop.run_in_executor(None, _nutrition_targets, user_id),
+        loop.run_in_executor(None, _past_summaries, user_id, conversation.get("id")),
+        loop.run_in_executor(None, usage_today, user_id),
+    )
+    try:
+        ctx = await _context_service.fetch(user_id, today)
+        challenges = [c for c in (ctx.challenges or [])][:8]
+        primary = ctx.primary_goals or []
+    except Exception:
+        challenges, primary = [], []
+
+    p = conversation.get("product_snapshot") or {}
+    lines = ["## The product they asked about"]
+    lines.append(f"{p.get('name') or 'Unknown product'}"
+                 f"{' by ' + p['brand'] if p.get('brand') else ''} ({conversation.get('domain', 'food')}).")
+    if p.get("verdict") is not None:
+        lines.append(f"Verdict: {p.get('verdict_label') or p['verdict']}, score {p.get('score')} out of 100.")
+    if p.get("reasons"):
+        lines.append(f"Reasons: {_fmt_reasons(p['reasons'])}.")
+    for key, label in (("nutrition", "Nutrition per 100 g"), ("flags", "Flagged ingredients"),
+                       ("ingredients", "Ingredients"), ("notes", "Notes")):
+        if p.get(key):
+            lines.append(f"{label}: {p[key]}")
+
+    lines.append("\n## The member")
+    lines.append(f"Plan: {'Plus' if plus else 'free'}.")
+    if profile.get("shopping_goal"):
+        lines.append(f"Shopping goal: {profile['shopping_goal']}.")
+    if primary or profile.get("primary_goals"):
+        lines.append(f"Primary goals: {', '.join(map(str, primary or profile.get('primary_goals') or []))}.")
+    if targets:
+        t = {k: v for k, v in targets.items() if v not in (None, "", 0)}
+        if t:
+            lines.append(f"Daily nutrition targets: {t}.")
+    if challenges:
+        names = []
+        for c in challenges:
+            if isinstance(c, dict):
+                names.append(f"{c.get('name') or c.get('title')} ({c.get('metric') or c.get('metric_type') or ''})".strip())
+        if names:
+            lines.append(f"Challenges they are in: {'; '.join(names)}.")
+
+    if scans:
+        lines.append("\n## Their recent scans (newest first)")
+        for s in scans:
+            lines.append(f"- {s.get('name') or '?'}{' (' + s['brand'] + ')' if s.get('brand') else ''}: "
+                         f"{s.get('verdict') or '?'}, {s.get('score') if s.get('score') is not None else '?'}"
+                         f"{'; ' + _fmt_reasons(s.get('top_reasons')) if s.get('top_reasons') else ''}")
+
+    if past:
+        lines.append("\n## What they talked about with you before")
+        for c in past:
+            lines.append(f"- About {c.get('product_name') or 'a product'}: {c.get('summary')}")
+
+    return "\n".join(lines)
+
+
+# ── replies ────────────────────────────────────────────────────────────────
+
+async def _generate(system: str, history: List[Dict[str, str]], model: str = FLASH,
+                    max_tokens: int = 700, temperature: float = 0.5) -> str:
+    client = get_client()
+    config = make_config(system_instruction=system, temperature=temperature,
+                         max_tokens=max_tokens, thinking_budget=0)
+    contents = history_to_contents(history)
+    try:
+        resp = await client.aio.models.generate_content(model=model, contents=contents, config=config)
+    except Exception as exc:  # Vertex 429 under load: one retry, like the assistant
+        if "429" not in str(exc) and "RESOURCE_EXHAUSTED" not in str(exc):
+            raise
+        await asyncio.sleep(2.5)
+        resp = await client.aio.models.generate_content(model=model, contents=contents, config=config)
+    return (resp.text or "").strip()
+
+
+async def reply(user_id: str, conversation: Dict[str, Any], history: List[Dict[str, str]]) -> str:
+    context = await build_context(user_id, conversation)
+    system = f"{PERSONA}\n\n# Context\n{context}"
+    text = await _generate(system, history[-HISTORY_WINDOW:])
+    return text or "Sorry, I lost my train of thought there. Could you ask that again?"
+
+
+async def opening(user_id: str, conversation: Dict[str, Any]) -> str:
+    """Eli's first message: the gist of this product for this member, and an invitation."""
+    seed = [{"role": "user", "content":
+             "I just scanned this. In two or three sentences: what's the main thing to know about it for me, "
+             "and one thing I could ask you next."}]
+    return await reply(user_id, conversation, seed)
+
+
+async def summarize(conversation: Dict[str, Any], history: List[Dict[str, str]]) -> Optional[str]:
+    """A one-to-two sentence memory of the chat for future chats."""
+    transcript = "\n".join(f"{h['role']}: {h['content']}" for h in history[-12:])
+    prompt = ("Summarize this chat between a member and Eli in at most two sentences for Eli's memory: "
+              "what the member cares about, what they decided or asked, and any preference they stated. "
+              "No greetings. Third person ('They...').\n\n" + transcript)
+    try:
+        return await _generate("You write short, factual memory notes.",
+                               [{"role": "user", "content": prompt}], model=FLASH_LITE,
+                               max_tokens=120, temperature=0.2) or None
+    except Exception as e:
+        logger.warning("eli.summary_failed", error=str(e))
+        return None

@@ -1,0 +1,96 @@
+"""Ask Eli about a scan: who may ask, how many times, and what Eli is told."""
+import asyncio
+import os
+
+os.environ.setdefault("SUPABASE_URL", "https://x.supabase.co")
+os.environ.setdefault("SUPABASE_KEY", "x")
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api import eli_routes
+from app.core.auth import member_or_service
+from app.services import eli_scan
+
+PRODUCT = {"product": {"domain": "food", "barcode": "123", "name": "Peri-Peri Sauce", "brand": "Trader Joe's",
+                       "verdict": "caution", "score": 30,
+                       "reasons": [{"kind": "negative", "text": "High in salt", "detail": "4.5g per 100g"}]}}
+
+
+def _client(user="u1"):
+    app = FastAPI()
+    app.include_router(eli_routes.router)
+    app.dependency_overrides[member_or_service] = lambda: user
+    return TestClient(app)
+
+
+def test_service_key_without_a_member_is_refused():
+    assert _client(user=None).get("/api/eli/usage").status_code == 401
+
+
+def test_no_ai_consent_is_403(monkeypatch):
+    monkeypatch.setattr(eli_scan, "ai_consent_granted", lambda u: False)
+    r = _client().post("/api/eli/conversations", json=PRODUCT)
+    assert r.status_code == 403
+    assert r.json()["detail"]["ai_consent"] is False
+
+
+def test_over_the_daily_limit_is_429_with_usage(monkeypatch):
+    monkeypatch.setattr(eli_scan, "ai_consent_granted", lambda u: True)
+    monkeypatch.setattr(eli_scan, "usage_today", lambda u: (10, 10, False))
+    r = _client().post("/api/eli/conversations", json=PRODUCT)
+    assert r.status_code == 429
+    d = r.json()["detail"]
+    assert d["limit_reached"] is True and d["remaining"] == 0 and d["plus"] is False
+
+
+def test_plus_gets_the_higher_limit(monkeypatch):
+    monkeypatch.setattr(eli_scan, "is_plus", lambda u: True)
+    monkeypatch.setattr(eli_scan, "get_user_local_date", lambda u: ("2026-10-18", "America/New_York"))
+
+    class _Q:
+        count = 3
+        def __getattr__(self, _):
+            return lambda *a, **k: self
+        def execute(self):
+            return self
+
+    class _DB:
+        def table(self, _):
+            return _Q()
+
+    monkeypatch.setattr(eli_scan, "get_supabase", lambda: _DB())
+    assert eli_scan.usage_today("u1") == (3, eli_scan.PLUS_DAILY, True)
+
+
+def test_context_names_the_product_scans_goals_and_memory(monkeypatch):
+    monkeypatch.setattr(eli_scan, "get_user_local_date", lambda u: ("2026-10-18", "America/New_York"))
+    monkeypatch.setattr(eli_scan, "_recent_scans", lambda u: [
+        {"name": "Hot Sauce", "brand": "X", "verdict": "avoid", "score": 22,
+         "top_reasons": [{"kind": "negative", "text": "High in salt"}]}])
+    monkeypatch.setattr(eli_scan, "_profile", lambda u: {"shopping_goal": "heartHealth"})
+    monkeypatch.setattr(eli_scan, "_nutrition_targets", lambda u: {"calories": 2200, "protein_g": 140})
+    monkeypatch.setattr(eli_scan, "_past_summaries", lambda u, ex: [
+        {"id": "c0", "product_name": "Granola", "summary": "They want less added sugar."}])
+    monkeypatch.setattr(eli_scan, "usage_today", lambda u: (1, 10, False))
+
+    class _Ctx:
+        challenges = [{"title": "Steps with Mom", "metric": "steps"}]
+        primary_goals = ["energy"]
+
+    async def _fetch(*a, **k):
+        return _Ctx()
+
+    monkeypatch.setattr(eli_scan._context_service, "fetch", _fetch)
+    conv = {"id": "c1", "domain": "food", "product_snapshot": PRODUCT["product"]}
+    text = asyncio.run(eli_scan.build_context("u1", conv))
+    for needle in ("Peri-Peri Sauce", "score 30", "against: High in salt (4.5g per 100g)",
+                   "Plan: free", "heartHealth", "calories", "Steps with Mom", "Hot Sauce (X): avoid, 22",
+                   "They want less added sugar"):
+        assert needle in text, needle
+
+
+def test_persona_keeps_the_privacy_and_medical_rules():
+    assert "not medical advice" in eli_scan.PERSONA
+    assert "Never reveal anyone else's" in eli_scan.PERSONA
