@@ -60,6 +60,12 @@ class StartBody(BaseModel):
     question: Optional[str] = Field(None, max_length=1000)
 
 
+class ChatBody(BaseModel):
+    surface: str = Field(..., pattern="^(today|vitals|hub)$")
+    text: str = Field(..., min_length=1, max_length=1000)
+    conversation_id: Optional[str] = None
+
+
 class AskBody(BaseModel):
     text: str = Field(..., min_length=1, max_length=1000)
 
@@ -186,3 +192,50 @@ async def list_conversations(limit: int = 20, user_id: str = Depends(_member)):
 async def get_conversation(conv_id: str, user_id: str = Depends(_member)):
     conv = _conversation(user_id, conv_id)
     return {"conversation": conv, "messages": _messages(conv_id)}
+
+
+@router.post("/chat")
+async def chat(body: ChatBody, user_id: str = Depends(_member)):
+    """Eli from a tab (Today, Vitals, Hub): the assistant with its logging tools
+    and the member's real day, as Eli. Same consent and daily allowance as a
+    scan chat; one question per message."""
+    from app.services import assistant  # noqa: PLC0415 - heavy, only for this route
+    from app.core.database import get_user_local_date  # noqa: PLC0415
+
+    before = _gate(user_id)
+    db = get_supabase()
+    text = body.text.strip()
+    if body.conversation_id:
+        conv = _conversation(user_id, body.conversation_id)
+    else:
+        conv = db.table("eli_conversations").insert({
+            "user_id": user_id, "domain": body.surface,
+            "product_name": eli_scan.SURFACES[body.surface], "product_snapshot": {},
+        }).execute().data[0]
+    history = [{"role": m["role"], "content": m["content"]} for m in _messages(conv["id"])]
+
+    today, _tz = get_user_local_date(user_id)
+    try:
+        ctx = await eli_scan._context_service.fetch(user_id, today)
+    except Exception as e:
+        logger.warning("eli.chat_context_failed", error=str(e))
+        ctx = None
+    try:
+        reply, _urls = await assistant.run(
+            user_id, text, history=history, ctx=ctx, can_write=True,
+            memory=eli_scan._past_notes_block(user_id, conv["id"]),
+            surface=eli_scan.surface_note(body.surface),
+        )
+    except Exception as e:
+        logger.error("eli.chat_failed", error=str(e))
+        reply = None
+    if not reply:
+        if not body.conversation_id:
+            db.table("eli_conversations").delete().eq("id", conv["id"]).execute()
+        raise HTTPException(status_code=502, detail="Eli couldn't answer just now. Try again in a moment.")
+    _append(conv["id"], user_id, "user", text)
+    _append(conv["id"], user_id, "assistant", reply)
+    history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply}]
+    _remember_later(conv, history)
+    usage_after = {**before, "used": before["used"] + 1, "remaining": max(0, before["remaining"] - 1)}
+    return {"conversation_id": conv["id"], "reply": reply, "usage": usage_after}

@@ -141,3 +141,74 @@ def test_start_with_a_question_answers_it_and_stores_it(monkeypatch):
 
 def test_replies_use_the_quickest_model():
     assert eli_scan.REPLY_MODEL == eli_scan.FLASH_LITE
+
+
+class _FakeDB:
+    """Records inserts; every query returns one row with id c1."""
+
+    def __init__(self):
+        self.inserts = []
+
+    def table(self, name):
+        db = self
+
+        class _Q:
+            def insert(self, row):
+                db.inserts.append((name, row))
+                return self
+
+            def __getattr__(self, _):
+                return lambda *a, **k: self
+
+            def execute(self):
+                class R:
+                    data = [{"id": "c1"}] if name == "eli_conversations" else []
+                return R()
+
+        return _Q()
+
+
+def test_tab_chat_runs_the_assistant_as_eli_with_logging(monkeypatch):
+    from app.services import assistant
+
+    monkeypatch.setattr(eli_scan, "ai_consent_granted", lambda u: True)
+    monkeypatch.setattr(eli_scan, "usage_today", lambda u: (2, 10, False))
+    db = _FakeDB()
+    monkeypatch.setattr(eli_routes, "get_supabase", lambda: db)
+    monkeypatch.setattr("app.core.database.get_user_local_date", lambda u: ("2026-10-18", "America/New_York"))
+
+    async def _fetch(*a, **k):
+        return None
+
+    async def _summary(conv, history):
+        return None
+
+    monkeypatch.setattr(eli_scan._context_service, "fetch", _fetch)
+    monkeypatch.setattr(eli_scan, "summarize", _summary)
+    seen = {}
+
+    async def _run(user_id, text, **kw):
+        seen.update(kw, text=text)
+        return "Logged 500 ml of water.", []
+
+    monkeypatch.setattr(assistant, "run", _run)
+    r = _client().post("/api/eli/chat", json={"surface": "vitals", "text": "log a glass of water"})
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == "Logged 500 ml of water."
+    assert r.json()["usage"] == {"used": 3, "limit": 10, "remaining": 7, "plus": False}
+    assert seen["can_write"] is True
+    assert "You are Eli" in seen["surface"] and "Vitals tab" in seen["surface"]
+    assert ("eli_conversations", {"user_id": "u1", "domain": "vitals", "product_name": "Vitals",
+                                  "product_snapshot": {}}) in db.inserts
+
+
+def test_tab_chat_keeps_the_limit(monkeypatch):
+    monkeypatch.setattr(eli_scan, "ai_consent_granted", lambda u: True)
+    monkeypatch.setattr(eli_scan, "usage_today", lambda u: (10, 10, False))
+    r = _client().post("/api/eli/chat", json={"surface": "today", "text": "hi"})
+    assert r.status_code == 429
+
+
+def test_tab_chat_rejects_unknown_surfaces():
+    r = _client().post("/api/eli/chat", json={"surface": "settings", "text": "hi"})
+    assert r.status_code == 422

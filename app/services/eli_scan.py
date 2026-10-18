@@ -269,3 +269,39 @@ async def summarize(conversation: Dict[str, Any], history: List[Dict[str, str]])
     except Exception as e:
         logger.warning("eli.summary_failed", error=str(e))
         return None
+
+
+# ── Eli on the app's tabs ──────────────────────────────────────────────────
+#
+# The same assistant the member texts on iMessage (app/services/assistant.py:
+# the logging tools, their real day, challenges, reminders), opened from a tab
+# in the app as Eli. The note below is appended to its prompt: who it is here,
+# where the member opened it, and what that screen is for.
+
+SURFACES = {"today": "Today", "vitals": "Vitals", "hub": "Hub"}
+
+_SURFACE_FOCUS = {
+    "today": "their plan for today: tasks, habits, challenge check-ins and quick logs. "
+             "Mix what's next on the plan with logging and their challenges.",
+    "vitals": "their vitals: sleep, water, food, weight, sun, steps and readiness. "
+              "Lean towards logging and reading their numbers and trends.",
+    "hub": "their clubs and challenges: standings, what it takes to move up, who is "
+           "ahead, and what to do today to keep their place.",
+}
+
+
+def surface_note(surface: str) -> str:
+    focus = _SURFACE_FOCUS.get(surface, "")
+    return (
+        "WHERE YOU ARE NOW (overrides anything above about iMessage)\n"
+        "You are Eli, Entropy's otter companion, inside the Entropy app's chat, not iMessage. "
+        f"The member opened you from the {SURFACES.get(surface, 'app')} tab, which is about {focus}\n"
+        "Keep replies short: two to five sentences, plain text. When they ask you to log something "
+        "and a logging tool can do it, do it and confirm in one line; the tab updates when they close "
+        "the chat. General wellness only, never medical advice."
+    )
+
+
+def _past_notes_block(user_id: str, exclude_id: Optional[str]) -> str:
+    past = _past_summaries(user_id, exclude_id)
+    return "\n".join(f"- About {c.get('product_name') or 'a chat'}: {c.get('summary')}" for c in past)

@@ -967,8 +967,13 @@ async def run(
     memory: str = "",
     image: bytes | None = None,
     image_mime: str = "image/jpeg",
+    surface: str = "",
 ) -> tuple[str | None, List[str]]:
     """Answer one message. Returns (reply, urls_issued).
+
+    `surface` is a note appended to the prompt for a caller that is not
+    iMessage: Eli inside the app says where the member opened it, so the same
+    assistant (same tools, same context) speaks as Eli on that screen.
 
     `can_write` says whether this caller established the member's identity from
     its own channel — a paired handset, or an app session. See log_writer for
@@ -997,7 +1002,7 @@ async def run(
     people_chs = _people(user_id) if can_write else []
     config = make_config(
         system_instruction=_system_for(ctx, memory, _open_drafts(user_id) if can_write else [],
-                                       people_chs),
+                                       people_chs) + (("\n\n" + surface) if surface else ""),
         temperature=0.4, max_tokens=700,
         tools=tools_for(can_write),
     )
