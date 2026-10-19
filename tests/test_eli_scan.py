@@ -46,7 +46,7 @@ def test_over_the_daily_limit_is_429_with_usage(monkeypatch):
 
 
 def test_plus_gets_the_higher_limit(monkeypatch):
-    monkeypatch.setattr(eli_scan, "is_plus", lambda u: True)
+    monkeypatch.setattr(eli_scan, "has_premium", lambda u: True)
     monkeypatch.setattr(eli_scan, "get_user_local_date", lambda u: ("2026-10-18", "America/New_York"))
 
     class _Q:
@@ -212,3 +212,34 @@ def test_tab_chat_keeps_the_limit(monkeypatch):
 def test_tab_chat_rejects_unknown_surfaces():
     r = _client().post("/api/eli/chat", json={"surface": "settings", "text": "hi"})
     assert r.status_code == 422
+
+
+class _Rpc:
+    def __init__(self, answers):
+        self.answers = answers
+    def rpc(self, name, _args):
+        answer = self.answers[name]
+        class _R:
+            def execute(self_inner):
+                if isinstance(answer, Exception):
+                    raise answer
+                self_inner.data = answer
+                return self_inner
+        return _R()
+
+
+def test_premium_club_member_gets_the_higher_allowance(monkeypatch):
+    # No Plus of their own, but in a club whose owner pays.
+    monkeypatch.setattr(eli_scan, "get_supabase", lambda: _Rpc({"fn_member_premium": True, "fn_plus_active": False}))
+    assert eli_scan.has_premium("member") is True
+
+
+def test_no_club_no_plus_stays_free(monkeypatch):
+    monkeypatch.setattr(eli_scan, "get_supabase", lambda: _Rpc({"fn_member_premium": False, "fn_plus_active": False}))
+    assert eli_scan.has_premium("loner") is False
+
+
+def test_premium_falls_back_to_plus_if_the_function_is_missing(monkeypatch):
+    monkeypatch.setattr(eli_scan, "get_supabase",
+                        lambda: _Rpc({"fn_member_premium": RuntimeError("missing"), "fn_plus_active": True}))
+    assert eli_scan.has_premium("plus-member") is True

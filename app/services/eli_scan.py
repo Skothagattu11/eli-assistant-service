@@ -80,9 +80,22 @@ def is_plus(user_id: str) -> bool:
         return False
 
 
+def has_premium(user_id: str) -> bool:
+    """Plus, or an active member of a premium club (the owner pays; fn_member_premium)."""
+    try:
+        r = get_supabase().rpc("fn_member_premium", {"p_user": user_id}).execute()
+        return bool(r.data)
+    except Exception as e:  # function missing or unreadable: fall back to Plus alone
+        logger.warning("eli.premium_read_failed", error=str(e))
+        return is_plus(user_id)
+
+
 def usage_today(user_id: str) -> Tuple[int, int, bool]:
-    """(questions asked today, daily limit, plus) — 'today' in the member's timezone."""
-    plus = is_plus(user_id)
+    """(questions asked today, daily limit, premium) — 'today' in the member's timezone.
+
+    The bigger allowance comes with Plus or with a premium club; everyone else,
+    including anyone in no club, gets FREE_DAILY."""
+    plus = has_premium(user_id)
     limit = PLUS_DAILY if plus else FREE_DAILY
     today, tz = get_user_local_date(user_id)
     start = datetime.fromisoformat(today).replace(tzinfo=ZoneInfo(tz))
