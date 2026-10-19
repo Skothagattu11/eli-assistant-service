@@ -968,6 +968,7 @@ async def run(
     image: bytes | None = None,
     image_mime: str = "image/jpeg",
     surface: str = "",
+    media: List[tuple[bytes, str]] | None = None,
 ) -> tuple[str | None, List[str]]:
     """Answer one message. Returns (reply, urls_issued).
 
@@ -1021,6 +1022,10 @@ async def run(
         # look for, and a model that reads the picture first tends to answer the
         # photo instead of the member.
         final_parts.append(types.Part.from_bytes(data=image, mime_type=image_mime))
+    # Photos and short videos sent to Eli in the app (eli_media): same place and
+    # reason as `image` - after the words, kept in view for every tool round.
+    for data, mime in media or []:
+        final_parts.append(types.Part.from_bytes(data=data, mime_type=mime))
     contents.append(types.Content(role="user", parts=final_parts))
 
     # A list, not a set: the order is what lets the fallback reply reach for

@@ -13,7 +13,7 @@ from typing import Optional
 
 import httpx
 import structlog
-from fastapi import APIRouter, BackgroundTasks, File, Form, Header, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPException, UploadFile
 from google.genai import types
 
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH
@@ -23,6 +23,21 @@ from app.core.config import settings
 from app.crud.sessions import append_exchange
 
 logger = structlog.get_logger(__name__)
+
+def _subject(user_id: str, authorization: Optional[str]) -> str:
+    """Whose meal this is. A verified bearer decides; a form user_id that names
+    someone else is refused. Calls without a bearer keep the old behaviour for
+    now (older builds), until every caller is known to send one."""
+    if authorization and authorization.startswith("Bearer "):
+        from app.core.auth import _user_from_bearer  # noqa: PLC0415
+        uid = _user_from_bearer(authorization[7:])
+        if uid:
+            if user_id and uid != user_id:
+                logger.warning("media.subject_mismatch")
+                raise HTTPException(status_code=403, detail="Forbidden")
+            return uid
+    return user_id
+
 router = APIRouter(prefix="/api/media")
 
 # Meal types where only one entry per day is expected (conflicts matter)
@@ -375,6 +390,7 @@ async def voice_meal_log(
     - Gemini call + existing meals fetch run in parallel (saves ~400ms)
     - History save is fire-and-forget via BackgroundTasks (saves ~150ms)
     """
+    user_id = _subject(user_id, authorization)
     audio_bytes = await audio.read()
     mime_type = audio.content_type or "audio/webm"
     date_str = _today(user_id)
@@ -449,6 +465,7 @@ async def photo_meal_log(
     - Gemini call + existing meals fetch run in parallel (saves ~400ms)
     - History save is fire-and-forget via BackgroundTasks (saves ~150ms)
     """
+    user_id = _subject(user_id, authorization)
     image_bytes = await image.read()
     mime_type = image.content_type or "image/jpeg"
     date_str = _today(user_id)

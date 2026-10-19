@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, date, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -1215,6 +1216,14 @@ async def _run_pc_pipeline():
         logger.error("pc_rule_pipeline failed", error=str(e))
 
 
+async def _run_eli_media_purge():
+    from app.services import eli_media  # noqa: PLC0415
+    try:
+        await asyncio.to_thread(eli_media.purge_expired)
+    except Exception as e:
+        logger.error("eli_media.purge_failed", error=str(e))
+
+
 def start_scheduler():
     _scheduler.add_job(_run_reminders, IntervalTrigger(minutes=5), id="reminders", replace_existing=True)
     # Late is harmless — it archives whatever has expired by then. Skipped costs
@@ -1227,6 +1236,9 @@ def start_scheduler():
     # every instance — each ingredient is claimed before it is processed.
     _scheduler.add_job(_run_pc_pipeline, IntervalTrigger(hours=6), id="pc_rule_pipeline",
                        replace_existing=True, misfire_grace_time=6 * 3600)
+    # Eli media is kept 30 days. Daily is plenty; a late run deletes a little later.
+    _scheduler.add_job(_run_eli_media_purge, IntervalTrigger(hours=24), id="eli_media_purge",
+                       replace_existing=True, misfire_grace_time=24 * 3600)
     _scheduler.start()
     logger.info("Reminder scheduler started")
 
