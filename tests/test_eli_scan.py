@@ -195,7 +195,7 @@ def test_tab_chat_runs_the_assistant_as_eli_with_logging(monkeypatch):
     r = _client().post("/api/eli/chat", json={"surface": "vitals", "text": "log a glass of water"})
     assert r.status_code == 200, r.text
     assert r.json()["reply"] == "Logged 500 ml of water."
-    assert r.json()["usage"] == {"used": 3, "limit": 10, "remaining": 7, "plus": False}
+    assert r.json()["usage"] == {"used": 3, "limit": 10, "remaining": 7, "plus": False, "unlimited": False}
     assert seen["can_write"] is True
     assert "You are Eli" in seen["surface"] and "Vitals tab" in seen["surface"]
     assert ("eli_conversations", {"user_id": "u1", "domain": "vitals", "product_name": "Vitals",
@@ -243,3 +243,10 @@ def test_premium_falls_back_to_plus_if_the_function_is_missing(monkeypatch):
     monkeypatch.setattr(eli_scan, "get_supabase",
                         lambda: _Rpc({"fn_member_premium": RuntimeError("missing"), "fn_plus_active": True}))
     assert eli_scan.has_premium("plus-member") is True
+
+
+def test_plus_is_unlimited_in_the_usage(monkeypatch):
+    from app.api import eli_routes
+    d = eli_routes._usage_dict(250, eli_scan.PLUS_DAILY, True)
+    assert d["unlimited"] is True and d["remaining"] > 0
+    assert eli_routes._usage_dict(3, eli_scan.FREE_DAILY, False)["unlimited"] is False

@@ -9,7 +9,7 @@
 Members only (a bearer token); the subject is always the caller. Every model
 call needs AI consent (user_profiles.ai_consent = 'granted', the same switch
 the app shows) and stays within the daily allowance: FREE_DAILY questions, or
-PLUS_DAILY with Plus. Over the limit the answer is 429 with `limit_reached`,
+PLUS_DAILY with Plus (unlimited; PLUS_DAILY is only a fair-use ceiling). Over the limit the answer is 429 with `limit_reached`,
 so the app can say so (and, on a US storefront only, offer Plus).
 """
 from __future__ import annotations
@@ -71,7 +71,7 @@ class AskBody(BaseModel):
 
 
 def _usage_dict(used: int, limit: int, plus: bool) -> Dict[str, Any]:
-    return {"used": used, "limit": limit, "remaining": max(0, limit - used), "plus": plus}
+    return {"used": used, "limit": limit, "remaining": max(0, limit - used), "plus": plus, "unlimited": plus}
 
 
 def _gate(user_id: str) -> Dict[str, Any]:

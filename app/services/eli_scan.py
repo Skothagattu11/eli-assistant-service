@@ -31,7 +31,9 @@ from app.services.gemini_client import FLASH, FLASH_LITE, get_client, history_to
 logger = structlog.get_logger(__name__)
 
 FREE_DAILY = 10
-PLUS_DAILY = 100
+# Plus is unlimited. The number is only a fair-use ceiling against runaway
+# clients; the app shows Plus as unlimited (usage 'unlimited': true) and never a count.
+PLUS_DAILY = 1000
 RECENT_SCANS = 15
 PAST_SUMMARIES = 3
 HISTORY_WINDOW = 16
