@@ -9,7 +9,7 @@
 ALTER TABLE public.eli_messages ADD COLUMN IF NOT EXISTS attachments jsonb;
 
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-VALUES ('eli-media', 'eli-media', false, 26214400,
+VALUES ('eli-media', 'eli-media', false, 20971520,
         ARRAY['image/jpeg','image/png','image/webp','image/heic','image/heif',
               'audio/mp4','audio/m4a','audio/x-m4a','audio/aac','audio/mpeg','audio/wav','audio/x-wav','audio/webm','audio/ogg',
               'video/mp4','video/quicktime'])

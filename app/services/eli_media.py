@@ -38,9 +38,11 @@ LIMITS: Dict[str, tuple[int, frozenset[str]]] = {
     "image": (8 * 1024 * 1024, frozenset({"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"})),
     "audio": (10 * 1024 * 1024, frozenset({"audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac", "audio/mpeg",
                                            "audio/wav", "audio/x-wav", "audio/webm", "audio/ogg"})),
-    # 15 s of phone video, compressed by the app, is well under this.
-    "video": (25 * 1024 * 1024, frozenset({"video/mp4", "video/quicktime"})),
+    # 15 s of iPhone 1080p HEVC is ~8-10 MB; 4K is not. Inline media to Gemini
+    # is capped near 20 MB per request, hence TOTAL_MAX as well.
+    "video": (18 * 1024 * 1024, frozenset({"video/mp4", "video/quicktime"})),
 }
+TOTAL_MAX = 18 * 1024 * 1024
 
 _PATH_OK = re.compile(r"^[0-9a-fA-F-]{36}/[A-Za-z0-9._/-]{1,200}$")
 
@@ -110,6 +112,8 @@ async def load(user_id: str, attachments: List[Dict[str, Any]]) -> List[Media]:
         if len(data) > LIMITS[kind][0]:
             raise MediaError("That file is too big for Eli.")
         out.append(Media(kind, path, mime, data, seconds))
+    if sum(len(m.data) for m in out) > TOTAL_MAX:
+        raise MediaError("That's too much for one message. Send them one at a time.")
     return out
 
 

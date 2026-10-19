@@ -126,3 +126,9 @@ def test_nothing_at_all_is_422(monkeypatch):
     _chat_env(monkeypatch, {})
     r = _client(user=U).post("/api/eli/chat", json={"surface": "today", "text": "  "})
     assert r.status_code == 422
+
+
+def test_total_size_is_capped(monkeypatch):
+    monkeypatch.setattr(eli_media, "_download", lambda p: b"x" * (7 * 1024 * 1024))
+    with pytest.raises(eli_media.MediaError):
+        asyncio.run(eli_media.load(U, [att(), att(), att()]))
