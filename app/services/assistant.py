@@ -1095,7 +1095,8 @@ async def run(
             ok = not (isinstance(result, dict) and "error" in result)
             if ok:
                 done.append((call.name, result))
-            logger.info("assistant.tool", tool=call.name, ok=ok)
+            logger.info("assistant.tool", tool=call.name, ok=ok,
+                        **({"error": str(result.get("error"))[:160]} if not ok else {}))
             if ok and call.name == "estimate_meal":
                 estimated_only = True
             if ok and call.name == "confirm_meal":
