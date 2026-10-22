@@ -701,7 +701,8 @@ async def route(text: str) -> str:
 
 
 async def group_answer(text: str, sender_name: str, block: str,
-                       history: List[Dict[str, Any]], names_by_phone: Dict[str, str]) -> Optional[str]:
+                       history: List[Dict[str, Any]], names_by_phone: Dict[str, str],
+                       system: Optional[str] = None) -> Optional[str]:
     from google.genai import types  # noqa: PLC0415
     from app.services.gemini_client import FLASH, get_client, make_config  # noqa: PLC0415
 
@@ -716,7 +717,7 @@ async def group_answer(text: str, sender_name: str, block: str,
     try:
         resp = await get_client().aio.models.generate_content(
             model=FLASH, contents=contents,
-            config=make_config(system_instruction=SYSTEM + "\n\n" + block,
+            config=make_config(system_instruction=(system or SYSTEM) + "\n\n" + block,
                                temperature=0.5, max_tokens=400, thinking_budget=0))
         return (resp.text or "").strip() or None
     except Exception as exc:  # noqa: BLE001

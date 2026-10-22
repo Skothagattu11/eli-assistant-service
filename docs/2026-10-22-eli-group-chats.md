@@ -113,3 +113,47 @@ plan. Responding in a group someone added the number to works on lower plans.
 3. Set `ELI_GROUPS_ENABLED=true` on a test revision; walk the adoption flow with
    two phones.
 4. App release with the Eli group chats screen.
+
+## In the app: challenge chats, club chats, group chats, DMs (eg3)
+
+The app's own chats are one model (`conversations`, `conversation_participants`,
+`direct_messages`), drawn by `direct_message_screen.dart`. Eli joins them two ways:
+
+| Way | What happens | Who |
+|---|---|---|
+| **Tag** `@Eli` in a message | Eli answers that one message, once, as a reply to it | Anyone in the chat, within their own Eli allowance (10 a day free, Plus unlimited) |
+| **Add Eli** (chat menu, or the tip card) | Eli answers every message (not a bare "ok", "thanks", emoji) until removed; a system line says who added or removed it | Adding is Plus; anyone in the chat can remove. Paused while the adder's Plus is off. |
+
+**Hints in the chat:**
+- A one-time tip card above the composer: "Tag @Eli…, add Eli…", with "Try @Eli" and "Add Eli".
+- The composer's placeholder says "Message, or @Eli to ask Eli".
+- Typing "@", "@e" or "@el" offers "@Eli: ask Eli about this message".
+- With Eli added, a line reads "Eli is in this chat and answers every message", with a Manage button.
+- While Eli is working, the line reads "Eli is thinking…".
+
+**Flow:** the app sends the message as always, then calls `POST /api/eli/chat-reply
+{conversation_id, message_id}` (`eli_chats.py`). The server decides from the database:
+- the message is the caller's own, text, and under 5 minutes old
+- the caller is still in the chat
+- the conversation is not a pending message request (Eli posting there would accept
+  the request on the member's behalf)
+- Eli was tagged, or added with the adder's Plus still on
+- AI consent is on, and the allowance has room
+- the message hasn't been answered already
+
+Eli posts as its own account (`00000000-0000-4000-8000-0000000e1100`,
+`fn_eli_user_id()`), with `reply_to_id` set to the message it answers and
+`attachment_metadata` = `{kind: 'eli_reply', asked_by, mode: tag|added}`. The reply
+reaches everyone through the existing realtime stream.
+
+**Privacy:** the same rules as iMessage groups. Clubs and challenges people in the
+chat share are always known (a challenge chat's own challenge included). Goals and
+health only for someone with `conversation_participants.eli_share_health` on: the
+"Share my health here" switch in the Eli sheet, or "@Eli share my stats here".
+`write` questions, and `own` questions from someone not sharing, are answered in the
+asker's own Eli chat (a new `eli_conversations` row, surface hub). The chat only sees
+"Answered you in your Eli chat".
+
+**Not done:** no push for Eli's replies. The DB trigger `notify_new_message` does
+nothing, and chat pushes are sent from the sender's phone. People see Eli's reply
+live in an open chat, or the next time they open it.
