@@ -73,6 +73,7 @@ def test_shared_challenges_show_only_people_in_the_group():
     titles = [c["title"] for c in out]
     assert titles == ["Walk 8k"]
     assert "u-outsider" not in out[0]["people"]
+    assert out[0]["people"]["u-alex"]["done"] is True
 
 
 # ── handle(): one inbound group message ──────────────────────────────────────
@@ -88,7 +89,7 @@ def group(monkeypatch):
             {"phone_number": ALEX, "user_id": "u-alex", "role": "member", "joined_at": "x", "left_at": None},
             {"phone_number": GUEST, "user_id": None, "role": "member", "joined_at": "x", "left_at": None},
         ],
-        "history": [], "stored": [], "plus": True, "personal_q": False,
+        "history": [], "stored": [], "plus": True, "kind": "group",
     }
     m = eli_groups
     monkeypatch.setattr(m, "group_by_sendblue", lambda db, sb: state["group"])
@@ -100,8 +101,8 @@ def group(monkeypatch):
     monkeypatch.setattr(m, "replies_today", lambda db, gid: 0)
     monkeypatch.setattr(m, "names_for", lambda db, ids: {"u-sam": "sam", "u-alex": "alex"})
     monkeypatch.setattr(m, "activation_for", lambda db, phone: None)
-    monkeypatch.setattr(m, "shared_challenges", lambda db, mem: [])
-    monkeypatch.setattr(m, "is_personal", AsyncMock(side_effect=lambda q: state["personal_q"]))
+    monkeypatch.setattr(m, "build_context", AsyncMock(return_value="CONTEXT"))
+    monkeypatch.setattr(m, "route", AsyncMock(side_effect=lambda q: state["kind"]))
     answer = AsyncMock(return_value="Try a family walk after dinner.")
     monkeypatch.setattr(m, "group_answer", answer)
     client = MagicMock()
@@ -137,7 +138,7 @@ async def test_a_group_question_is_answered_in_the_group(group):
 
 async def test_own_data_goes_to_the_personal_thread_never_the_group(group):
     state, client, personal, answer = group
-    state["personal_q"] = True
+    state["kind"] = "own"
     out = await eli_groups.handle(_body(SAM, "Eli how did I sleep last night?"),
                                   MagicMock(), client, personal, NOW)
     assert out["status"] == "group_personal"
@@ -149,7 +150,7 @@ async def test_own_data_goes_to_the_personal_thread_never_the_group(group):
 
 async def test_a_guest_asking_about_their_data_is_told_to_text_1to1(group):
     state, client, personal, answer = group
-    state["personal_q"] = True
+    state["kind"] = "write"
     await eli_groups.handle(_body(GUEST, "Eli log my lunch"), MagicMock(), client, personal, NOW)
     personal.assert_not_called()
     assert "1:1" in client.send_group_message.call_args.args[0]
@@ -192,11 +193,74 @@ async def test_closed_group_is_silent(group):
     client.send_group_message.assert_not_called()
 
 
-async def test_router_failure_counts_as_personal(monkeypatch):
+async def test_router_failure_counts_as_own(monkeypatch):
     def boom():
         raise RuntimeError("vertex down")
     monkeypatch.setattr("app.services.gemini_client.get_client", boom)
-    assert await eli_groups.is_personal("who is ahead?") is True
+    assert await eli_groups.route("who is ahead?") == "own"
+
+
+async def test_a_sharer_gets_own_data_answered_in_the_group(group):
+    state, client, personal, answer = group
+    state["kind"] = "own"
+    state["members"][0]["share_health"] = True
+    out = await eli_groups.handle(_body(SAM, "Eli how did I sleep?"), MagicMock(), client, personal, NOW)
+    assert out["status"] == "group_answered"
+    personal.assert_not_called()
+
+
+async def test_writes_always_go_to_the_personal_thread(group):
+    state, client, personal, answer = group
+    state["kind"] = "write"
+    state["members"][0]["share_health"] = True
+    await eli_groups.handle(_body(SAM, "Eli log 2 glasses of water"), MagicMock(), client, personal, NOW)
+    personal.assert_awaited_once()
+    answer.assert_not_called()
+
+
+async def test_sharing_is_switched_by_the_member_in_the_group(group):
+    state, client, personal, answer = group
+    db = MagicMock()
+    out = await eli_groups.handle(_body(ALEX, "Eli, share my stats here"), db, client, personal, NOW)
+    assert out["status"] == "group_sharing_on"
+    assert state["members"][1]["share_health"] is True
+    db.table.return_value.update.assert_called_with({"share_health": True})
+    out = await eli_groups.handle(_body(ALEX, "Eli stop sharing my stats"), db, client, personal, NOW)
+    assert out["status"] == "group_sharing_off"
+    out = await eli_groups.handle(_body(GUEST, "Eli share my stats here"), db, client, personal, NOW)
+    assert out["status"] == "group_share_guest"
+
+
+@pytest.mark.parametrize("text,want", [
+    ("Eli, share my stats here", True), ("eli share my health with the group", True),
+    ("Eli stop sharing my stats", False), ("@eli don't share my data", False),
+    ("Eli show me my stats", None), ("Eli can you share Alex's stats?", None),
+])
+def test_sharing_command(text, want):
+    assert eli_groups.sharing_command(text) is want
+
+
+def test_health_shows_only_for_sharers():
+    members = [{"phone_number": SAM, "user_id": "u-sam"}, {"phone_number": ALEX, "user_id": "u-alex"}]
+    ch = [{"title": "Water", "people": {"u-sam": {"done": True, "days": 9, "rank": 1, "of": 2},
+                                        "u-alex": {"done": False, "days": 6, "rank": 2, "of": 2}}}]
+    block = eli_groups.context_block({"kind": "couple"}, members, {"u-sam": "sam", "u-alex": "alex"},
+                                     ch, None, [{"name": "Home Team", "people": ["u-sam", "u-alex"]}],
+                                     {"u-sam": "sleep 7.2h; recovery 64%"})
+    assert "sam: sleep 7.2h" in block
+    assert "Not sharing their health here: alex" in block
+    assert "sam: done today, 9 days counted, rank 1 of 2" in block
+    assert "Home Team: sam, alex" in block
+
+
+def test_health_line_reads_the_context():
+    from types import SimpleNamespace
+    ctx = SimpleNamespace(primary_goals=["better_sleep"], tasks_completed=3, tasks_total=5,
+                          sleep_duration_hours=7.24, recovery_score=64, daily_steps=8123,
+                          recovery_trend="improving")
+    line = eli_groups.health_line(ctx)
+    assert line == ("goals better sleep; plan 3/5 done; sleep 7.2h; recovery 64%; "
+                    "steps 8,123; recovery trend improving")
 
 
 # ── join(): "JOIN CODE" sent 1:1 ─────────────────────────────────────────────
@@ -294,3 +358,28 @@ async def test_join_code_is_taken_before_onboarding(monkeypatch):
     assert join.call_args.args[2:] == (STRANGER, "K7Q2XA")
     onboard.assert_not_called()
     client.send_message.assert_awaited_once_with(STRANGER, "You're in Home.")
+
+
+@pytest.mark.parametrize("target,want", [
+    ({"metric_type": "habit", "habits": [{"name": "Wakeup 6 am"}, {"name": "Post dinner walk"}],
+      "end_date": "2026-10-19"}, "habits: Wakeup 6 am, Post dinner walk; ends 2026-10-19"),
+    ({"metric_type": "workout_sessions", "category_label": "Running", "days_per_week": 4,
+      "min_session": 15, "start_date": "2026-10-12", "weeks": 2},
+     "running 4 days a week, 15+ min; ends 2026-10-25"),
+    ({"metric_type": "sunlight", "day_threshold": 15}, "15+ min of sunlight a day"),
+    ({"metric_type": "water", "start_date": "2026-10-14", "weeks": 2}, "water every day; ends 2026-10-27"),
+])
+def test_describe_target(target, want):
+    assert eli_groups.describe_target(target) == want
+
+
+def test_week_line_carries_coverage_and_usual():
+    summary = {"readiness": {"average": 68.2, "days_with_data": 7, "days_asked": 7, "direction": "flat"},
+               "metrics": [
+                   {"label": "sleep", "average_text": "8h 34m", "days_with_data": 5, "days_asked": 7,
+                    "vs_usual": "above", "their_usual": "7h 43m"},
+                   {"label": "steps", "average_text": "8,017 steps", "days_with_data": 7, "days_asked": 7},
+                   {"label": "HRV", "no_data": True, "days_with_data": 0, "days_asked": 7}]}
+    assert eli_groups.week_line(summary) == (
+        "readiness avg 68 (7/7 days, flat); sleep avg 8h 34m (5/7 days, above their usual 7h 43m); "
+        "avg 8,017 steps (7/7 days)")

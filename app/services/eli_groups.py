@@ -128,7 +128,7 @@ def group_by_sendblue(db: Any, sb_id: str) -> Optional[Dict[str, Any]]:
 
 def members(db: Any, group_id: str) -> List[Dict[str, Any]]:
     res = (db.table("eli_group_members")
-           .select("phone_number, user_id, role, invited_via, joined_at, left_at")
+           .select("phone_number, user_id, role, invited_via, joined_at, left_at, share_health")
            .eq("group_id", group_id).execute())
     return getattr(res, "data", None) or []
 
@@ -348,11 +348,38 @@ def adopt(db: Any, sb_id: str, participants: List[str]) -> Optional[Dict[str, An
 
 
 # ── what Eli may say in a group ──────────────────────────────────────────────
+#
+# Two tiers (eg2):
+#   everyone   username, clubs people here share, challenges people here share
+#              with done today / days counted / rank - what those people can
+#              already see about each other.
+#   by choice  goals, today's plan progress and today's health, only for a
+#              member who switched share_health on for THIS group.
+
+_SHARE_ON = re.compile(
+    r"^(?:please\s+)?(?:start\s+)?shar(?:e|ing)\s+my\s+(?:stats|data|health|numbers)"
+    r"(?:\s+(?:here|with\s+(?:the\s+)?(?:group|everyone|you\s+all)))?\s*[.!]?$", re.I)
+_SHARE_OFF = re.compile(
+    r"^(?:please\s+)?(?:stop|don'?t|do\s+not)\s+shar(?:e|ing)\s+my\s+(?:stats|data|health|numbers)\b", re.I)
+
+
+def sharing_command(text: str) -> Optional[bool]:
+    """'Eli, share my stats here' -> True; 'Eli stop sharing my stats' -> False.
+    Anchored, so 'show me my stats' is a question, not a switch."""
+    t = strip_name(text)
+    if _SHARE_OFF.match(t):
+        return False
+    if _SHARE_ON.match(t):
+        return True
+    return None
+
 
 def shared_challenges(db: Any, group_members: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Challenges at least two people in this group are both in, with only
-    those people on them. Board facts the challenge already shows its members:
-    who is done today. Nothing about anyone outside the group."""
+    those people on them: done today, days counted, rank. Board facts the
+    challenge already shows its members; nothing about anyone outside the group.
+
+    [{title, people: {user_id: {done, days, rank, of}}}]"""
     in_group = {str(m["user_id"]) for m in group_members if m.get("user_id") and not m.get("left_at")}
     if len(in_group) < 2:
         return []
@@ -364,39 +391,236 @@ def shared_challenges(db: Any, group_members: List[Dict[str, Any]]) -> List[Dict
             logger.info("eli_groups.challenges_failed", error=str(exc)[:120])
             continue
         for c in chs:
+            if not isinstance(c, dict):
+                continue
             others = [p for p in c.get("people") or [] if str(p.get("user_id")) in in_group]
             if not others:
                 continue
-            row = out.setdefault(str(c.get("id")), {"title": c.get("title"), "people": {}})
+            row = out.setdefault(str(c.get("id")), {"id": str(c.get("id")), "title": c.get("title"),
+                                                    "people": {}})
             for p in others:
-                row["people"][str(p["user_id"])] = bool(p.get("done_today"))
+                row["people"].setdefault(str(p["user_id"]), {"done": bool(p.get("done_today"))})
             # The anchor is in it too; fn_challenge_people lists only the others.
-            row["people"].setdefault(anchor, None)
-    return [c for c in out.values() if len(c["people"]) >= 2]
+            row["people"].setdefault(anchor, {"done": None})
+    rows = [c for c in out.values() if len(c["people"]) >= 2]
+    if rows:
+        try:
+            targets = {str(g["id"]): g.get("target") or {} for g in
+                       (db.table("club_goals").select("id, target")
+                        .in_("id", [c["id"] for c in rows]).execute().data or [])}
+        except Exception as exc:  # noqa: BLE001
+            logger.info("eli_groups.targets_failed", error=str(exc)[:120])
+            targets = {}
+        for c in rows:
+            c["about"] = describe_target(targets.get(c["id"]) or {})
+
+    # Days counted and rank, read the way a fellow member sees them.
+    for uid in {u for c in rows for u in c["people"]}:
+        viewer = next((v for c in rows if uid in c["people"] for v in c["people"] if v != uid), None)
+        if not viewer:
+            continue
+        try:
+            prog = db.rpc("fn_contact_progress", {"p_viewer": viewer, "p_subject": uid}).execute().data or []
+        except Exception as exc:  # noqa: BLE001
+            logger.info("eli_groups.progress_failed", error=str(exc)[:120])
+            continue
+        by_title = {p.get("challenge"): p for p in prog if isinstance(p, dict) and p.get("challenge")}
+        for c in rows:
+            p = by_title.get(c["title"])
+            if p and uid in c["people"]:
+                c["people"][uid].update(done=bool(p.get("done_today")), days=p.get("days_counted"),
+                                        rank=p.get("rank"), of=p.get("members"))
+    return rows
+
+
+_METRIC_WORDS = {
+    "water": "water every day", "calories": "hitting their calorie target",
+    "steps": "daily steps", "sleep": "sleep", "protein": "protein target",
+}
+
+
+def describe_target(t: Dict[str, Any]) -> str:
+    """A challenge's rules in words: what counts, and when it ends."""
+    from datetime import date  # noqa: PLC0415
+    kind = t.get("metric_type") or ""
+    if kind == "habit":
+        what = "habits: " + ", ".join(h.get("name", "") for h in t.get("habits") or [] if h.get("name"))
+    elif kind == "workout_sessions":
+        what = (f"{(t.get('category_label') or 'workout').lower()} {t.get('days_per_week') or t.get('weekly_goal') or '?'}"
+                f" days a week, {t.get('min_session') or 15}+ min")
+    elif kind == "sunlight":
+        what = f"{t.get('day_threshold') or 15}+ min of sunlight a day"
+    else:
+        what = _METRIC_WORDS.get(kind, kind.replace("_", " ") or "a daily goal")
+    end = t.get("end_date")
+    if not end and t.get("start_date") and t.get("weeks"):
+        try:
+            end = (date.fromisoformat(t["start_date"]) + timedelta(days=7 * int(t["weeks"]) - 1)).isoformat()
+        except (TypeError, ValueError):
+            end = None
+    return what + (f"; ends {end}" if end else "")
+
+
+def clubs_in_common(db: Any, user_ids: List[str]) -> List[Dict[str, Any]]:
+    """[{name, people: [user_id]}] for clubs two or more people here are in."""
+    ids = [u for u in dict.fromkeys(user_ids) if u]
+    if len(ids) < 2:
+        return []
+    try:
+        rows = (db.table("club_members").select("user_id, club_id, status")
+                .in_("user_id", ids).execute().data or [])
+    except Exception as exc:  # noqa: BLE001
+        logger.info("eli_groups.clubs_failed", error=str(exc)[:120])
+        return []
+    by_club: Dict[str, List[str]] = {}
+    for r in rows:
+        if (r.get("status") or "active") == "active":
+            by_club.setdefault(str(r["club_id"]), []).append(str(r["user_id"]))
+    shared = {cid: sorted(set(us)) for cid, us in by_club.items() if len(set(us)) >= 2}
+    if not shared:
+        return []
+    try:
+        names = {str(c["id"]): c.get("name") for c in
+                 (db.table("clubs").select("id, name").in_("id", list(shared)).execute().data or [])}
+    except Exception:  # noqa: BLE001
+        names = {}
+    return [{"name": names.get(cid) or "a club", "people": us} for cid, us in shared.items()]
+
+
+def _num(v: Any, fmt: str) -> Optional[str]:
+    try:
+        return fmt.format(float(v)) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def health_line(ctx: Any) -> str:
+    """Today, from the same UserContext the 1:1 assistant reads."""
+    bits = []
+    goals = [g for g in (getattr(ctx, "primary_goals", None) or []) if g]
+    if goals:
+        bits.append("goals " + ", ".join(str(g).replace("_", " ") for g in goals[:4]))
+    if getattr(ctx, "tasks_total", 0):
+        bits.append(f"plan {ctx.tasks_completed}/{ctx.tasks_total} done")
+    for label, attr, fmt, unit in (
+        ("sleep", "sleep_duration_hours", "{:.1f}", "h"),
+        ("sleep performance", "sleep_performance_pct", "{:.0f}", "%"),
+        ("recovery", "recovery_score", "{:.0f}", "%"),
+        ("HRV", "hrv_rmssd", "{:.0f}", " ms"),
+        ("resting HR", "rhr", "{:.0f}", ""),
+        ("steps", "daily_steps", "{:,.0f}", ""),
+        ("strain", "daily_strain", "{:.1f}", ""),
+    ):
+        v = _num(getattr(ctx, attr, None), fmt)
+        if v is not None:
+            bits.append(f"{label} {v}{unit}")
+    trend = getattr(ctx, "recovery_trend", None)
+    if trend:
+        bits.append(f"recovery trend {trend}")
+    return "; ".join(bits) or "nothing recorded today yet"
+
+
+def week_line(summary: Dict[str, Any]) -> Optional[str]:
+    """The last 7 days, from trends.summarise: every number computed there, with
+    its coverage, so the model never averages anything itself."""
+    bits = []
+    r = summary.get("readiness") or {}
+    if r.get("average") is not None:
+        bits.append(f"readiness avg {r['average']:.0f} ({r['days_with_data']}/{r['days_asked']} days"
+                    + (f", {r['direction']}" if r.get("direction") else "") + ")")
+    for m in summary.get("metrics") or []:
+        if m.get("no_data") or not m.get("average_text"):
+            continue
+        label = "" if str(m["label"]).split()[-1] in str(m["average_text"]) else f"{m['label']} "
+        s = f"{label}avg {m['average_text']} ({m['days_with_data']}/{m['days_asked']} days"
+        if m.get("vs_usual") in ("above", "below"):
+            s += f", {m['vs_usual']} their usual {m.get('their_usual')}"
+        bits.append(s + ")")
+    return "; ".join(bits) or None
+
+
+async def health_for(user_ids: List[str]) -> Dict[str, str]:
+    """user_id -> today's health and the last 7 days, for members who share it here."""
+    import asyncio  # noqa: PLC0415
+    from app.core.database import get_user_local_date  # noqa: PLC0415
+    from app.services import trends  # noqa: PLC0415
+    from app.services.assistant_tools import _readiness_window  # noqa: PLC0415
+    from app.services.message_dispatch import _context_service  # noqa: PLC0415
+
+    async def today_of(uid: str) -> Optional[str]:
+        try:
+            day, _ = get_user_local_date(uid)
+            return health_line(await _context_service.fetch(uid, day))
+        except Exception as exc:  # noqa: BLE001
+            logger.info("eli_groups.health_failed", error=str(exc)[:120])
+            return None
+
+    async def week_of(uid: str) -> Optional[str]:
+        try:
+            payload = await _readiness_window(uid, 7)
+            return week_line(trends.summarise(payload, 7)) if payload else None
+        except Exception as exc:  # noqa: BLE001
+            logger.info("eli_groups.week_failed", error=str(exc)[:120])
+            return None
+
+    async def one(uid: str) -> tuple:
+        today, week = await asyncio.gather(today_of(uid), week_of(uid))
+        parts = [f"today: {today}" if today else None, f"last 7 days: {week}" if week else None]
+        return uid, " | ".join(p for p in parts if p) or None
+
+    got = await asyncio.gather(*(one(u) for u in user_ids))
+    return {u: line for u, line in got if line}
 
 
 def context_block(group: Dict[str, Any], group_members: List[Dict[str, Any]],
                   names: Dict[str, str], challenges: List[Dict[str, Any]],
-                  club_name: Optional[str]) -> str:
+                  club_name: Optional[str], common_clubs: Optional[List[Dict[str, Any]]] = None,
+                  health: Optional[Dict[str, str]] = None) -> str:
+    health = health or {}
     kind = group.get("kind") or "friends"
-    lines = [f"## This group\nA {kind} group chat"
+    # The date, so "ends 2026-10-27" means something to the model.
+    lines = [f"Today is {datetime.now(timezone.utc).date().isoformat()} (UTC).\n\n## This group\nA {kind} group chat"
              + (f" for the club {club_name}" if club_name else "")
              + (f', named "{group["name"]}"' if group.get("name") else "") + "."]
-    people = []
+    people, private = [], []
     for m in group_members:
         if m.get("left_at"):
             continue
         uid = str(m.get("user_id") or "")
-        people.append(names.get(uid) or ("a member" if uid else "a guest without an account"))
+        who = names.get(uid) or ("a member" if uid else "a guest without an account")
+        people.append(who + (" (shares their health here)" if uid in health else ""))
+        if uid and uid not in health:
+            private.append(who)
     lines.append("People here: " + ", ".join(people) + ".")
+
+    if common_clubs:
+        lines.append("\n## Clubs people here share")
+        for c in common_clubs[:6]:
+            lines.append(f"- {c['name']}: " + ", ".join(names.get(u, "a member") for u in c["people"]))
+
     if challenges:
-        lines.append("\n## Challenges people here share (done today?)")
+        lines.append("\n## Challenges people here share")
         for c in challenges[:8]:
             bits = []
-            for uid, done in c["people"].items():
+            for uid, p in c["people"].items():
                 who = names.get(uid) or "a member"
-                bits.append(f"{who}: {'done' if done else 'not yet' if done is False else 'in it'}")
-            lines.append(f"- {c['title']}: " + "; ".join(bits))
+                done = p.get("done")
+                s = "done today" if done else "not yet today" if done is False else "in it"
+                if p.get("days") is not None:
+                    s += f", {p['days']} days counted"
+                if p.get("rank"):
+                    s += f", rank {p['rank']}" + (f" of {p['of']}" if p.get("of") else "")
+                bits.append(f"{who}: {s}")
+            about = f" ({c['about']})" if c.get("about") else ""
+            lines.append(f"- {c['title']}{about}: " + "; ".join(bits))
+
+    if health:
+        lines.append("\n## Shared by choice")
+        for uid, line in health.items():
+            lines.append(f"- {names.get(uid) or 'a member'}: {line}")
+    if private:
+        lines.append("\nNot sharing their health here: " + ", ".join(private)
+                     + '. They can say "Eli, share my stats here" to change that.')
     return "\n".join(lines)
 
 
@@ -406,42 +630,43 @@ Several people share this thread. You were just addressed. Reply to the person w
 spoke, in one to three short sentences, plain text (iMessage shows no markdown).
 
 Rules:
-- Never state, guess or summarise any one person's own health data (sleep, weight,
-  meals, vitals, workouts, plans, medications) here, even if asked. Say that person
-  can ask you in their own thread with you.
-- What you may use: general health and habit knowledge, ideas for the group, and the
-  challenge facts below (who is done today), which everyone in those challenges
-  already sees.
-- Encourage; never shame someone for not being done. No medical diagnoses.
-- Use people's names as given. Never mention phone numbers.
+- Use only the facts in the context below. Clubs and challenges are known for
+  everyone here. Health data (goals, plan, sleep, recovery, HRV, steps, strain) is
+  known ONLY for people under "Shared by choice"; for anyone else, never state or
+  guess it - say they can share it with "Eli, share my stats here".
+- Compare and celebrate kindly; never shame someone for being behind or not done.
+- Concrete ideas beat generic advice: tie suggestions to what you can see (who is
+  close to done, whose recovery is low, a challenge they share).
+- No medical diagnoses. Use people's names as given. Never mention phone numbers.
 - If the message isn't really for you, a short friendly line is enough."""
 
 
-ROUTER = """Decide whether a message to a health assistant is PERSONAL.
+ROUTER = """Classify one message sent to a health assistant in a group chat.
 
-PERSONAL means it is about the sender's OWN data or account: their sleep, weight,
-meals, calories, vitals, workouts, steps, plan, tasks or reminders, or it asks to log,
-record, change or remind something for them.
+"write": it asks to log, record, change, cancel or set something for the sender
+  (water, a meal, weight, a workout, sleep, a reminder, their plan).
+"own": it asks about the sender's OWN data: their sleep, recovery, weight, meals,
+  steps, workouts, plan or progress.
+"group": anything else - general questions, ideas, the group, a challenge or who is
+  ahead, or someone else.
 
-Not personal: general questions, ideas, questions about the group, about a challenge
-or who is ahead, or about someone else.
-
-Reply with JSON only: {"personal": true} or {"personal": false}."""
+Reply with JSON only: {"kind": "write"} or {"kind": "own"} or {"kind": "group"}."""
 
 
-async def is_personal(text: str) -> bool:
+async def route(text: str) -> str:
     from app.services.gemini_client import FLASH_LITE, extract_json, get_client, make_config  # noqa: PLC0415
     try:
         resp = await get_client().aio.models.generate_content(
             model=FLASH_LITE, contents=text,
             config=make_config(system_instruction=ROUTER, json_mode=True,
                                temperature=0.0, max_tokens=40, thinking_budget=0))
-        return bool((extract_json(resp.text or "") or {}).get("personal"))
+        kind = str((extract_json(resp.text or "") or {}).get("kind") or "")
+        return kind if kind in ("write", "own", "group") else "own"
     except Exception as exc:  # noqa: BLE001
-        # Unsure is personal: the cost of a wrong guess is a reply in the
-        # sender's own thread, not their data in front of the group.
+        # Unsure is "own": without sharing that is a reply in the sender's own
+        # thread, never their data in front of the group.
         logger.warning("eli_groups.router_failed", error=str(exc)[:160])
-        return True
+        return "own"
 
 
 async def group_answer(text: str, sender_name: str, block: str,
@@ -468,9 +693,28 @@ async def group_answer(text: str, sender_name: str, block: str,
         return None
 
 
+async def build_context(db: Any, group: Dict[str, Any], group_members: List[Dict[str, Any]],
+                        names: Dict[str, str]) -> str:
+    """Everything Eli may know in this group, as one prompt block."""
+    live = [m for m in group_members if not m.get("left_at")]
+    uids = [str(m["user_id"]) for m in live if m.get("user_id")]
+    sharers = [str(m["user_id"]) for m in live if m.get("user_id") and m.get("share_health")]
+    club_name = None
+    if group.get("club_id"):
+        row = _one(db.table("clubs").select("name").eq("id", group["club_id"]).limit(1).execute())
+        club_name = (row or {}).get("name")
+    return context_block(group, live, names, shared_challenges(db, live), club_name,
+                         clubs_in_common(db, uids), await health_for(sharers) if sharers else {})
+
+
 # ── one inbound group message ────────────────────────────────────────────────
 
 PersonalFn = Callable[[str, str, str], Awaitable[None]]
+
+
+async def _say(db: Any, client: Any, group: Dict[str, Any], sb_id: str, msg: str) -> None:
+    await client.send_group_message(msg, group_id=sb_id)
+    store(db, group["id"], "eli", msg)
 
 
 async def handle(body: Dict[str, Any], db: Any, client: Any,
@@ -492,14 +736,11 @@ async def handle(body: Dict[str, Any], db: Any, client: Any,
         if group.get("status") == "unsupported":
             await client.send_group_message(UNSUPPORTED, group_id=sb_id)
             return {"status": "group_unsupported"}
-        if group.get("status") == "active":
-            known = sync_participants(db, group, participants, members(db, group["id"]))
-            if not recent(db, group["id"], 1):
-                await client.send_group_message(INTRO, group_id=sb_id)
-                store(db, group["id"], "eli", INTRO)
-            group_members = known
-        else:
+        if group.get("status") != "active":
             return {"status": "group_unbound"}
+        group_members = sync_participants(db, group, participants, members(db, group["id"]))
+        if not recent(db, group["id"], 1):
+            await _say(db, client, group, sb_id, INTRO)
     else:
         if group.get("status") in ("closed", "unsupported"):
             return {"status": f"group_{group['status']}"}
@@ -517,11 +758,9 @@ async def handle(body: Dict[str, Any], db: Any, client: Any,
             .eq("group_id", group["id"]).eq("phone_number", sender).execute()
         if me and me.get("role") == "owner":
             db.table("eli_groups").update({"status": "closed"}).eq("id", group["id"]).execute()
-            msg = "Okay, I'm stepping out of this group. Bye for now."
+            await _say(db, client, group, sb_id, "Okay, I'm stepping out of this group. Bye for now.")
         else:
-            msg = "Okay, I won't reply to you here any more."
-        await client.send_group_message(msg, group_id=sb_id)
-        store(db, group["id"], "eli", msg)
+            await _say(db, client, group, sb_id, "Okay, I won't reply to you here any more.")
         return {"status": "group_left"}
 
     if not text or not (is_named(text) or is_follow_up(history, sender, now)):
@@ -530,8 +769,8 @@ async def handle(body: Dict[str, Any], db: Any, client: Any,
     if not plus_active(db, group.get("owner_id")):
         last = _ts(group.get("paused_notice_at"))
         if not last or now - last >= PAUSED_NOTICE_EVERY:
-            msg = "I'm paused in this group until its Entropy Plus is back on."
-            await client.send_group_message(msg, group_id=sb_id)
+            await client.send_group_message("I'm paused in this group until its Entropy Plus is back on.",
+                                            group_id=sb_id)
             db.table("eli_groups").update({"paused_notice_at": now.isoformat()}) \
                 .eq("id", group["id"]).execute()
         return {"status": "group_paused"}
@@ -545,28 +784,39 @@ async def handle(body: Dict[str, Any], db: Any, client: Any,
     sender_uid = str((me or {}).get("user_id") or "") or activation_for(db, sender)
     sender_name = names.get(sender_uid or "", "") or ("A member" if sender_uid else "A guest")
 
-    if await is_personal(question):
+    share = sharing_command(text)
+    if share is not None:
+        if not (me and sender_uid):
+            await _say(db, client, group, sb_id,
+                       "I only hold health data for people with an Entropy account. Text me 1:1 to set one up.")
+            return {"status": "group_share_guest"}
+        db.table("eli_group_members").update({"share_health": share}) \
+            .eq("group_id", group["id"]).eq("phone_number", sender).execute()
+        me["share_health"] = share
+        await _say(db, client, group, sb_id,
+                   f"Done, {sender_name}. I'll use your goals and today's health in this group."
+                   if share else
+                   f"Done, {sender_name}. Your health stays in our own thread from now on.")
+        return {"status": "group_sharing_on" if share else "group_sharing_off"}
+
+    kind = await route(question)
+    sharing = bool(me and me.get("share_health"))
+    if kind == "write" or (kind == "own" and not sharing):
         if sender_uid:
             await personal(sender_uid, sender, question)
             msg = f"Answered you in our own thread, {sender_name}."
+            if kind == "own":
+                msg += ' Say "Eli, share my stats here" if you want those answered in the group.'
         else:
-            msg = ("That one needs your own data. Text me 1:1 at this number "
-                   "and I'll set you up.")
-        await client.send_group_message(msg, group_id=sb_id)
-        store(db, group["id"], "eli", msg)
+            msg = "That one needs your own data. Text me 1:1 at this number and I'll set you up."
+        await _say(db, client, group, sb_id, msg)
         return {"status": "group_personal"}
 
-    club_name = None
-    if group.get("club_id"):
-        row = _one(db.table("clubs").select("name").eq("id", group["club_id"]).limit(1).execute())
-        club_name = (row or {}).get("name")
-    block = context_block(group, group_members, names,
-                          shared_challenges(db, group_members), club_name)
+    block = await build_context(db, group, group_members, names)
     by_phone = {m["phone_number"]: names.get(str(m.get("user_id") or ""), "A guest")
                 for m in group_members}
     reply = await group_answer(question, sender_name, block, history, by_phone)
     if not reply:
         return {"status": "group_no_reply"}
-    await client.send_group_message(reply, group_id=sb_id)
-    store(db, group["id"], "eli", reply)
+    await _say(db, client, group, sb_id, reply)
     return {"status": "group_answered"}

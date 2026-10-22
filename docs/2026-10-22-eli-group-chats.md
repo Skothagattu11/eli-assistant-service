@@ -5,7 +5,7 @@ one club. A Plus feature. Built 2026-10-22 on `feat/eli-groups` in three places:
 
 | Piece | Where |
 |---|---|
-| Schema + RPCs | hos-energy-app `supabase/migrations/20261108_eg1_eli_groups.sql` |
+| Schema + RPCs | hos-energy-app `supabase/migrations/20261108_eg1_eli_groups.sql`, `20261108_eg2_eli_group_sharing.sql` (both APPLIED to flowly 2026-10-22) |
 | Group routing, joining, Eli's group answers | this repo, `app/services/eli_groups.py`, `app/api/sendblue_webhook.py` |
 | Start / invite / join UI | hos-energy-app `lib/core/services/eli_groups_service.dart`, `lib/presentation/screens/eli/eli_groups_screen.dart` |
 
@@ -34,20 +34,50 @@ own consent. Eli never sends a message to a number that didn't ask for it,
 which matters more on Sendblue than anywhere else (spam reports put the number
 at risk).
 
-## What Eli may say in a group
+## What Eli knows in a group
 
-- General health and habit knowledge, ideas for the group.
-- Challenges that at least two people in the group share, with only those
-  people, and only "done today / not yet". These are facts the challenge board
-  already shows its members.
-- Never one person's own data: sleep, weight, meals, vitals, workouts, plans.
-  A classifier (`ROUTER`, flash-lite) sends those to the personal thread. If it
-  fails it counts the question as personal, so a wrong guess costs a private
-  reply, never data said in front of the group.
-- Names are `user_profiles.username`. It never uses `display_name` (that column
-  holds real legal names) and never shows phone numbers.
-- No tools in groups. Logging or reminders asked in a group go through the
-  personal path, so `can_write` only ever runs for the sender's own account.
+Two tiers (migration eg2, `eli_group_members.share_health`, per member per group):
+
+| Tier | What | Who |
+|---|---|---|
+| Everyone | username; clubs two or more people here share; challenges two or more share, with the rules in words ("water every day; ends 2026-10-27"), done today, days counted, rank | always: the people in those clubs and challenges already see it |
+| By choice | goals, today's plan progress, today's sleep/recovery/HRV/RHR/steps/strain, and the last 7 days from `trends.summarise` (with coverage and "vs their usual") | only members who switched it on for THIS group |
+
+- Switch: the app's group card ("Share my health here", `fn_eli_group_set_sharing`),
+  or "Eli, share my stats here" / "Eli, stop sharing my stats" in the group.
+  Guests (no account) have nothing to share.
+- Routing (`route()`, flash-lite): `write` (log, remind, change) always goes to
+  the sender's own thread through the normal 1:1 dispatch; `own` (their own
+  data) is answered in the group only if they share, otherwise in their own
+  thread; `group` is answered in the group. If routing fails, it falls back to
+  `own`.
+- Names are `user_profiles.username`. Eli never uses `display_name` (that column
+  holds real legal names) and never shows phone numbers. Eli has no tools in a
+  group.
+
+## Testing locally: scripts/simulate_eli_group.py
+
+The simulator runs a real `eli_groups` row (`sendblue_group_id` 'sim-...') with
+real accounts, clubs, challenges and health, and nothing is texted. Members get
+stand-in numbers that only the script resolves.
+
+    python scripts/simulate_eli_group.py --env ../hos-messaging-service/.env         --a <owner uuid, Plus> --b <member uuid> --share a,b
+    > a: Eli who's ahead on Water?
+    > b: Eli, share my stats here
+    > /context
+
+- **Offline (default):** no model call. The reply is replaced by the context Eli
+  would answer from.
+- **`--live`:** real Gemini routing and replies, and the real 1:1 assistant for
+  personal questions (writes refused unless `--allow-writes`).
+- **`--reset`:** deletes the simulated group.
+- **The local .env needs `PERSONALIZATION_SERVICE_KEY`**, or the 7-day trends
+  return 401.
+- **Git Bash:** prefix with `MSYS_NO_PATHCONV=1`, or `/context` passed with
+  `--say` becomes a Windows path.
+
+Pair used on 2026-10-22: `thoughtful_summit` (2c646567…, Plus, Home Team) and the
+App Review demo account `hardy_guardian` (1b912632…). They share the Water challenge.
 
 ## Sendblue: two ways the iMessage thread comes to exist
 
@@ -79,7 +109,7 @@ plan. Responding in a group someone added the number to works on lower plans.
 1. Ask Sendblue which plan the account is on and whether groups are enabled. Capture one
    real group webhook payload, because the docs show no group example (how
    `from_number` and `participants` look in a group).
-2. Apply the eg1 migration.
+2. ~~Apply the eg1 migration.~~ Done 2026-10-22, with eg2.
 3. Set `ELI_GROUPS_ENABLED=true` on a test revision; walk the adoption flow with
    two phones.
 4. App release with the Eli group chats screen.
