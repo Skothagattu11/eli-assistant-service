@@ -223,9 +223,9 @@ def sync_participants(db: Any, group: Dict[str, Any], participants: List[str],
 
 # ── joining (a 1:1 text "JOIN CODE") ─────────────────────────────────────────
 
-INTRO = ("Hi all, I'm Eli. Say my name when you want me, for a question, an idea "
-         "or where your challenges stand. Anything about one person's own data I "
-         "answer in their own thread with me, never here.")
+INTRO = ("Hi all, I'm Eli. Say my name when you want me: a question, an idea, where "
+         "your challenges stand, or something to log. Everyone here sees my answers, "
+         "so I bring up your own health only when you ask me yourself.")
 
 
 async def join(db: Any, client: Any, phone: str, code: str) -> str:
@@ -755,7 +755,9 @@ async def build_context(db: Any, group: Dict[str, Any], group_members: List[Dict
 
 # ── one inbound group message ────────────────────────────────────────────────
 
-PersonalFn = Callable[[str, str, str], Awaitable[None]]
+#: personal(user_id, phone, text) runs the sender's 1:1 assistant (with its
+#: logging tools) and returns what it would have said, for the group to see.
+PersonalFn = Callable[[str, str, str], Awaitable[Optional[str]]]
 
 
 async def _say(db: Any, client: Any, group: Dict[str, Any], sb_id: str, msg: str) -> None:
@@ -765,9 +767,11 @@ async def _say(db: Any, client: Any, group: Dict[str, Any], sb_id: str, msg: str
 
 async def handle(body: Dict[str, Any], db: Any, client: Any,
                  personal: PersonalFn, now: Optional[datetime] = None) -> Dict[str, Any]:
-    """`personal(user_id, phone, text)` answers in the sender's own thread -
-    the webhook passes its 1:1 dispatch, so a personal question in a group gets
-    exactly the answer it would have got 1:1."""
+    """Eli is part of the group, like Meta AI or Muse in a group text: every
+    answer goes to the group. A log or reminder runs through `personal(user_id,
+    phone, text)` (the webhook's 1:1 dispatch, with its tools) and its reply is
+    posted in the group; a question about the sender's own data is answered
+    with it. Anyone else's goals and health only if they shared them here."""
     now = now or datetime.now(timezone.utc)
     sb_id = (body.get("group_id") or "").strip()
     sender = (body.get("from_number") or "").strip()
@@ -840,23 +844,26 @@ async def handle(body: Dict[str, Any], db: Any, client: Any,
             .eq("group_id", group["id"]).eq("phone_number", sender).execute()
         me["share_health"] = share
         await _say(db, client, group, sb_id,
-                   f"Done, {sender_name}. I'll use your goals and health (today and this week) in this group."
+                   f"Done, {sender_name}. Anyone here can ask me about your goals and health (today and this week)."
                    if share else
-                   f"Done, {sender_name}. Your health stays in our own thread from now on.")
+                   f"Done, {sender_name}. I'll use your health here only when you ask me yourself.")
         return {"status": "group_sharing_on" if share else "group_sharing_off"}
 
     kind = await route(question)
-    sharing = bool(me and me.get("share_health"))
-    if kind == "write" or (kind == "own" and not sharing):
-        if sender_uid:
-            await personal(sender_uid, sender, question)
-            msg = f"Answered you in our own thread, {sender_name}."
-            if kind == "own":
-                msg += ' Say "Eli, share my stats here" if you want those answered in the group.'
-        else:
-            msg = "That one needs your own data. Text me 1:1 at this number and I'll set you up."
-        await _say(db, client, group, sb_id, msg)
-        return {"status": "group_personal"}
+    if kind in ("write", "own") and not sender_uid:
+        await _say(db, client, group, sb_id,
+                   "That one needs your own data. Text me 1:1 at this number and I'll set you up.")
+        return {"status": "group_guest"}
+    if kind == "write":
+        said = await personal(sender_uid, sender, question)
+        if not said:
+            return {"status": "group_no_reply"}
+        await _say(db, client, group, sb_id, said)
+        return {"status": "group_logged"}
+    if kind == "own" and me is not None:
+        # Asked in the group: the sender's own data is theirs to share, for this answer.
+        me = {**me, "share_health": True}
+        group_members = [me if m.get("phone_number") == sender else m for m in group_members]
 
     block = await build_context(db, group, group_members, names)
     by_phone = {m["phone_number"]: names.get(str(m.get("user_id") or ""), "A guest")

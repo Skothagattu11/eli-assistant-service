@@ -38,6 +38,7 @@ import asyncio
 import hmac
 import re
 import time
+from typing import Optional
 import httpx
 import structlog
 from fastapi import APIRouter, Request
@@ -515,13 +516,17 @@ async def process_group(body: dict) -> dict:
 
     client = get_sendblue_client()
 
-    async def _personal(user_id: str, phone: str, text: str) -> None:
-        async def _send(_conversation_id: str, msg: str) -> None:
-            for part in split_links(msg):
-                await client.send_message(phone, part)
+    async def _personal(user_id: str, phone: str, text: str) -> Optional[str]:
+        """The sender's 1:1 assistant (with its logging tools); what it says comes
+        back for the group instead of going to their own thread."""
+        said: list[str] = []
 
-        await dispatch(user_id=user_id, text=text, conversation_id=phone, db=db,
-                       send_fn=_send, is_test=False, can_write=True)
+        async def _collect(_conversation_id: str, msg: str) -> None:
+            said.append(msg)
+
+        reply, _intent = await dispatch(user_id=user_id, text=text, conversation_id=phone, db=db,
+                                        send_fn=_collect, is_test=False, can_write=True)
+        return "\n\n".join(said) or reply or None
 
     out = await eli_groups.handle(body, db, client, _personal)
     logger.info("sendblue.group_handled", status=out.get("status"))

@@ -134,8 +134,8 @@ def env(monkeypatch):
     monkeypatch.setattr(eli_groups, "group_answer", answer)
     monkeypatch.setattr(eli_scan, "ai_consent_granted", lambda uid: state["consent"])
     monkeypatch.setattr(eli_scan, "usage_today", lambda uid: (state["used"], state["limit"], False))
-    private = AsyncMock(return_value="eli-conv-1")
-    monkeypatch.setattr(eli_chats, "answer_privately", private)
+    private = AsyncMock(return_value={"id": "eli-conv-1", "reply": "Logged 2 glasses of water."})
+    monkeypatch.setattr(eli_chats, "answer_with_tools", private)
     state["push"] = AsyncMock(return_value=1)
     monkeypatch.setattr(eli_chats, "push_reply", state["push"])
     return state, answer, private
@@ -265,32 +265,30 @@ async def test_no_ai_consent_no_answer(env):
 
 # ── reply(): personal and sharing ────────────────────────────────────────────
 
-async def test_own_data_without_sharing_is_answered_in_their_eli_chat(env):
+async def test_own_data_is_answered_in_the_chat_with_the_askers_data(env):
+    # Like Meta AI in a group text: asking in the chat shares your own data, for this answer.
     state, answer, private = env
     state["kind"] = "own"
     db = _db()
     out = await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli how did I sleep?"), NOW)
-    assert out["status"] == "private"
-    private.assert_awaited_once_with(SAM, "how did I sleep?")
-    answer.assert_not_called()
-    note = _eli_said(db)[0]
-    assert "privately" in note and "sleep" not in note and "share my stats here" in note
-    eli = [m for m in db.tables["direct_messages"] if m["sender_id"] == ELI][0]
-    # the app turns the note into a tap into that private answer
-    assert eli["attachment_metadata"]["eli_conversation_id"] == "eli-conv-1"
-    assert eli["attachment_metadata"]["private"] is True
+    assert out["status"] == "answered"
+    private.assert_not_called()
+    members = eli_groups.build_context.call_args.args[2]
+    by_id = {m["user_id"]: m for m in members}
+    assert by_id[SAM]["share_health"] is True
+    assert by_id[ALEX]["share_health"] is False  # nobody else's health without their switch
+    assert _eli_said(db) == ["Try a walk together tonight."]
 
 
-async def test_a_second_redirect_soon_after_is_short(env):
+async def test_a_log_is_done_with_their_account_and_confirmed_in_the_chat(env):
     state, answer, private = env
-    state["kind"] = "own"
+    state["kind"] = "write"
     db = _db()
-    await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli how did I sleep?"), NOW)
-    out = await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli and my weight?"), NOW)
-    assert out["status"] == "private"
-    first, second = _eli_said(db)
-    assert "share my stats here" in first
-    assert "again" in second and "share my stats here" not in second
+    out = await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli log 2 glasses of water"), NOW)
+    assert out["status"] == "logged"
+    private.assert_awaited_once_with(SAM, "log 2 glasses of water")
+    answer.assert_not_called()
+    assert _eli_said(db) == ["Logged 2 glasses of water."]
 
 
 async def test_the_router_knows_a_challenges_chat(env):
@@ -307,14 +305,6 @@ async def test_own_data_with_sharing_is_answered_in_the_chat(env):
     out = await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli how did I sleep?"), NOW)
     assert out["status"] == "answered"
     private.assert_not_called()
-
-
-async def test_writes_always_go_private(env):
-    state, answer, private = env
-    state["kind"] = "write"
-    db = _db(sam_shares=True)
-    out = await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli log 2 glasses of water"), NOW)
-    assert out["status"] == "private"
 
 
 async def test_sharing_is_switched_from_the_chat(env):
@@ -335,13 +325,16 @@ async def test_an_answer_pushes_the_others_not_the_asker(env):
     assert text == "Try a walk together tonight."
 
 
-async def test_private_answers_and_sharing_switches_push_nobody(env):
+async def test_sharing_switches_push_nobody_but_answers_and_logs_do(env):
     state, *_ = env
-    state["kind"] = "own"
     db = _db()
-    await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli how did I sleep?"), NOW)
     await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli share my stats here"), NOW)
     state["push"].assert_not_called()
+    state["kind"] = "own"
+    await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli how did I sleep?"), NOW)
+    state["kind"] = "write"
+    await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli log 2 glasses of water"), NOW)
+    assert state["push"].await_count == 2
 
 
 def test_push_recipients_respect_mute_and_preference():

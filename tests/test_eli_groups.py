@@ -110,7 +110,7 @@ def group(monkeypatch):
     monkeypatch.setattr(m, "group_answer", answer)
     client = MagicMock()
     client.send_group_message = AsyncMock(return_value={})
-    personal = AsyncMock()
+    personal = AsyncMock(return_value="Logged 2 glasses of water. 1.5 L today.")
     return state, client, personal, answer
 
 
@@ -139,16 +139,18 @@ async def test_a_group_question_is_answered_in_the_group(group):
     personal.assert_not_called()
 
 
-async def test_own_data_goes_to_the_personal_thread_never_the_group(group):
+async def test_own_data_is_answered_in_the_group_with_the_askers_data(group):
+    # Like Meta AI in a group text: asking in the group shares your own data, for this answer.
     state, client, personal, answer = group
     state["kind"] = "own"
     out = await eli_groups.handle(_body(SAM, "Eli how did I sleep last night?"),
                                   MagicMock(), client, personal, NOW)
-    assert out["status"] == "group_personal"
-    personal.assert_awaited_once_with("u-sam", SAM, "how did I sleep last night?")
-    answer.assert_not_called()
-    said = client.send_group_message.call_args.args[0]
-    assert "own thread" in said and "sleep" not in said
+    assert out["status"] == "group_answered"
+    personal.assert_not_called()
+    members = eli_groups.build_context.call_args.args[2]
+    by_phone = {m["phone_number"]: m for m in members}
+    assert by_phone[SAM]["share_health"] is True
+    assert not by_phone[ALEX].get("share_health")  # nobody else's health without their switch
 
 
 async def test_a_guest_asking_about_their_data_is_told_to_text_1to1(group):
@@ -228,13 +230,14 @@ async def test_a_sharer_gets_own_data_answered_in_the_group(group):
     personal.assert_not_called()
 
 
-async def test_writes_always_go_to_the_personal_thread(group):
+async def test_a_log_is_done_with_their_account_and_confirmed_in_the_group(group):
     state, client, personal, answer = group
     state["kind"] = "write"
-    state["members"][0]["share_health"] = True
-    await eli_groups.handle(_body(SAM, "Eli log 2 glasses of water"), MagicMock(), client, personal, NOW)
-    personal.assert_awaited_once()
+    out = await eli_groups.handle(_body(SAM, "Eli log 2 glasses of water"), MagicMock(), client, personal, NOW)
+    assert out["status"] == "group_logged"
+    personal.assert_awaited_once_with("u-sam", SAM, "log 2 glasses of water")
     answer.assert_not_called()
+    assert client.send_group_message.call_args.args[0] == "Logged 2 glasses of water. 1.5 L today."
 
 
 async def test_sharing_is_switched_by_the_member_in_the_group(group):
