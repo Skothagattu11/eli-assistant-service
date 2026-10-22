@@ -605,11 +605,12 @@ def context_block(group: Dict[str, Any], group_members: List[Dict[str, Any]],
             for uid, p in c["people"].items():
                 who = names.get(uid) or "a member"
                 done = p.get("done")
-                s = "done today" if done else "not yet today" if done is False else "in it"
+                s = ("today's goal met" if done else "today's goal not met yet" if done is False
+                     else "in it")
                 if p.get("days") is not None:
-                    s += f", {p['days']} days counted"
+                    s += f", {p['days']} days counted so far"
                 if p.get("rank"):
-                    s += f", rank {p['rank']}" + (f" of {p['of']}" if p.get("of") else "")
+                    s += f", overall rank {p['rank']}" + (f" of {p['of']}" if p.get("of") else "")
                 bits.append(f"{who}: {s}")
             about = f" ({c['about']})" if c.get("about") else ""
             lines.append(f"- {c['title']}{about}: " + "; ".join(bits))
@@ -634,10 +635,16 @@ Rules:
   everyone here. Health data (goals, plan, sleep, recovery, HRV, steps, strain) is
   known ONLY for people under "Shared by choice"; for anyone else, never state or
   guess it - say they can share it with "Eli, share my stats here".
+- Say only what the facts say. "Today's goal not met yet" does NOT mean they logged
+  nothing or are at zero - it means the day isn't done. Overall rank is the standing
+  across the whole challenge, not today. If a fact you need isn't there, say so.
 - Compare and celebrate kindly; never shame someone for being behind or not done.
-- Concrete ideas beat generic advice: tie suggestions to what you can see (who is
-  close to done, whose recovery is low, a challenge they share).
-- No medical diagnoses. Use people's names as given. Never mention phone numbers.
+- Ideas should be healthy, specific and doable together: a walk, a workout, a meal
+  they cook, getting outside, an early night. Tie them to what you can see (a shared
+  challenge, someone's low recovery or short sleep). No sugary drinks, alcohol or
+  junk food as suggestions.
+- Talk like a friend in the thread: use a name only when it helps say who you mean,
+  not at the end of every reply. No medical diagnoses. Never mention phone numbers.
 - If the message isn't really for you, a short friendly line is enough."""
 
 
@@ -794,7 +801,7 @@ async def handle(body: Dict[str, Any], db: Any, client: Any,
             .eq("group_id", group["id"]).eq("phone_number", sender).execute()
         me["share_health"] = share
         await _say(db, client, group, sb_id,
-                   f"Done, {sender_name}. I'll use your goals and today's health in this group."
+                   f"Done, {sender_name}. I'll use your goals and health (today and this week) in this group."
                    if share else
                    f"Done, {sender_name}. Your health stays in our own thread from now on.")
         return {"status": "group_sharing_on" if share else "group_sharing_off"}

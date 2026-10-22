@@ -249,7 +249,8 @@ def test_health_shows_only_for_sharers():
                                      {"u-sam": "sleep 7.2h; recovery 64%"})
     assert "sam: sleep 7.2h" in block
     assert "Not sharing their health here: alex" in block
-    assert "sam: done today, 9 days counted, rank 1 of 2" in block
+    assert "sam: today's goal met, 9 days counted so far, overall rank 1 of 2" in block
+    assert "alex: today's goal not met yet" in block
     assert "Home Team: sam, alex" in block
 
 
