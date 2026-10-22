@@ -49,7 +49,7 @@ from app.crud.sessions import append_exchange
 from app.services.assistant_tools import _short_url, _vitals_token, revoke_vitals_links
 from app.services.message_dispatch import dispatch
 from app.services.sendblue_client import get_sendblue_client
-from app.services import onboarding
+from app.services import eli_groups, onboarding
 
 logger = structlog.get_logger(__name__)
 
@@ -474,13 +474,58 @@ def _first_delivery(handle: str | None) -> bool:
 
 
 async def _process_in_order(body: dict) -> None:
-    phone = (body.get("from_number") or "").strip()
-    lock = _PHONE_LOCKS.setdefault(phone, asyncio.Lock())
+    # A group's messages are ordered per group, not per sender: two people
+    # talking at once must not get Eli's answers crossed.
+    group_id = (body.get("group_id") or "").strip()
+    key = f"group:{group_id}" if group_id else (body.get("from_number") or "").strip()
+    lock = _PHONE_LOCKS.setdefault(key, asyncio.Lock())
     async with lock:
         try:
-            await process_inbound(body)
+            if group_id:
+                await process_group(body)
+            else:
+                await process_inbound(body)
         except Exception as exc:  # noqa: BLE001
             logger.error("sendblue.process_failed", error=str(exc)[:200])
+
+
+async def process_group(body: dict) -> dict:
+    """A message in an iMessage group Eli's number is in (eli_groups.py).
+
+    Before groups existed every group message was treated as 1:1 from its
+    sender: answered privately, and a stranger in the group was walked through
+    onboarding. With the feature off they are now ignored instead.
+    """
+    if not getattr(settings, "ELI_GROUPS_ENABLED", False):
+        logger.info("sendblue.group_ignored")
+        return {"status": "group_ignored"}
+
+    from_number = (body.get("from_number") or "").strip()
+    if not from_number:
+        return {"status": "no_sender"}
+    db = get_supabase()
+
+    # A carrier-level opt-out is about the number, wherever it was typed.
+    if body.get("opted_out"):
+        act = _get_activation_by_phone(from_number, db)
+        if act:
+            deactivate_user(act["user_id"], db)
+            await revoke_vitals_links(act["user_id"])
+        return {"status": "opted_out"}
+
+    client = get_sendblue_client()
+
+    async def _personal(user_id: str, phone: str, text: str) -> None:
+        async def _send(_conversation_id: str, msg: str) -> None:
+            for part in split_links(msg):
+                await client.send_message(phone, part)
+
+        await dispatch(user_id=user_id, text=text, conversation_id=phone, db=db,
+                       send_fn=_send, is_test=False, can_write=True)
+
+    out = await eli_groups.handle(body, db, client, _personal)
+    logger.info("sendblue.group_handled", status=out.get("status"))
+    return out
 
 
 @router.post("/webhooks/sendblue/inbound")
@@ -533,6 +578,16 @@ async def process_inbound(body: dict) -> dict:
 
     db = get_supabase()
     activation = _get_activation_by_phone(from_number, db)
+
+    # "JOIN K7Q2XA": an invitation to an Eli group chat, from anyone - a guest
+    # with no account included. Texting it is their consent to the group.
+    code = eli_groups.parse_join(text) if getattr(settings, "ELI_GROUPS_ENABLED", False) else None
+    if code:
+        client = get_sendblue_client()
+        msg = await eli_groups.join(db, client, from_number, code)
+        await client.send_message(from_number, msg)
+        logger.info("sendblue.group_join")
+        return {"status": "group_join"}
 
     if not activation:
         # A number we do not know. It used to be checked for a pairing code
