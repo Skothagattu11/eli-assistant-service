@@ -5,6 +5,7 @@
     GET  /api/eli/conversations                 the member's recent Eli chats
     GET  /api/eli/conversations/{id}            one chat with its messages
     GET  /api/eli/usage                         questions used today and the limit
+    POST /api/eli/chat-reply                    Eli in a challenge/club/group chat or DM
 
 Members only (a bearer token); the subject is always the caller. Every model
 call needs AI consent (user_profiles.ai_consent = 'granted', the same switch
@@ -146,6 +147,24 @@ def _remember_later(conv: Dict[str, Any], history: List[Dict[str, str]]) -> None
     task = asyncio.create_task(_remember(conv, list(history)))
     _pending.add(task)
     task.add_done_callback(_pending.discard)
+
+
+class ChatReplyBody(BaseModel):
+    conversation_id: str = Field(..., max_length=64)
+    message_id: str = Field(..., max_length=64)
+
+
+@router.post("/chat-reply")
+async def chat_reply(body: ChatReplyBody, user_id: str = Depends(_member)):
+    """Eli in the app's own chats (eli_chats.py). Called by the app right after
+    the member sends a message; Eli answers when tagged or added, else nothing.
+    Everything is decided from the database - the app only names the message."""
+    from app.services import eli_chats  # noqa: PLC0415
+
+    out = await eli_chats.reply(get_supabase(), user_id, body.conversation_id, body.message_id)
+    if out.get("status") == "not_in_chat":
+        raise HTTPException(status_code=403, detail="Not in this chat")
+    return out
 
 
 @router.get("/usage")

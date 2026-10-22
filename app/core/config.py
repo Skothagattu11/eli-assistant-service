@@ -33,6 +33,23 @@ class Settings(BaseSettings):
     SENDBLUE_WEBHOOK_SECRET: str = ""     # shared secret on the inbound webhook
     SENDBLUE_STATUS_CALLBACK: str = ""    # absolute URL for delivery receipts
 
+    # Eli group chats (eli_groups.py). Off: a message from any iMessage group is
+    # ignored, which is also the safe answer to someone adding Eli's number to a
+    # group before the feature is on.
+    ELI_GROUPS_ENABLED: bool = False
+    # On: Eli starts the iMessage group itself when the first invitee joins
+    # (/api/send-group-message - needs the Sendblue plan that can create groups).
+    # Off: the owner starts it in Messages with Eli's number and Eli adopts it.
+    SENDBLUE_GROUP_CREATE: bool = False
+    # Fair-use ceiling on Eli's replies per group per day. Plus is "unlimited";
+    # this only stops a runaway thread.
+    ELI_GROUP_DAILY: int = 200
+
+    # Sent as X-Service-Token to hos-notification-system (its CC-03 check). Its
+    # API_AUTH_MODE is 'report' today, so calls without it still land; set this
+    # before that service moves to 'enforce'.
+    NOTIFICATION_SERVICE_TOKEN: str = ""
+
     PERSONALIZATION_API_URL: str = "http://localhost:8002"
     PERSONALIZATION_SERVICE_KEY: str = ""   # Must match SERVICE_API_KEY on personalization API
 

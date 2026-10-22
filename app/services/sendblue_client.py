@@ -168,6 +168,58 @@ class SendblueClient:
         except Exception as exc:  # noqa: BLE001
             logger.debug("sendblue.typing_failed", error=str(exc))
 
+    # ── groups ────────────────────────────────────────────────────────────────
+    #
+    # Sendblue groups API (beta): https://docs.sendblue.com/getting-started/groups
+    # A group is addressed by the `group_id` Sendblue returns; that id is the only
+    # thing that ties an inbound group message back to our eli_groups row.
+
+    async def send_group_message(self, text: str, group_id: str = "",
+                                 numbers: list[str] | None = None) -> dict:
+        """Send into a group. `numbers` (without our own line) creates one when
+        there is no `group_id` yet - the response carries the new group_id."""
+        payload: dict = {"content": to_plain(text)}
+        if group_id:
+            payload["group_id"] = group_id
+        else:
+            nums = [n for n in (numbers or []) if _E164.match(n or "")]
+            if len(nums) < 2:
+                logger.error("sendblue.group_too_small", count=len(nums))
+                return {}
+            payload["numbers"] = nums
+        if self._from:
+            payload["from_number"] = self._from
+        if getattr(settings, "SENDBLUE_STATUS_CALLBACK", ""):
+            payload["status_callback"] = settings.SENDBLUE_STATUS_CALLBACK
+
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            r = await client.post(f"{_BASE}/api/send-group-message",
+                                  headers=_auth_header(), json=payload)
+            if r.status_code >= 300:
+                logger.warning("sendblue.group_send_failed", status=r.status_code, body=r.text[:200])
+                return {}
+            return r.json() if r.content else {}
+
+    async def add_to_group(self, group_id: str, number: str) -> bool:
+        """Add someone to an existing iMessage group. False when Sendblue
+        refuses - most often because the number has no iMessage."""
+        if not group_id or not _E164.match(number or ""):
+            return False
+        payload = {"group_id": group_id, "modify_type": "add_recipient", "number": number}
+        if self._from:
+            payload["from_number"] = self._from
+        try:
+            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                r = await client.post(f"{_BASE}/api/modify-group",
+                                      headers=_auth_header(), json=payload)
+            if r.status_code >= 300:
+                logger.warning("sendblue.group_add_failed", status=r.status_code, body=r.text[:200])
+                return False
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("sendblue.group_add_error", error=str(exc)[:160])
+            return False
+
     # ── conversation ──────────────────────────────────────────────────────────
 
     async def get_or_create_conversation(self, external_id: str, display_name: str = "") -> str:

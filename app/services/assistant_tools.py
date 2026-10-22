@@ -1020,12 +1020,16 @@ async def _readiness_window(user_id: str, days: int) -> Optional[Dict[str, Any]]
     One endpoint for every trend question, which is why the trend tools are cheap
     to add. `days` is clamped by the API to 7-30.
     """
-    data = await _api_get(f"/api/v1/ow/readiness/{user_id}/{date.today().isoformat()}",
-                          {"days": days})
-    if isinstance(data, dict) and not data.get("error"):
-        return data
-    logger.warning("assistant.readiness_window_failed",
-                   error=str((data or {}).get("error"))[:120])
+    # Once more on failure: a cold or busy personalization API occasionally
+    # drops one call, and the answer that follows a failure is "I can't load
+    # that" - worse than the second or two a retry costs.
+    for attempt in (1, 2):
+        data = await _api_get(f"/api/v1/ow/readiness/{user_id}/{date.today().isoformat()}",
+                              {"days": days})
+        if isinstance(data, dict) and not data.get("error"):
+            return data
+        logger.warning("assistant.readiness_window_failed", attempt=attempt,
+                       error=str((data or {}).get("error"))[:120])
     return None
 
 
@@ -1256,7 +1260,12 @@ async def execute(
         days = max(7, min(int(args.get("days") or 30), 30))
         payload = await _readiness_window(user_id, days)
         if payload is None:
-            return {"error": "could not read their history just now"}
+            # Worded so it cannot be read as "they have no data": on 2026-10-22 a
+            # dropped call became "I don't have any sleep data for you this week"
+            # to a member with five nights logged.
+            return {"error": "their history did not load just now - a temporary fault, NOT "
+                             "missing data. Say you couldn't load it and to ask again in a "
+                             "minute; never say they have no readings."}
         if name == "get_trends":
             return trends.summarise(payload, days, only=(args.get("metric") or None))
         return trends.correlate(payload, args.get("metric_a") or "",
