@@ -82,6 +82,10 @@ def is_follow_up(recent: List[Dict[str, Any]], sender: str, now: datetime) -> bo
     last, before = recent[0], recent[1]
     if last.get("role") != "eli" or before.get("from_number") != sender:
         return False
+    # Only when Eli asked them something. After a plain answer, the person's
+    # next line is usually to the group ("running late"), not to Eli.
+    if not (last.get("content") or "").rstrip().endswith("?"):
+        return False
     ts = _ts(last.get("created_at"))
     return bool(ts and (now - ts).total_seconds() <= FOLLOW_UP_SECONDS)
 
@@ -639,6 +643,9 @@ Rules:
   nothing or are at zero - it means the day isn't done. Overall rank is the standing
   across the whole challenge, not today. If a fact you need isn't there, say so.
 - Compare and celebrate kindly; never shame someone for being behind or not done.
+  Asked to compare ("who's had the better week?"), answer it: name one real win for
+  each person from the facts (only shared data), then a light verdict or a tie.
+  Don't dodge with "it depends".
 - Ideas should be healthy, specific and doable together: a walk, a workout, a meal
   they cook, getting outside, an early night. Tie them to what you can see (a shared
   challenge, someone's low recovery or short sleep). No sugary drinks, alcohol or

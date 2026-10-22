@@ -43,13 +43,16 @@ def test_strip_name():
 
 def test_follow_up_only_for_the_person_eli_just_answered():
     hist = [
-        {"role": "eli", "content": "Try a walk.", "created_at": (NOW - timedelta(seconds=40)).isoformat()},
+        {"role": "eli", "content": "Want a walk or a stretch?", "created_at": (NOW - timedelta(seconds=40)).isoformat()},
         {"role": "member", "from_number": SAM, "content": "Eli ideas?",
          "created_at": (NOW - timedelta(seconds=60)).isoformat()},
     ]
     assert eli_groups.is_follow_up(hist, SAM, NOW) is True
     assert eli_groups.is_follow_up(hist, ALEX, NOW) is False
     assert eli_groups.is_follow_up(hist, SAM, NOW + timedelta(minutes=10)) is False
+    # A plain answer is not an invitation: "running late" after it is for the group.
+    hist[0]["content"] = "Answered you in our own thread, sam."
+    assert eli_groups.is_follow_up(hist, SAM, NOW) is False
 
 
 def test_context_never_carries_phone_numbers():

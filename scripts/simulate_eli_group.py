@@ -137,7 +137,16 @@ async def main() -> None:
     names = eli_groups.names_for(db, users)
     label = {SIM_PHONES[i]: f"{letters[i]} ({names.get(users[i], users[i][:8])})" for i in range(len(users))}
     print("members: " + ", ".join(label.values()))
-    print(f"sharing health: {', '.join(sorted(sharers)) or 'nobody'}   mode: {'LIVE (Gemini)' if args.live else 'offline'}")
+
+    # What the database says, not what was asked: a run must never start with
+    # someone's health visible to the group that --share did not put there.
+    actual = {letters[SIM_PHONES.index(m["phone_number"])]
+              for m in eli_groups.members(db, existing["id"])
+              if m.get("share_health") and m["phone_number"] in SIM_PHONES[: len(users)]}
+    if actual != sharers:
+        sys.exit(f"sharing in the database is {sorted(actual)}, expected {sorted(sharers)} - not starting")
+    print(f"sharing health (from the database): {', '.join(sorted(actual)) or 'nobody'}   "
+          f"mode: {'LIVE (Gemini)' if args.live else 'offline'}")
 
     # Stand-in numbers resolve to these accounts only inside this script.
     real_activation = eli_groups.activation_for
