@@ -193,7 +193,12 @@ async def main() -> None:
     print('type "a: Eli ..." / "b: ..." , /context, /quit')
     loop = asyncio.get_running_loop()
     while True:
-        line = (await loop.run_in_executor(None, input, "> ")).strip()
+        try:
+            line = (await loop.run_in_executor(None, input, "> ")).strip()
+        except EOFError:
+            # No terminal on stdin (e.g. a `!` command in Claude Code): use --say.
+            print('\nno interactive input here - pass lines with --say "a: ..." instead')
+            break
         if line in ("/quit", "/q", "exit"):
             break
         if line == "/context":
