@@ -532,14 +532,19 @@ def week_line(summary: Dict[str, Any]) -> Optional[str]:
     if r.get("average") is not None:
         bits.append(f"readiness avg {r['average']:.0f} ({r['days_with_data']}/{r['days_asked']} days"
                     + (f", {r['direction']}" if r.get("direction") else "") + ")")
+    missing = []
     for m in summary.get("metrics") or []:
         if m.get("no_data") or not m.get("average_text"):
+            missing.append(str(m.get("label") or m.get("metric") or "?"))
             continue
         label = "" if str(m["label"]).split()[-1] in str(m["average_text"]) else f"{m['label']} "
         s = f"{label}avg {m['average_text']} ({m['days_with_data']}/{m['days_asked']} days"
         if m.get("vs_usual") in ("above", "below"):
             s += f", {m['vs_usual']} their usual {m.get('their_usual')}"
         bits.append(s + ")")
+    if missing:
+        # Said outright, so a gap reads as "not recorded", never as "not shared".
+        bits.append("no readings this week for " + ", ".join(missing))
     return "; ".join(bits) or None
 
 
@@ -639,6 +644,8 @@ Rules:
   everyone here. Health data (goals, plan, sleep, recovery, HRV, steps, strain) is
   known ONLY for people under "Shared by choice"; for anyone else, never state or
   guess it - say they can share it with "Eli, share my stats here".
+- For someone under "Shared by choice", a number that isn't there was not
+  recorded: say so ("no sleep logged this week") and never ask them to share again.
 - Say only what the facts say. "Today's goal not met yet" does NOT mean they logged
   nothing or are at zero - it means the day isn't done. Overall rank is the standing
   across the whole challenge, not today. If a fact you need isn't there, say so.
@@ -669,11 +676,21 @@ Reply with JSON only: {"kind": "write"} or {"kind": "own"} or {"kind": "group"}.
 
 async def route(text: str) -> str:
     from app.services.gemini_client import FLASH_LITE, extract_json, get_client, make_config  # noqa: PLC0415
+    import asyncio  # noqa: PLC0415
+
+    config = make_config(system_instruction=ROUTER, json_mode=True,
+                         temperature=0.0, max_tokens=40, thinking_budget=0)
     try:
-        resp = await get_client().aio.models.generate_content(
-            model=FLASH_LITE, contents=text,
-            config=make_config(system_instruction=ROUTER, json_mode=True,
-                               temperature=0.0, max_tokens=40, thinking_budget=0))
+        try:
+            resp = await get_client().aio.models.generate_content(
+                model=FLASH_LITE, contents=text, config=config)
+        except Exception as exc:  # noqa: BLE001
+            # Vertex 429s under load; one retry clears most, as in assistant._generate.
+            if "429" not in str(exc) and "RESOURCE_EXHAUSTED" not in str(exc):
+                raise
+            await asyncio.sleep(2.0)
+            resp = await get_client().aio.models.generate_content(
+                model=FLASH_LITE, contents=text, config=config)
         kind = str((extract_json(resp.text or "") or {}).get("kind") or "")
         return kind if kind in ("write", "own", "group") else "own"
     except Exception as exc:  # noqa: BLE001

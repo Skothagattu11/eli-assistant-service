@@ -386,4 +386,4 @@ def test_week_line_carries_coverage_and_usual():
                    {"label": "HRV", "no_data": True, "days_with_data": 0, "days_asked": 7}]}
     assert eli_groups.week_line(summary) == (
         "readiness avg 68 (7/7 days, flat); sleep avg 8h 34m (5/7 days, above their usual 7h 43m); "
-        "avg 8,017 steps (7/7 days)")
+        "avg 8,017 steps (7/7 days); no readings this week for HRV")
