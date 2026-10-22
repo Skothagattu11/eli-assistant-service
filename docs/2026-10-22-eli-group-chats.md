@@ -154,6 +154,13 @@ health only for someone with `conversation_participants.eli_share_health` on: th
 asker's own Eli chat (a new `eli_conversations` row, surface hub). The chat only sees
 "Answered you in your Eli chat".
 
-**Not done:** no push for Eli's replies. The DB trigger `notify_new_message` does
-nothing, and chat pushes are sent from the sender's phone. People see Eli's reply
-live in an open chat, or the next time they open it.
+**Push:** an answer Eli posts in the chat pushes everyone in it except Eli
+and the asker (who is watching "Eli is thinking"). It skips muted people and
+`notification_preference = 'none'`; with `'mentions'`, a person only gets a push
+when the answer names them. At most one push per person per chat per minute. It
+uses the endpoint the app uses, `POST /api/v1/events/social/message` on
+hos-notification-system, with title "Eli in <chat name>", and sends
+`X-Service-Token` when `NOTIFICATION_SERVICE_TOKEN` is set (that service's CC-03
+is in report mode, so set the token before it moves to enforce). Private answers
+and sharing switches push nobody. Verified 2026-10-22: the endpoint answered
+200 and returned "undelivered" for an account with no OneSignal device.

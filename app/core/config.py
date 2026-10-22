@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     # this only stops a runaway thread.
     ELI_GROUP_DAILY: int = 200
 
+    # Sent as X-Service-Token to hos-notification-system (its CC-03 check). Its
+    # API_AUTH_MODE is 'report' today, so calls without it still land; set this
+    # before that service moves to 'enforce'.
+    NOTIFICATION_SERVICE_TOKEN: str = ""
+
     PERSONALIZATION_API_URL: str = "http://localhost:8002"
     PERSONALIZATION_SERVICE_KEY: str = ""   # Must match SERVICE_API_KEY on personalization API
 

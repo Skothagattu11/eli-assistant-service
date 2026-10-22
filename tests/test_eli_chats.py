@@ -13,6 +13,7 @@ from app.services import eli_chats, eli_groups, eli_scan
 
 NOW = datetime(2026, 10, 22, 18, 0, tzinfo=timezone.utc)
 ELI = eli_chats.ELI_USER_ID
+REAL_PUSH = eli_chats.push_reply  # the autouse fixture stubs it; one test needs the real one
 SAM, ALEX = "u-sam", "u-alex"
 
 
@@ -133,6 +134,8 @@ def env(monkeypatch):
     monkeypatch.setattr(eli_scan, "usage_today", lambda uid: (state["used"], state["limit"], False))
     private = AsyncMock(return_value="eli-conv-1")
     monkeypatch.setattr(eli_chats, "answer_privately", private)
+    state["push"] = AsyncMock(return_value=1)
+    monkeypatch.setattr(eli_chats, "push_reply", state["push"])
     return state, answer, private
 
 
@@ -293,3 +296,63 @@ async def test_sharing_is_switched_from_the_chat(env):
     out = await eli_chats.reply(db, ALEX, "c1", _send(db, ALEX, "@Eli share my stats here"), NOW)
     assert out["status"] == "sharing_on"
     assert db.tables["conversation_participants"][1]["eli_share_health"] is True
+
+
+# ── push ─────────────────────────────────────────────────────────────────────
+
+async def test_an_answer_pushes_the_others_not_the_asker(env):
+    state, *_ = env
+    db = _db()
+    await eli_chats.reply(db, ALEX, "c1", _send(db, ALEX, "@Eli ideas?"), NOW)
+    conv, recipients, text, _now = state["push"].call_args.args
+    assert conv["id"] == "c1" and recipients == [SAM]
+    assert text == "Try a walk together tonight."
+
+
+async def test_private_answers_and_sharing_switches_push_nobody(env):
+    state, *_ = env
+    state["kind"] = "own"
+    db = _db()
+    await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli how did I sleep?"), NOW)
+    await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli share my stats here"), NOW)
+    state["push"].assert_not_called()
+
+
+def test_push_recipients_respect_mute_and_preference():
+    parts = [
+        {"user_id": SAM}, {"user_id": ALEX}, {"user_id": ELI},
+        {"user_id": "u-muted", "is_muted": True},
+        {"user_id": "u-none", "notification_preference": "none"},
+        {"user_id": "u-ment", "notification_preference": "mentions"},
+        {"user_id": "u-ment2", "notification_preference": "mentions"},
+    ]
+    names = {"u-ment": "maya", "u-ment2": "jordan"}
+    got = eli_chats.push_recipients(parts, ALEX, "Maya is ahead today.", names, NOW)
+    assert got == [SAM, "u-ment"]
+
+
+async def test_push_reply_sends_once_a_minute_with_the_service_token(monkeypatch):
+    calls = []
+
+    class _C:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, url, headers=None, json=None):
+            calls.append((url, headers, json))
+            return SimpleNamespace(status_code=200)
+
+    import httpx
+    monkeypatch.setattr(httpx, "AsyncClient", _C)
+    monkeypatch.setattr(eli_chats, "_last_push", {})
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "NOTIFICATION_SERVICE_TOKEN", "tok")
+    conv = {"id": "c1", "name": "Water"}
+    assert await REAL_PUSH(conv, [SAM], "hi", NOW) == 1
+    assert await REAL_PUSH(conv, [SAM], "again", NOW + timedelta(seconds=20)) == 0
+    assert await REAL_PUSH(conv, [SAM], "later", NOW + timedelta(seconds=90)) == 1
+    url, headers, body = calls[0]
+    assert url.endswith("/api/v1/events/social/message")
+    assert headers == {"X-Service-Token": "tok"}
+    assert body == {"user_id": SAM, "sender_id": ELI, "sender_name": "Eli in Water",
+                    "conversation_id": "c1", "message_preview": "hi"}

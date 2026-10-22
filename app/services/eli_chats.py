@@ -154,6 +154,63 @@ def _post(db: Any, conversation_id: str, content: str, reply_to: str, asked_by: 
     return (row or {}).get("id")
 
 
+#: One push per person per chat per minute - the app's own message debounce.
+PUSH_EVERY = timedelta(seconds=60)
+_last_push: Dict[tuple, datetime] = {}
+
+
+def push_recipients(parts: List[Dict[str, Any]], asker: str, reply_text: str,
+                    names: Dict[str, str], now: datetime) -> List[str]:
+    """Who hears about Eli's answer: everyone in the chat but Eli and the asker
+    (who is watching 'Eli is thinking'), not muted, not 'none', and for
+    'mentions' only when the answer names them; at most once a minute each."""
+    out = []
+    low = (reply_text or "").lower()
+    for p in parts:
+        uid = str(p["user_id"])
+        if uid in (ELI_USER_ID, asker) or p.get("is_muted"):
+            continue
+        pref = p.get("notification_preference") or "all"
+        if pref == "none":
+            continue
+        if pref == "mentions" and not (names.get(uid) and names[uid].lower() in low):
+            continue
+        out.append(uid)
+    return out
+
+
+async def push_reply(conversation: Dict[str, Any], recipients: List[str], text: str,
+                     now: Optional[datetime] = None) -> int:
+    """Same endpoint and shape the app uses after a member's message
+    (PushNotificationSchedulerService.triggerNewMessage); the database sends no
+    chat pushes itself (notify_new_message is a no-op)."""
+    import httpx  # noqa: PLC0415
+
+    from app.core.config import settings  # noqa: PLC0415
+
+    now = now or datetime.now(timezone.utc)
+    title = "Eli" + (f" in {conversation['name']}" if conversation.get("name") else "")
+    headers = {"X-Service-Token": settings.NOTIFICATION_SERVICE_TOKEN} \
+        if getattr(settings, "NOTIFICATION_SERVICE_TOKEN", "") else {}
+    sent = 0
+    for uid in recipients:
+        key = (conversation["id"], uid)
+        last = _last_push.get(key)
+        if last and now - last < PUSH_EVERY:
+            continue
+        _last_push[key] = now
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as c:
+                r = await c.post(f"{settings.NOTIFICATION_API_URL.rstrip('/')}/api/v1/events/social/message",
+                                 headers=headers,
+                                 json={"user_id": uid, "sender_id": ELI_USER_ID, "sender_name": title,
+                                       "conversation_id": conversation["id"], "message_preview": text})
+            sent += r.status_code == 200
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("eli_chats.push_failed", error=str(exc)[:140])
+    return sent
+
+
 async def reply(db: Any, user_id: str, conversation_id: str, message_id: str,
                 now: Optional[datetime] = None) -> Dict[str, Any]:
     """One message the app just sent. Returns {status, ...}; only 'answered'
@@ -182,7 +239,8 @@ async def reply(db: Any, user_id: str, conversation_id: str, message_id: str,
     if conv.get("request_status") == "pending":
         return {"status": "request_pending"}
 
-    parts = (db.table("conversation_participants").select("user_id, eli_share_health, left_at")
+    parts = (db.table("conversation_participants")
+             .select("user_id, eli_share_health, left_at, is_muted, notification_preference")
              .eq("conversation_id", conversation_id).is_("left_at", "null").execute().data or [])
     me = next((p for p in parts if str(p["user_id"]) == user_id), None)
     if not me:
@@ -243,4 +301,5 @@ async def reply(db: Any, user_id: str, conversation_id: str, message_id: str,
     if not answer:
         return {"status": "no_reply"}
     mid = _post(db, conversation_id, answer, message_id, user_id, mode)
-    return {"status": "answered", "message_id": mid}
+    pushed = await push_reply(conv, push_recipients(parts, user_id, answer, names, now), answer, now)
+    return {"status": "answered", "message_id": mid, "pushed": pushed}
