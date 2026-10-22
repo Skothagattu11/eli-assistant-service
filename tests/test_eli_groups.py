@@ -203,6 +203,22 @@ async def test_router_failure_counts_as_own(monkeypatch):
     assert await eli_groups.route("who is ahead?") == "own"
 
 
+async def test_a_challenge_chat_tells_the_router_standings_are_shared(monkeypatch):
+    seen = []
+
+    class _Models:
+        async def generate_content(self, model, contents, config):
+            seen.append(config.system_instruction)
+            return MagicMock(text='{"kind": "group"}')
+
+    client = MagicMock()
+    client.aio.models = _Models()
+    monkeypatch.setattr("app.services.gemini_client.get_client", lambda: client)
+    assert await eli_groups.route("what's my status?", "challenge") == "group"
+    assert await eli_groups.route("what's my status?") == "group"
+    assert "IN THIS CHALLENGE" in seen[0] and "IN THIS CHALLENGE" not in seen[1]
+
+
 async def test_a_sharer_gets_own_data_answered_in_the_group(group):
     state, client, personal, answer = group
     state["kind"] = "own"

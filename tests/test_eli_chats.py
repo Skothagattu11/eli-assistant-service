@@ -31,7 +31,9 @@ class _Q:
     def _field(self, row, key):
         if "->>" in key:
             col, sub = key.split("->>")
-            return str(((row.get(col) or {}).get(sub)))
+            v = (row.get(col) or {}).get(sub)
+            # ->> renders JSON: true/false, not Python's True/False
+            return ("true" if v else "false") if isinstance(v, bool) else str(v)
         return row.get(key)
 
     def eq(self, k, v):
@@ -126,7 +128,7 @@ def env(monkeypatch):
     state = {"kind": "group", "plus": True, "used": 0, "limit": 10, "consent": True}
     monkeypatch.setattr(eli_groups, "plus_active", lambda db, uid: state["plus"] and uid is not None)
     monkeypatch.setattr(eli_groups, "names_for", lambda db, ids: {SAM: "sam", ALEX: "alex"})
-    monkeypatch.setattr(eli_groups, "route", AsyncMock(side_effect=lambda q: state["kind"]))
+    monkeypatch.setattr(eli_groups, "route", AsyncMock(side_effect=lambda q, chat_kind=None: state["kind"]))
     monkeypatch.setattr(eli_groups, "build_context", AsyncMock(return_value="CONTEXT"))
     answer = AsyncMock(return_value="Try a walk together tonight.")
     monkeypatch.setattr(eli_groups, "group_answer", answer)
@@ -271,7 +273,31 @@ async def test_own_data_without_sharing_is_answered_in_their_eli_chat(env):
     assert out["status"] == "private"
     private.assert_awaited_once_with(SAM, "how did I sleep?")
     answer.assert_not_called()
-    assert "your Eli chat" in _eli_said(db)[0] and "sleep" not in _eli_said(db)[0]
+    note = _eli_said(db)[0]
+    assert "privately" in note and "sleep" not in note and "share my stats here" in note
+    eli = [m for m in db.tables["direct_messages"] if m["sender_id"] == ELI][0]
+    # the app turns the note into a tap into that private answer
+    assert eli["attachment_metadata"]["eli_conversation_id"] == "eli-conv-1"
+    assert eli["attachment_metadata"]["private"] is True
+
+
+async def test_a_second_redirect_soon_after_is_short(env):
+    state, answer, private = env
+    state["kind"] = "own"
+    db = _db()
+    await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli how did I sleep?"), NOW)
+    out = await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli and my weight?"), NOW)
+    assert out["status"] == "private"
+    first, second = _eli_said(db)
+    assert "share my stats here" in first
+    assert "again" in second and "share my stats here" not in second
+
+
+async def test_the_router_knows_a_challenges_chat(env):
+    state, answer, private = env
+    db = _db()  # goal_id g1: a challenge's chat
+    await eli_chats.reply(db, SAM, "c1", _send(db, SAM, "@Eli what's my status?"), NOW)
+    assert eli_groups.route.call_args.args == ("what's my status?", "challenge")
 
 
 async def test_own_data_with_sharing_is_answered_in_the_chat(env):

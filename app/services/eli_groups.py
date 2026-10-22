@@ -673,12 +673,26 @@ ROUTER = """Classify one message sent to a health assistant in a group chat.
 
 Reply with JSON only: {"kind": "write"} or {"kind": "own"} or {"kind": "group"}."""
 
+#: Added to ROUTER in a chat that belongs to one challenge. Everyone in it already
+#: sees each other's standing there, so "my status" means that, not health data.
+ROUTER_CHALLENGE = """
 
-async def route(text: str) -> str:
+This chat belongs to one challenge, and everyone in it already sees each other's
+standing in it. A question about the sender's standing, status, rank, place, score,
+streak, days done or what's left IN THIS CHALLENGE ("what's my status", "how am I
+doing", "where do I stand", "am I winning") is "group". It is "own" only when it asks
+for personal health or logs (sleep, recovery, weight, meals, heart rate) or their
+plan outside this challenge."""
+
+
+async def route(text: str, chat_kind: Optional[str] = None) -> str:
+    """write / own / group. [chat_kind] 'challenge' tells the router the chat is
+    one challenge's, where the sender's standing in it is shared, not private."""
     from app.services.gemini_client import FLASH_LITE, extract_json, get_client, make_config  # noqa: PLC0415
     import asyncio  # noqa: PLC0415
 
-    config = make_config(system_instruction=ROUTER, json_mode=True,
+    system = ROUTER + (ROUTER_CHALLENGE if chat_kind == "challenge" else "")
+    config = make_config(system_instruction=system, json_mode=True,
                          temperature=0.0, max_tokens=40, thinking_budget=0)
     try:
         try:

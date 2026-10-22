@@ -90,6 +90,36 @@ def _kind_label(conv: Dict[str, Any]) -> str:
     return "two-person" if conv.get("type") == "direct" else "group"
 
 
+#: A second redirect for the same person this soon gets the short note: the
+#: "share my stats" hint once is help, twice in a row reads like a broken bot.
+REDIRECT_QUIET = timedelta(minutes=30)
+
+
+def recently_redirected(db: Any, conversation_id: str, user_id: str, now: datetime) -> bool:
+    try:
+        rows = (db.table("direct_messages").select("id")
+                .eq("conversation_id", conversation_id).eq("sender_id", ELI_USER_ID)
+                .eq("attachment_metadata->>asked_by", user_id)
+                .eq("attachment_metadata->>private", "true")
+                .gte("created_at", (now - REDIRECT_QUIET).isoformat())
+                .limit(1).execute().data)
+        return bool(rows)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("eli_chats.redirect_lookup_failed", error=str(exc)[:160])
+        return False
+
+
+def private_note(sender_name: str, kind: str, repeat: bool) -> str:
+    """What the chat sees when Eli answers someone in their own Eli chat. The app
+    makes it a tap into that answer (attachment_metadata.eli_conversation_id)."""
+    if repeat:
+        return f"Answered you privately again, {sender_name}. Tap to open it."
+    say = f"Answered you privately, {sender_name}. Tap to open it."
+    if kind == "own":
+        say += ' To have your stats answered here, say "@Eli share my stats here".'
+    return say
+
+
 def tag_uses_today(db: Any, user_id: str) -> int:
     start = datetime.now(timezone.utc) - timedelta(hours=24)
     try:
@@ -281,15 +311,14 @@ async def reply(db: Any, user_id: str, conversation_id: str, message_id: str,
         mid = _post(db, conversation_id, say, message_id, user_id, mode)
         return {"status": "sharing_on" if share else "sharing_off", "message_id": mid}
 
-    kind = await eli_groups.route(question)
+    kind = await eli_groups.route(question, _kind_label(conv))
     if kind == "write" or (kind == "own" and not me.get("eli_share_health")):
         conv_id = await answer_privately(user_id, question)
         if not conv_id:
             return {"status": "no_reply"}
-        say = f"Answered you in your Eli chat, {sender_name}."
-        if kind == "own":
-            say += ' Say "@Eli share my stats here" if you want those answered in this chat.'
-        mid = _post(db, conversation_id, say, message_id, user_id, mode, {"eli_conversation_id": conv_id})
+        say = private_note(sender_name, kind, recently_redirected(db, conversation_id, user_id, now))
+        mid = _post(db, conversation_id, say, message_id, user_id, mode,
+                    {"eli_conversation_id": conv_id, "private": True})
         return {"status": "private", "message_id": mid, "eli_conversation_id": conv_id}
 
     group = {"id": conversation_id, "kind": _kind_label(conv), "name": conv.get("name"),
