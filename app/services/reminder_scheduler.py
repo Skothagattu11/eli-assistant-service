@@ -15,7 +15,7 @@ from app.crud.activations import get_active_activations, update_last_reminder_se
 from app.crud.sessions import get_session, save_session
 from app.services.context_service import ContextService, UserContext
 from app.services.gemini_client import get_client, make_config, FLASH
-from app.services import activity_checkin, challenge_moments, digest, draft_nudges, log_writer
+from app.services import ai_consent, activity_checkin, challenge_moments, digest, draft_nudges, log_writer
 from app.services.sendblue_client import get_sendblue_client
 
 logger = structlog.get_logger(__name__)
@@ -177,19 +177,22 @@ async def _build_morning_message(
         f"Be specific and motivating — not generic."
     )
 
-    try:
-        client = get_client()
-        config = make_config(system_instruction=system_prompt, temperature=0.5, max_tokens=180)
-        resp = await client.aio.models.generate_content(
-            model=FLASH,
-            contents=user_prompt,
-            config=config,
-        )
-        message = (resp.text or "").strip()
-        if message:
-            return message
-    except Exception as e:
-        logger.warning("Gemini morning message failed", user_id=ctx.user_id, error=str(e))
+    # Health data reaches the model only with an explicit yes; anyone else
+    # gets the plain fallback below (ai_consent.py: NULL is not consent here).
+    if ai_consent.granted(ctx.user_id):
+        try:
+            client = get_client()
+            config = make_config(system_instruction=system_prompt, temperature=0.5, max_tokens=180)
+            resp = await client.aio.models.generate_content(
+                model=FLASH,
+                contents=user_prompt,
+                config=config,
+            )
+            message = (resp.text or "").strip()
+            if message:
+                return message
+        except Exception as e:
+            logger.warning("Gemini morning message failed", user_id=ctx.user_id, error=str(e))
 
     # Plain fallback
     metrics = []
@@ -357,19 +360,22 @@ async def _build_evening_summary(ctx: UserContext, tasks_completed: int, tasks_t
         f"End naturally so 'How was your energy today?' can follow as a button prompt."
     )
 
-    try:
-        client = get_client()
-        config = make_config(system_instruction=system_prompt, temperature=0.4, max_tokens=120)
-        resp = await client.aio.models.generate_content(
-            model=FLASH,
-            contents=user_prompt,
-            config=config,
-        )
-        summary = (resp.text or "").strip()
-        if summary:
-            return summary
-    except Exception as e:
-        logger.warning("Gemini evening summary failed", user_id=ctx.user_id, error=str(e))
+    # Health data reaches the model only with an explicit yes; anyone else
+    # gets the plain fallback below (ai_consent.py: NULL is not consent here).
+    if ai_consent.granted(ctx.user_id):
+        try:
+            client = get_client()
+            config = make_config(system_instruction=system_prompt, temperature=0.4, max_tokens=120)
+            resp = await client.aio.models.generate_content(
+                model=FLASH,
+                contents=user_prompt,
+                config=config,
+            )
+            summary = (resp.text or "").strip()
+            if summary:
+                return summary
+        except Exception as e:
+            logger.warning("Gemini evening summary failed", user_id=ctx.user_id, error=str(e))
 
     # Plain fallback
     parts = [f"End of day · {tasks_completed}/{tasks_total} tasks complete."]

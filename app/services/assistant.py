@@ -556,24 +556,16 @@ def _links_are_real(text: str, issued: set[str]) -> bool:
 def build_memory(user_id: str, history: List[Dict[str, str]], db: Any) -> str:
     """What the member has told us before, beyond the turns replayed verbatim.
 
-    Three layers, cheapest first: the name they gave at onboarding, what they
-    asked earlier today that has scrolled out of HISTORY_WINDOW, and the
-    nightly summaries of the days before (archive_service writes those when a
-    session expires at the member's midnight). Each layer is optional — a new
-    member has none of them, and a missing layer must never cost the reply.
+    Two layers: what they asked earlier today that has scrolled out of
+    HISTORY_WINDOW, and the nightly summaries of the days before
+    (archive_service writes those when a session expires at the member's
+    midnight). Each layer is optional — a new member has none of them, and a
+    missing layer must never cost the reply.
+
+    Never their name. messaging_onboarding.display_name holds real legal names,
+    and no identifier goes to an AI provider (privacy policy; Garmin §15.10).
     """
     lines: list[str] = []
-
-    try:
-        rows = (
-            db.table("messaging_onboarding").select("display_name")
-            .eq("user_id", user_id).not_.is_("display_name", "null")
-            .limit(1).execute()
-        ).data or []
-        if rows:
-            lines.append(f"Their name: {rows[0]['display_name']}")
-    except Exception as exc:  # noqa: BLE001
-        logger.info("assistant.memory_name_failed", error=str(exc)[:120])
 
     older = (history or [])[:-HISTORY_WINDOW]
     asked = [h.get("content", "")[:120].replace("\n", " ")

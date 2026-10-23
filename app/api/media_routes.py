@@ -17,7 +17,7 @@ from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPExceptio
 from google.genai import types
 
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH
-from app.services import january_client as jan
+from app.services import ai_consent, january_client as jan
 from app.core.database import get_supabase, get_user_local_date
 from app.core.config import settings
 from app.crud.sessions import append_exchange
@@ -391,6 +391,8 @@ async def voice_meal_log(
     - History save is fire-and-forget via BackgroundTasks (saves ~150ms)
     """
     user_id = _subject(user_id, authorization)
+    # Declined in the app is honoured here too (ai_consent.py).
+    ai_consent.refuse_if_declined(user_id)
     audio_bytes = await audio.read()
     mime_type = audio.content_type or "audio/webm"
     date_str = _today(user_id)
@@ -466,6 +468,8 @@ async def photo_meal_log(
     - History save is fire-and-forget via BackgroundTasks (saves ~150ms)
     """
     user_id = _subject(user_id, authorization)
+    # Declined in the app is honoured here too (ai_consent.py).
+    ai_consent.refuse_if_declined(user_id)
     image_bytes = await image.read()
     mime_type = image.content_type or "image/jpeg"
     date_str = _today(user_id)
@@ -582,6 +586,7 @@ async def scan_ingredients(
     background_tasks: BackgroundTasks = BackgroundTasks(),
 ):
     """Scans a nutrition label or ingredient list from a photo."""
+    ai_consent.refuse_if_declined(user_id)
     image_bytes = await image.read()
     mime_type = image.content_type or "image/jpeg"
 
@@ -625,6 +630,7 @@ async def extract_label(
     ProductFacts and scores it with the same deterministic engine that scores
     Open Food Facts data, so a verdict means the same thing either way.
     """
+    ai_consent.refuse_if_declined(user_id)
     image_bytes = await image.read()
     mime_type = image.content_type or "image/jpeg"
 
@@ -759,6 +765,7 @@ async def estimate_item(
     result as an estimate so it is never presented with the authority of a
     label that was actually read.
     """
+    ai_consent.refuse_if_declined(user_id)
     image_bytes = await image.read()
     mime_type = image.content_type or "image/jpeg"
 

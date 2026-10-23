@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from app.core.database import get_supabase
 from app.crud.chat_history import archive_session
 from app.crud.sessions import redact_tokens
+from app.services import ai_consent
 from app.services.gemini_client import get_client, make_config, FLASH_LITE
 
 logger = structlog.get_logger(__name__)
@@ -27,13 +28,14 @@ _ARCHIVE_PROMPT = """You are summarising one day of chat between a member and th
 Another assistant will read this tomorrow as its memory of the member, so write
 what it needs to pick up where this left off. In 3-6 sentences cover:
 - What they logged or asked to change (foods, water, weight, classes), with numbers
-- Anything they told you about themselves: name, preferences, goals, routines,
+- Anything they told you about themselves: preferences, goals, routines,
   injuries, foods they avoid, how they like to be talked to
 - Anything left open: a question you asked that they did not answer, something
   they said they would do, an offer they accepted
 - What they seemed to need from the conversation
 
-Be specific and factual. Never include links, codes or tokens. No bullet points, no markdown."""
+Be specific and factual. Never include links, codes or tokens, and never their
+name, email, phone number, address or birthday. No bullet points, no markdown."""
 
 
 async def _summarise_transcript(history: list) -> str:
@@ -143,8 +145,11 @@ async def archive_expired_sessions() -> int:
         session_date = _session_date(s)
 
         try:
-            # Generate LLM summary; fall back to existing session_summary
-            summary = await _summarise_transcript(history)
+            # Generate LLM summary; fall back to existing session_summary.
+            # Only with an explicit AI yes: a nightly job is nobody's request,
+            # so NULL is not consent here (ai_consent.py).
+            summary = (await _summarise_transcript(history)
+                       if ai_consent.granted(user_id) else "")
             if not summary and existing_summary:
                 summary = existing_summary
 

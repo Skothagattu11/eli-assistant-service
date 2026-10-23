@@ -290,6 +290,8 @@ async def chat_message(payload: dict,
 
     if not user_id or not text:
         return {"reply": "Missing user_id or message.", "intent": "error"}
+    from app.services import ai_consent
+    ai_consent.refuse_if_declined(user_id)
 
     db = get_supabase()
 

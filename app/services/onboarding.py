@@ -77,6 +77,7 @@ import structlog
 
 from app.core.database import get_supabase, new_auth_client
 from app.crud.activations import save_activation
+from app.services import ai_consent
 
 logger = structlog.get_logger(__name__)
 
@@ -168,7 +169,7 @@ BLOCKED = (
 )
 
 
-def welcome_messages(first_name: str | None = None) -> list[str]:
+def welcome_messages(first_name: str | None = None, disclose_ai: bool = False) -> list[str]:
     """Two messages, deliberately.
 
     The first is what I can do — a wall of capability nobody asked for, which
@@ -190,6 +191,9 @@ def welcome_messages(first_name: str | None = None) -> list[str]:
 
     Coming back is said in the same breath, because "STOP" alone reads
     permanent and it is not — texting again restarts the conversation.
+
+    `disclose_ai`: signing up just set ai_consent to 'granted', so the opener
+    says what that means and how to turn it off (ai_consent.DISCLOSURE).
     """
     hello = f"You're in{', ' + first_name if first_name else ''}. Here's what I can do:"
     capabilities = (
@@ -209,9 +213,27 @@ def welcome_messages(first_name: str | None = None) -> list[str]:
         "Reply STOP any time to turn these off, and text me again whenever you "
         "want them back. If you ever need this number on a different account, "
         "just tell me the other email.\n\n"
-        "Meanwhile, what can I do for you?"
+        + (f"{ai_consent.DISCLOSURE}\n\n" if disclose_ai else "")
+        + "Meanwhile, what can I do for you?"
     )
     return [capabilities, opener]
+
+
+def _welcome(user_id: Optional[str], name: str) -> list[str]:
+    """The welcome, recording sign-up as AI consent. Only over NULL: a member
+    who said no in the app keeps their no, and is not told twice."""
+    flipped = bool(user_id) and ai_consent.set_ai_consent(
+        user_id, ai_consent.GRANTED, only_if_unset=True)
+    return welcome_messages(name, disclose_ai=flipped)
+
+
+_HELLO = re.compile(r"^You're in, [^.\n]+\.", re.M)
+
+
+def without_name(msgs: list[str]) -> list[str]:
+    """The welcome as history keeps it: "You're in." with no name, because
+    history is replayed to the model and a name is an identifier."""
+    return [_HELLO.sub("You're in.", m) for m in msgs]
 
 
 # ── names ─────────────────────────────────────────────────────────────────────
@@ -547,7 +569,7 @@ def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
             _save(phone, {"stage": "verified", "user_id": user_id, "verified_at": _now(),
                           "code_attempts": 0})
             logger.info("onboarding.verified", returning=True)
-            return welcome_messages(known), user_id
+            return _welcome(user_id, known), user_id
 
         _save(phone, {"stage": "awaiting_name", "user_id": user_id,
                       "verified_at": _now(), "code_attempts": 0})
@@ -569,7 +591,7 @@ def handle(phone: str, text: str) -> Tuple[list[str], Optional[str]]:
             # board shows, and an existing one is never touched.
             _set_nickname(user_id, name)
         _save(phone, {"display_name": name, "stage": "verified"})
-        return welcome_messages(name), None
+        return _welcome(user_id, name), None
 
     # ── an email, at any earlier stage ──
     e = _EMAIL_RE.search(text)

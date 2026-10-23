@@ -16,6 +16,7 @@ from fastapi import APIRouter, Request, HTTPException
 from app.core.config import settings
 from app.core.database import get_supabase
 from app.crud.activations import get_activation_by_conversation, save_activation, deactivate_user
+from app.services import ai_consent
 from app.services.message_dispatch import dispatch
 from app.services.sinch_client import get_sinch_client
 
@@ -110,6 +111,13 @@ async def sinch_inbound(request: Request):
 
     sinch = get_sinch_client()
 
+    # AI consent, before the assistant sees the message (as sendblue_webhook).
+    confirm = ai_consent.handle_command(user_id, text)
+    refusal, disclose = (confirm, False) if confirm else ai_consent.for_inbound(user_id)
+    if refusal:
+        await sinch.send_message(contact_id, refusal)
+        return {"status": "ai_consent"}
+
     # Two arguments, as dispatch calls it. Same latent TypeError as the Sendblue
     # handler had.
     async def _send(_conversation_id: str, msg: str) -> None:
@@ -126,6 +134,8 @@ async def sinch_inbound(request: Request):
     )
 
     # dispatch already sent it through send_fn.
+    if disclose:
+        await sinch.send_message(contact_id, ai_consent.DISCLOSURE)
 
     return {"status": "ok", "intent": intent}
 

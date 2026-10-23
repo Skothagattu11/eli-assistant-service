@@ -44,6 +44,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 import structlog
 
 from app.core.config import settings
+from app.services import ai_consent
 
 logger = structlog.get_logger(__name__)
 
@@ -744,7 +745,10 @@ async def build_context(db: Any, group: Dict[str, Any], group_members: List[Dict
     """Everything Eli may know in this group, as one prompt block."""
     live = [m for m in group_members if not m.get("left_at")]
     uids = [str(m["user_id"]) for m in live if m.get("user_id")]
-    sharers = [str(m["user_id"]) for m in live if m.get("user_id") and m.get("share_health")]
+    # Sharing here is not AI consent: only a member who said yes to AI has
+    # their health handed to the model.
+    sharers = [str(m["user_id"]) for m in live if m.get("user_id") and m.get("share_health")
+               and ai_consent.granted(str(m["user_id"]))]
     club_name = None
     if group.get("club_id"):
         row = _one(db.table("clubs").select("name").eq("id", group["club_id"]).limit(1).execute())
@@ -758,6 +762,10 @@ async def build_context(db: Any, group: Dict[str, Any], group_members: List[Dict
 #: personal(user_id, phone, text) runs the sender's 1:1 assistant (with its
 #: logging tools) and returns what it would have said, for the group to see.
 PersonalFn = Callable[[str, str, str], Awaitable[Optional[str]]]
+
+
+GROUP_AI_OFF = ("AI features are off for your account, so I can't answer you here. "
+                "Text me AI ON 1:1 to turn them back on.")
 
 
 async def _say(db: Any, client: Any, group: Dict[str, Any], sb_id: str, msg: str) -> None:
@@ -848,6 +856,19 @@ async def handle(body: Dict[str, Any], db: Any, client: Any,
                    if share else
                    f"Done, {sender_name}. I'll use your health here only when you ask me yourself.")
         return {"status": "group_sharing_on" if share else "group_sharing_off"}
+
+    # AI consent, as in the 1:1 thread (ai_consent.py): a member who said no
+    # gets no AI here either; one never asked is consenting by texting Eli, and
+    # is told so in their own thread, not in front of the group.
+    if sender_uid:
+        refusal, disclose = ai_consent.for_inbound(sender_uid)
+        if refusal == ai_consent.DECLINED_REPLY:
+            await _say(db, client, group, sb_id, GROUP_AI_OFF)
+            return {"status": "group_ai_off"}
+        if refusal:
+            return {"status": "group_no_reply"}
+        if disclose:
+            await client.send_message(sender, ai_consent.DISCLOSURE)
 
     kind = await route(question)
     if kind in ("write", "own") and not sender_uid:

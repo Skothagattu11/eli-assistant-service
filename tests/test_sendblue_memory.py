@@ -87,8 +87,9 @@ async def test_name_reply_goes_to_onboarding_not_the_assistant(monkeypatch, boun
     assert out["status"] == "onboarding_name"
     dispatched.assert_not_called()
     assert client.send_message.await_count == 2
-    # ...and the assistant will see the exchange next turn.
-    assert remembered == [("u-1", "Martin", "You're in, Martin.\n\nWhat can I do?")]
+    # ...and the assistant will see the exchange next turn, without the name:
+    # history is replayed to the model.
+    assert remembered == [("u-1", "[their name]", "You're in.\n\nWhat can I do?")]
 
 
 async def test_named_member_goes_to_the_assistant(monkeypatch, bound_number):
@@ -165,7 +166,7 @@ def test_build_memory_layers(monkeypatch):
 
     mem = assistant.build_memory("u-1", history, db)
 
-    assert "Their name: Martin" in mem
+    assert "Martin" not in mem       # a legal name never reaches the model
     assert "msg 0" in mem            # scrolled out of the window, so summarised
     assert "msg 14" not in mem       # still replayed verbatim
     assert "2026-09-30: Logged oatmeal; avoids dairy." in mem
@@ -178,9 +179,9 @@ def test_build_memory_never_raises():
 
 
 def test_memory_reaches_the_system_prompt():
-    prompt = assistant._system_for(None, "Their name: Martin")
+    prompt = assistant._system_for(None, "2026-09-30: avoids dairy")
     assert prompt.startswith(assistant.SYSTEM)
-    assert "MEMORY" in prompt and "Their name: Martin" in prompt
+    assert "MEMORY" in prompt and "2026-09-30: avoids dairy" in prompt
     assert assistant._system_for(None) == assistant.SYSTEM
 
 

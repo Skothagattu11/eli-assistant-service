@@ -20,6 +20,7 @@ from app.core.config import settings
 from app.core.database import get_supabase
 from app.crud.activations import get_activation_by_conversation, save_activation, deactivate_user
 from app.crud.sessions import append_exchange
+from app.services import ai_consent
 from app.services.message_dispatch import dispatch
 from app.services.sunshine_client import get_sunshine_client
 
@@ -403,9 +404,20 @@ async def sunshine_inbound(request: Request):
                 results.append({"user_id": user_id, "intent": "meal_confirm", "replied": True})
                 continue
 
+        # ── AI consent, before Gemini sees media or text (as sendblue_webhook) ─
+        confirm = ai_consent.handle_command(user_id, text)
+        refusal, disclose = (confirm, False) if confirm else ai_consent.for_inbound(user_id)
+        if refusal:
+            if not is_test:
+                await sunshine.send_message(conversation_id, refusal)
+            results.append({"user_id": user_id, "intent": "ai_consent", "replied": True})
+            continue
+
         # ── Handle media (photo/voice) via Gemini ───────────────────────
         if media_url and not is_test:
             await _handle_media(user_id, media_url, media_type, conversation_id, sunshine, db)
+            if disclose:
+                await sunshine.send_message(conversation_id, ai_consent.DISCLOSURE)
             results.append({"user_id": user_id, "intent": "media_analysis", "replied": True})
             continue
 
@@ -458,6 +470,8 @@ async def sunshine_inbound(request: Request):
             can_write=True,   # resolved from an activation row
         )
 
+        if disclose and not is_test:
+            await sunshine.send_message(conversation_id, ai_consent.DISCLOSURE)
         logger.info("Sunshine message dispatched",
                     user_id=user_id, conversation_id=conversation_id,
                     intent=intent, has_reply=bool(reply))

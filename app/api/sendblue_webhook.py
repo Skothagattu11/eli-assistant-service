@@ -50,7 +50,7 @@ from app.crud.sessions import append_exchange
 from app.services.assistant_tools import _short_url, _vitals_token, revoke_vitals_links
 from app.services.message_dispatch import dispatch
 from app.services.sendblue_client import get_sendblue_client
-from app.services import eli_groups, onboarding
+from app.services import ai_consent, eli_groups, onboarding
 
 logger = structlog.get_logger(__name__)
 
@@ -609,7 +609,7 @@ async def process_inbound(body: dict) -> dict:
         if new_user_id:
             # The code itself is a credential, even a spent one — the thread
             # records that one was sent, not what it was.
-            _remember(new_user_id, "[verification code]", msgs, db)
+            _remember(new_user_id, "[verification code]", onboarding.without_name(msgs), db)
         logger.info("sendblue.onboarding", replied=len(msgs), verified=bool(new_user_id))
         return {"status": "onboarding", "verified": bool(new_user_id)}
 
@@ -628,6 +628,14 @@ async def process_inbound(body: dict) -> dict:
         await client.send_message(from_number, "You're unsubscribed. Reply START to turn messages back on.")
         return {"status": "deactivated"}
 
+    # "AI OFF" / "AI ON" is the member's switch for AI, so it is read before
+    # anything could hand the message to a model.
+    confirm = ai_consent.handle_command(user_id, text)
+    if confirm:
+        await client.send_message(from_number, confirm)
+        _remember(user_id, text, [confirm], db)
+        return {"status": "ai_consent_set"}
+
     # Bound, but still answering "what should I call you?". The code binds the
     # handset before the name is asked, so without this the reply went to the
     # assistant, which had never seen the question.
@@ -636,10 +644,29 @@ async def process_inbound(body: dict) -> dict:
         msgs = await _with_real_link(msgs, user_id)
         for m in msgs:
             await client.send_message(from_number, m)
-        _remember(user_id, text, msgs, db)
+        # History is replayed to the model, and a name is an identifier.
+        _remember(user_id, "[their name]" if onboarding.clean_name(text) else text,
+                  onboarding.without_name(msgs), db)
         logger.info("sendblue.onboarding_name", replied=len(msgs))
         return {"status": "onboarding_name"}
 
+    # Consent, before the photo reader and the assistant (both are models).
+    # Declined: a fixed reply, and the message is not kept for a later model.
+    # Never asked: texting Eli is consent; this reply says so, once.
+    refusal, disclose = ai_consent.for_inbound(user_id)
+    if refusal:
+        await client.send_message(from_number, refusal)
+        logger.info("sendblue.ai_consent_refused")
+        return {"status": "ai_consent_off"}
+    out = await _answer(user_id, from_number, text, media_url, client, db, body)
+    if disclose:
+        await client.send_message(from_number, ai_consent.DISCLOSURE)
+    return out
+
+
+async def _answer(user_id: str, from_number: str, text: str, media_url, client, db,
+                  body: dict) -> dict:
+    """A consented member's message: the photo path or the assistant."""
     # ── a photo ──────────────────────────────────────────────────────────────
     #
     # Read it, decide WHAT IT IS, and route on that. Food gets the deterministic

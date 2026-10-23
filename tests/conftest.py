@@ -2,6 +2,16 @@ import pytest
 from unittest.mock import MagicMock, AsyncMock
 
 
+@pytest.fixture(autouse=True)
+def ai_consent_granted(monkeypatch):
+    """Members in these tests have said yes to AI, unless a test says otherwise
+    (tests/test_ai_consent.py). Without this every model path would read
+    user_profiles.ai_consent from a real Supabase client."""
+    from app.services import ai_consent
+    monkeypatch.setattr(ai_consent, "get_ai_consent", lambda user_id: ai_consent.GRANTED)
+    monkeypatch.setattr(ai_consent, "set_ai_consent", lambda *a, **k: False)
+
+
 @pytest.fixture
 def mock_supabase(monkeypatch):
     mock = MagicMock()

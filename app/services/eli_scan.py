@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 import structlog
 
 from app.core.database import get_supabase, get_user_local_date
+from app.services import ai_consent
 from app.services.context_service import ContextService
 from app.services.gemini_client import FLASH, FLASH_LITE, get_client, history_to_contents, make_config
 
@@ -64,13 +65,8 @@ Rules:
 # ── access ─────────────────────────────────────────────────────────────────
 
 def ai_consent_granted(user_id: str) -> bool:
-    try:
-        row = (get_supabase().table("user_profiles").select("ai_consent")
-               .eq("user_id", user_id).limit(1).execute())
-        return bool(row.data) and row.data[0].get("ai_consent") == "granted"
-    except Exception as e:  # unreadable consent is not consent
-        logger.warning("eli.consent_read_failed", error=str(e))
-        return False
+    # One reader for the whole service (ai_consent.py); unreadable is not granted.
+    return ai_consent.granted(user_id)
 
 
 def is_plus(user_id: str) -> bool:
@@ -265,7 +261,8 @@ async def summarize(conversation: Dict[str, Any], history: List[Dict[str, str]])
     transcript = "\n".join(f"{h['role']}: {h['content']}" for h in history[-12:])
     prompt = ("Summarize this chat between a member and Eli in at most two sentences for Eli's memory: "
               "what the member cares about, what they decided or asked, and any preference they stated. "
-              "No greetings. Third person ('They...').\n\n" + transcript)
+              "No greetings. Third person ('They...'), never their name or contact details.\n\n"
+              + transcript)
     try:
         return await _generate("You write short, factual memory notes.",
                                [{"role": "user", "content": prompt}], model=FLASH_LITE,
