@@ -9,8 +9,10 @@ All of those are one model: `conversations` + `conversation_participants` +
 has, then calls POST /api/eli/chat-reply with its id. Everything below decides
 from the database, not from what the app says:
 
-  Tagged   "@Eli" in the message: Eli answers that message, once. Counts against
-           the asker's own Eli allowance (eli_scan: 10 a day free, Plus unlimited).
+  Tagged   "@Eli" in the message: Eli answers that message, once. Plus only
+           (2026-10-22): everyone sees the tag, a free member gets
+           'plus_required' and the app shows the Plus sheet. Counts against the
+           asker's Eli allowance (Plus: a fair-use ceiling).
   Added    conversations.eli_enabled, by a Plus member, whose Plus is still on:
            Eli answers every message except a bare ack ("ok", "thanks", 👍).
   Neither  nothing.
@@ -268,6 +270,10 @@ async def reply(db: Any, user_id: str, conversation_id: str, message_id: str,
         return {"status": "consent"}
     mode = "added" if added else "tag"
     if mode == "tag":
+        # Tagging Eli is Plus. In a chat a Plus member added Eli to, everyone
+        # is answered on the adder's Plus, tag or not (mode "added" above).
+        if not eli_groups.plus_active(db, user_id):
+            return {"status": "plus_required"}
         used, limit, _plus = eli_scan.usage_today(user_id)
         if used + tag_uses_today(db, user_id) >= limit:
             return {"status": "limit"}

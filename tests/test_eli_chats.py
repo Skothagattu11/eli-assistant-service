@@ -203,6 +203,24 @@ async def test_tags_count_against_the_askers_allowance(env):
     assert out["status"] == "limit"
 
 
+async def test_tagging_eli_is_plus(env, monkeypatch):
+    state, answer, _ = env
+    # Alex is free; Sam has Plus.
+    monkeypatch.setattr(eli_groups, "plus_active", lambda db, uid: uid == SAM)
+    db = _db()
+    out = await eli_chats.reply(db, ALEX, "c1", _send(db, ALEX, "@Eli ideas for tonight?"), NOW)
+    assert out["status"] == "plus_required"
+    assert _eli_said(db) == []
+    answer.assert_not_awaited()
+
+
+async def test_a_free_member_is_answered_where_a_plus_member_added_eli(env, monkeypatch):
+    monkeypatch.setattr(eli_groups, "plus_active", lambda db, uid: uid == SAM)
+    db = _db(eli_enabled=True)
+    out = await eli_chats.reply(db, ALEX, "c1", _send(db, ALEX, "@Eli who's ahead?"), NOW)
+    assert out["status"] == "answered"
+
+
 # ── reply(): added ───────────────────────────────────────────────────────────
 
 async def test_added_eli_answers_without_a_tag_but_not_acks(env):
