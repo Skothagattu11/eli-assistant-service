@@ -45,11 +45,12 @@ allowing them.
 """
 from __future__ import annotations
 
+import os
 import secrets
 from typing import Optional
 
 import structlog
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Request
 
 from app.core.config import settings
 
@@ -168,3 +169,64 @@ def service_only(
     """
     if not _service_key_matches(x_service_key):
         raise HTTPException(status_code=401, detail="Service key required")
+
+
+# ── routes the shipped app still calls without a token ───────────────────────
+#
+# Label photos (extract-label, estimate-item), scan analytics and one glucose
+# call go out from current app builds with no Authorization header. Refusing
+# them today would break label scanning for everyone on those builds. So they
+# take a bearer or service key when one is sent — and then it decides, exactly
+# as member_or_service — and without one they still work, logged as
+# `auth.legacy_unauthenticated` with the route, until REQUIRE_MEMBER_AUTH=1.
+#
+# Flip that once the logs show those calls have stopped (the app update that
+# sends the token has been adopted). It is a switch that only ever tightens:
+# there is still no setting that turns auth off.
+
+#: Returned for an unauthenticated legacy call: falsy, so `subject_for` falls
+#: back to the body, but distinct from None (a trusted service).
+LEGACY = ""
+
+
+def require_member_auth() -> bool:
+    return os.getenv("REQUIRE_MEMBER_AUTH", "") == "1"
+
+
+def member_service_or_legacy(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    x_service_key: Optional[str] = Header(None, alias="x-service-key"),
+) -> Optional[str]:
+    """member_or_service, plus a logged, temporary path for no credentials.
+
+    A bearer that is sent but invalid is refused (401): only the absence of
+    one is tolerated, never a bad one standing in for a good one.
+    """
+    if x_service_key is not None and _service_key_matches(x_service_key):
+        return None
+    if authorization and authorization.startswith("Bearer "):
+        uid = _user_from_bearer(authorization[7:])
+        if uid:
+            return uid
+        raise HTTPException(status_code=401, detail="Your session has expired - sign in again")
+    if require_member_auth():
+        raise HTTPException(status_code=401, detail="Sign in, or present a service key")
+    logger.warning("auth.legacy_unauthenticated", route=request.url.path)
+    return LEGACY
+
+
+def subject_for(caller: Optional[str], body_user_id: Optional[str]) -> str:
+    """Whose data a request is about.
+
+    A member's token decides, and a body naming anyone else is refused (403)
+    rather than quietly overridden — a client sending the wrong id is a bug
+    worth seeing. A service (None) or a legacy call ("") names the member in
+    the body.
+    """
+    if caller:
+        if body_user_id and str(body_user_id) != str(caller):
+            logger.warning("auth.subject_mismatch")
+            raise HTTPException(status_code=403, detail="That is not your account")
+        return str(caller)
+    return str(body_user_id or "")

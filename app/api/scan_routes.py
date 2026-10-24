@@ -12,9 +12,10 @@ from collections import defaultdict
 from typing import Optional
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.core.auth import member_service_or_legacy, subject_for
 from app.services import bq_client
 
 logger = structlog.get_logger(__name__)
@@ -100,12 +101,15 @@ def normalize_score(s: Optional[float]) -> Optional[float]:
 # ── Endpoint ───────────────────────────────────────────────────────────────
 
 @router.post("/event", status_code=202)
-async def record_scan_event(body: ScanEventRequest):
+async def record_scan_event(body: ScanEventRequest,
+                            caller: Optional[str] = Depends(member_service_or_legacy)):
     """Accepts a scan event, checks rate limit, writes to BigQuery.
 
     Returns 202 Accepted immediately — BQ write is best-effort and the
-    mobile client never waits for it.
+    mobile client never waits for it. A token decides whose scan it is; shipped
+    builds send none yet, hence the legacy path (app/core/auth.py).
     """
+    body.user_id = subject_for(caller, body.user_id)
     if _is_rate_limited(body.user_id):
         logger.warning("scan_rate_limited", user_id=body.user_id)
         raise HTTPException(status_code=429, detail="Too many scan events")

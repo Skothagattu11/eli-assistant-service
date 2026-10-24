@@ -14,9 +14,10 @@ from datetime import datetime, timezone
 from typing import Optional
 import httpx
 import structlog
-from fastapi import APIRouter, BackgroundTasks, Header
+from fastapi import APIRouter, BackgroundTasks, Depends, Header
 from pydantic import BaseModel
 
+from app.core.auth import assert_own, member_or_service, subject_for
 from app.core.config import settings, get_p_headers
 from app.services import ai_consent, ai_gateway
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH, FLASH_LITE
@@ -227,8 +228,10 @@ async def _write_meal_background(
 
 
 @router.post("/analyze")
-async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Header(None)):
+async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Header(None),
+                       caller: Optional[str] = Depends(member_or_service)):
     """Step 1: Parse food description with Gemini, check for conflicts."""
+    req.user_id = subject_for(caller, req.user_id)
     ai_consent.refuse_if_declined(req.user_id)
     ai_gateway.bind_subject(req.user_id)
     date_str = req.date or _today(req.user_id)
@@ -362,6 +365,8 @@ numeric estimate — never do any of this.)"""
 async def ingredient_concerns(
     req: IngredientConcernsRequest,
     authorization: Optional[str] = Header(None),
+    # No member data in this one, but it is a model call: signed-in only.
+    _caller: Optional[str] = Depends(member_or_service),
 ):
     """
     Reviews a recipe's ingredient list (no photo, no macro estimation — the
@@ -457,11 +462,13 @@ async def confirm_meal(
     req: ConfirmRequest,
     authorization: Optional[str] = Header(None),
     background_tasks: BackgroundTasks = BackgroundTasks(),
+    caller: Optional[str] = Depends(member_or_service),
 ):
     """
     Step 2: User confirms their action after seeing the analysis.
     Responds immediately with local macros; DB write happens in background.
     """
+    req.user_id = subject_for(caller, req.user_id)
     date_str = req.date or _today(req.user_id)
     auth_token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
 
@@ -523,8 +530,10 @@ async def confirm_meal(
 
 @router.get("/today/{user_id}")
 async def get_today_meals(user_id: str, date: Optional[str] = None,
-                           authorization: Optional[str] = Header(None)):
+                           authorization: Optional[str] = Header(None),
+                           caller: Optional[str] = Depends(member_or_service)):
     """Fetch today's logged meals from personalization API."""
+    assert_own(caller, user_id)
     date_str = date or _today(user_id)
     auth_token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
 

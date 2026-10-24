@@ -10,9 +10,10 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import structlog
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
+from app.core.auth import member_service_or_legacy, subject_for
 from app.core.database import get_supabase, get_user_local_date
 from app.services import january_client as jan
 
@@ -199,8 +200,14 @@ async def _predict(user_id: str, foods: list,
 
 
 @router.post("/api/meal/glucose-estimate")
-async def glucose_estimate(req: GlucoseEstimateRequest):
-    """Glucose curve for January catalog foods (from photo analysis or search)."""
+async def glucose_estimate(req: GlucoseEstimateRequest,
+                           caller: Optional[str] = Depends(member_service_or_legacy)):
+    """Glucose curve for January catalog foods (from photo analysis or search).
+
+    The member's profile goes to January for this, so the token decides whose
+    profile; the food-search screen still calls it without one in shipped
+    builds, hence the legacy path (app/core/auth.py)."""
+    req.user_id = subject_for(caller, req.user_id)
     if not req.foods:
         return {"status": "unavailable", "reason": "no_foods"}
     return await _predict(req.user_id, req.foods, req.profile_override)

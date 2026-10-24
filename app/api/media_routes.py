@@ -13,30 +13,23 @@ from typing import Optional
 
 import httpx
 import structlog
-from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, UploadFile
 from google.genai import types
 
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH
 from app.services import ai_consent, ai_gateway, january_client as jan
 from app.core.database import get_supabase, get_user_local_date
+from app.core.auth import member_or_service, member_service_or_legacy, subject_for
 from app.core.config import settings
 from app.crud.sessions import append_exchange
 
 logger = structlog.get_logger(__name__)
 
-def _subject(user_id: str, authorization: Optional[str]) -> str:
-    """Whose meal this is. A verified bearer decides; a form user_id that names
-    someone else is refused. Calls without a bearer keep the old behaviour for
-    now (older builds), until every caller is known to send one."""
-    if authorization and authorization.startswith("Bearer "):
-        from app.core.auth import _user_from_bearer  # noqa: PLC0415
-        uid = _user_from_bearer(authorization[7:])
-        if uid:
-            if user_id and uid != user_id:
-                logger.warning("media.subject_mismatch")
-                raise HTTPException(status_code=403, detail="Forbidden")
-            return uid
-    return user_id
+# Whose meal or label this is: the caller's token decides (app/core/auth.py).
+# photo-meal, voice-meal and scan-ingredients require one — every app build
+# since May 2026 sends it. extract-label and estimate-item are called by shipped
+# builds without one, so they take member_service_or_legacy until
+# REQUIRE_MEMBER_AUTH=1.
 
 router = APIRouter(prefix="/api/media")
 
@@ -380,6 +373,7 @@ async def voice_meal_log(
     audio: UploadFile = File(...),
     authorization: Optional[str] = Header(None),
     background_tasks: BackgroundTasks = BackgroundTasks(),
+    caller: Optional[str] = Depends(member_or_service),
 ):
     """
     Accepts a recorded audio file, transcribes + analyzes as a meal.
@@ -390,7 +384,7 @@ async def voice_meal_log(
     - Gemini call + existing meals fetch run in parallel (saves ~400ms)
     - History save is fire-and-forget via BackgroundTasks (saves ~150ms)
     """
-    user_id = _subject(user_id, authorization)
+    user_id = subject_for(caller, user_id)
     # Declined in the app is honoured here too (ai_consent.py).
     ai_consent.refuse_if_declined(user_id)
     ai_gateway.bind_subject(user_id)
@@ -458,6 +452,7 @@ async def photo_meal_log(
     caption: Optional[str] = Form(None),
     authorization: Optional[str] = Header(None),
     background_tasks: BackgroundTasks = BackgroundTasks(),
+    caller: Optional[str] = Depends(member_or_service),
 ):
     """
     Accepts a food photo + optional caption, identifies items and estimates nutrition.
@@ -468,7 +463,7 @@ async def photo_meal_log(
     - Gemini call + existing meals fetch run in parallel (saves ~400ms)
     - History save is fire-and-forget via BackgroundTasks (saves ~150ms)
     """
-    user_id = _subject(user_id, authorization)
+    user_id = subject_for(caller, user_id)
     # Declined in the app is honoured here too (ai_consent.py).
     ai_consent.refuse_if_declined(user_id)
     ai_gateway.bind_subject(user_id)
@@ -586,8 +581,10 @@ async def scan_ingredients(
     user_id: str = Form(...),
     image: UploadFile = File(...),
     background_tasks: BackgroundTasks = BackgroundTasks(),
+    caller: Optional[str] = Depends(member_or_service),
 ):
     """Scans a nutrition label or ingredient list from a photo."""
+    user_id = subject_for(caller, user_id)
     ai_consent.refuse_if_declined(user_id)
     ai_gateway.bind_subject(user_id)
     image_bytes = await image.read()
@@ -624,6 +621,7 @@ async def extract_label(
     # The barcode the user scanned just before (a miss everywhere). Lets a
     # cosmetic read be cached against it even when the photo shows no code.
     barcode: Optional[str] = Form(None),
+    caller: Optional[str] = Depends(member_service_or_legacy),
 ):
     """Extract printed facts from a product label. No judgement, no verdict.
 
@@ -633,6 +631,7 @@ async def extract_label(
     ProductFacts and scores it with the same deterministic engine that scores
     Open Food Facts data, so a verdict means the same thing either way.
     """
+    user_id = subject_for(caller, user_id)
     ai_consent.refuse_if_declined(user_id)
     ai_gateway.bind_subject(user_id)
     image_bytes = await image.read()
@@ -755,6 +754,7 @@ async def _personal_care_block(facts: dict, category: Optional[str], legible: bo
 async def estimate_item(
     user_id: str = Form(...),
     image: UploadFile = File(...),
+    caller: Optional[str] = Depends(member_service_or_legacy),
 ):
     """Identify an unlabelled food and return reference nutrition for it.
 
@@ -769,6 +769,7 @@ async def estimate_item(
     result as an estimate so it is never presented with the authority of a
     label that was actually read.
     """
+    user_id = subject_for(caller, user_id)
     ai_consent.refuse_if_declined(user_id)
     ai_gateway.bind_subject(user_id)
     image_bytes = await image.read()

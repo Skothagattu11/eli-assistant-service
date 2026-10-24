@@ -1,5 +1,7 @@
 import httpx
-from fastapi import APIRouter
+from typing import Optional
+
+from fastapi import APIRouter, Header
 
 router = APIRouter()
 
@@ -209,8 +211,19 @@ async def lookup_product(barcode: str, goal: str = None):
 
 
 @router.post("/api/food-log")
-async def log_food(payload: dict):
-    """Log a scanned food item to meal_logs. user_id is optional for demo use."""
+async def log_food(payload: dict,
+                   authorization: Optional[str] = Header(None),
+                   x_service_key: Optional[str] = Header(None, alias="x-service-key")):
+    """Log a scanned food item to meal_logs. user_id is optional for demo use.
+
+    Without user_id nothing is written (the demo page). With one, this writes
+    to that member's log, so it needs their token or a service key — it used to
+    write to whichever account the body named."""
+    if payload.get("user_id"):
+        from app.core.auth import member_or_service, subject_for  # noqa: PLC0415
+
+        payload["user_id"] = subject_for(member_or_service(authorization, x_service_key),
+                                         payload["user_id"])
     from datetime import datetime, timezone
     from app.core.database import get_supabase
 
