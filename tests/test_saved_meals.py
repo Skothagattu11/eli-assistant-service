@@ -206,7 +206,9 @@ async def test_suggested_name_does_not_collide(kitchen, monkeypatch):
     monkeypatch.setattr(log_writer, "should_offer_save", lambda *a: True)
     await _approved_lunch()
     log_writer.save_meal("u-1", "daily lunch")
-    out = await _approved_lunch()
+    # "Is this your daily lunch?" → no, it's another lunch.
+    await log_writer.estimate_meal("u-1", "chicken rice bowl", "lunch", not_saved=True)
+    out = await log_writer.confirm_meal("u-1")
     assert out["offer_to_save"]["suggested_name"] == "daily lunch 2"
 
 
@@ -324,3 +326,117 @@ async def test_regular_lunch_is_a_duplicate_of_daily_lunch(kitchen):
     await _approved_lunch()
     log_writer.save_meal("u-1", "daily lunch")
     assert "already saved" in log_writer.save_meal("u-1", "regular lunch")["error"]
+
+
+async def test_a_phrase_that_already_matches_is_not_stored_as_an_alias(kitchen):
+    _, saved, _ = kitchen
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    await log_writer.log_saved_meal("u-1", "daily lunch", servings=0.5,
+                                    remember_as="half my daily lunch")
+    assert saved.rows[0]["aliases"] == []
+
+
+# ── described by what's in it ────────────────────────────────────────────────
+
+async def test_describing_a_saved_meal_asks_before_estimating(kitchen):
+    drafts, _, _ = kitchen
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    log_writer._parse_meal.reset_mock()
+
+    out = await log_writer.estimate_meal("u-1", "rice chicken")
+    assert out["looks_like_saved_meal"]["name"] == "daily lunch"
+    assert "540 kcal" in out["ask"]
+    log_writer._parse_meal.assert_not_called()
+    assert drafts.open_drafts("u-1") == []
+
+
+async def test_no_means_a_fresh_estimate(kitchen):
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    out = await log_writer.estimate_meal("u-1", "rice chicken", not_saved=True)
+    assert out.get("pending") and "looks_like_saved_meal" not in out
+
+
+async def test_one_shared_word_is_not_a_saved_meal(kitchen):
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    out = await log_writer.estimate_meal("u-1", "chicken salad")
+    assert "looks_like_saved_meal" not in out
+
+
+async def test_an_unknown_shortcut_does_not_offer_a_different_meal(kitchen):
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    out = await log_writer.log_saved_meal("u-1", "usual breakfast")
+    assert "Do NOT offer a different" in out["say"]
+    assert "maybe" not in out
+
+
+def test_same_dish_name_is_a_repeat_even_when_the_items_drift():
+    """Live: the same pilaf parsed into different ingredient names each time."""
+    then = {"title": "Chicken and Vegetable Rice Pilaf", "items": [
+        {"name": "Rice Pilaf"}, {"name": "Chicken Breast"}, {"name": "Bell Peppers (mixed)"}]}
+    now = {"title": "chicken and vegetable rice pilaf", "items": [
+        {"name": "chicken breast"}, {"name": "white rice, cooked"},
+        {"name": "mixed vegetables (carrots, peas, corn, green beans)"}, {"name": "olive oil"}]}
+    assert log_writer.should_offer_save(now, [then], [], [])
+
+
+def test_an_offer_the_model_wrote_itself_is_not_sent_twice():
+    """Live: Gemini copied the offer into its reply despite being told not to."""
+    from app.services import plain_text
+    offer = {"suggested_name": "usual dinner",
+             "text": "You've had this before. Want me to save it as 'usual dinner'? ..."}
+    model = ("Logged chicken pilaf — 570 kcal. You're at 1,084.\n"
+             "You've had this before. Want me to save it as 'usual dinner'? Then just text it.\n"
+             "See it on your day: https://entropylifestyle.com/m#x/food")
+    reply = assistant._with_save_offer(model, [("confirm_meal", {"offer_to_save": offer})], [])
+    parts = plain_text.bubbles(reply)
+    assert len(parts) == 2 and parts[1] == offer["text"]
+    assert "save it as" not in parts[0] and "See it on your day" in parts[0]
+
+
+# ── yes / no to the offer is handled in code ─────────────────────────────────
+
+OFFERED = [{"role": "assistant", "content": "Logged.\n\n⁣\n\nYou've had this before. "
+            "Want me to save it as 'usual dinner'? Then just text 'usual dinner'."}]
+
+
+async def test_yes_to_the_offer_really_saves(kitchen, monkeypatch):
+    _, saved, _ = kitchen
+    monkeypatch.setattr(assistant, "_open_drafts", lambda uid: [])
+    await _approved_lunch()
+    reply = assistant._answer_to_offer("u-1", "yes", OFFERED)
+    assert reply == "Saved. Next time just text 'usual dinner'."
+    assert saved.rows[0]["name"] == "usual dinner"
+
+
+async def test_no_to_the_offer_records_the_decline(kitchen, monkeypatch):
+    _, saved, _ = kitchen
+    monkeypatch.setattr(assistant, "_open_drafts", lambda uid: [])
+    await _approved_lunch()
+    assert assistant._answer_to_offer("u-1", "no thanks", OFFERED) == "No problem."
+    assert saved.rows[0]["status"] == "declined"
+
+
+def test_anything_else_goes_to_the_model(monkeypatch):
+    monkeypatch.setattr(assistant, "_open_drafts", lambda uid: [])
+    assert assistant._answer_to_offer("u-1", "call it pilaf night", OFFERED) is None
+    assert assistant._answer_to_offer("u-1", "yes", [{"role": "assistant", "content": "Good to log?"}]) is None
+
+
+def test_an_open_draft_keeps_its_yes(monkeypatch):
+    monkeypatch.setattr(assistant, "_open_drafts", lambda uid: [{"id": "d1"}])
+    assert assistant._answer_to_offer("u-1", "yes", OFFERED) is None
+
+
+def test_a_lost_reply_after_a_shortcut_log_still_reports_it():
+    """Live: a 429 after log_saved_meal told the member it had failed."""
+    done = [("log_saved_meal", {"logged": True, "name": "usual dinner",
+                                "this_meal": {"calories": 570, "protein_g": 38},
+                                "day_so_far": {"calories": 1654}})]
+    text = assistant._done_so_far(done)
+    assert "Logged usual dinner — 570 kcal, 38g protein." in text
+    assert "1,654" in text

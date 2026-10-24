@@ -417,9 +417,25 @@ def _others(user_id: str, db: Any, keep_id: Optional[str]) -> list:
         return []
 
 
+def _saved_meal_like(user_id: str, db: Any, description: str) -> Optional[Dict[str, Any]]:
+    """The one saved meal a description names by its contents ("quinoa
+    chicken" → daily lunch), or None. Every word they used has to be in it, and
+    at least two, so "chicken" alone is not a guess at anything."""
+    said = _title_words(description)
+    if len(said) < 2:
+        return None
+    try:
+        rows = saved_meals.active(user_id, db)
+    except Exception:  # noqa: BLE001
+        return None
+    hits = [r for r in rows if said <= _meal_words(r.get("meal") or {})]
+    return hits[0] if len(hits) == 1 else None
+
+
 async def estimate_meal(user_id: str, description: str, meal_type: str | None = None,
                         day: str | None = None, replace_id: str | None = None,
-                        draft_id: str | None = None) -> Dict[str, Any]:
+                        draft_id: str | None = None,
+                        not_saved: bool = False) -> Dict[str, Any]:
     """Estimate a meal and hold it as a draft. Logs nothing.
 
     `draft_id` says what this estimate IS, and it is not optional when there is
@@ -451,6 +467,21 @@ async def estimate_meal(user_id: str, description: str, meal_type: str | None = 
         return {"error": "there are open drafts — pass draft_id='new' if this is a "
                          "different meal, or the ref of the one it corrects",
                 "open_drafts": [meal_drafts.summary(d) for d in drafts]}
+
+    # Their saved meal, described by what is in it: one question with the
+    # saved numbers beats a fresh estimate that disagrees with them.
+    if not not_saved and target is None and not replace_id:
+        like = _saved_meal_like(user_id, db, description)
+        if like:
+            s = saved_meals.summary(like)
+            return {
+                "looks_like_saved_meal": s,
+                "ask": (f"Ask ONE line, nothing else: \"Log your {s['name']} — "
+                        f"{s['calories']} kcal, {s['protein_g']}g protein?\" "
+                        f"Yes → log_saved_meal (remember_as = what they said). "
+                        f"No → estimate_meal again with not_saved=true."),
+                "nothing_logged_or_held": True,
+            }
 
     log_date = _day(day, user_id)
     try:
@@ -821,14 +852,22 @@ def should_offer_save(meal: Dict[str, Any], history: list, saved: list,
     twice is a habit worth a shortcut.
     """
     words = _meal_words(meal)
+    title = _title_words(meal.get("title") or "")
     if not words:
         return False
 
+    def alike(a: set, b: set) -> bool:
+        # Jaccard: "chicken rice bowl" and "rice bowl with chicken" are 1.0,
+        # "chicken salad" against "chicken rice bowl" is 0.25.
+        return bool(a) and bool(b) and len(a & b) / len(a | b) >= SAME_MEAL
+
     def same(other: Dict[str, Any]) -> bool:
-        theirs = _meal_words(other)
-        # Jaccard on the words: "chicken rice bowl" and "rice bowl with chicken"
-        # are 1.0, "chicken salad" against "chicken rice bowl" is 0.25.
-        return bool(theirs) and len(words & theirs) / len(words | theirs) >= SAME_MEAL
+        # The name first: it is the member's words, or the photo's name for
+        # the dish. The parser's item names drift between runs ("Rice Pilaf"
+        # one day, "white rice, cooked" + "olive oil" the next), which put a
+        # genuine repeat at 0.33 on all the words — seen in a live walk.
+        return (alike(title, _title_words(other.get("title") or ""))
+                or alike(words, _meal_words(other)))
 
     if any(same(m) for m in saved) or any(same(m) for m in declined):
         return False
@@ -913,6 +952,12 @@ async def log_saved_meal(user_id: str, name: str, servings: float = 1.0,
         return {"error": "they have no saved meals yet", "how": "estimate it, then offer to save it"}
     found = saved_meals.resolve(rows, name)
     if "match" not in found:
+        if not found["candidates"]:
+            return {"error": f"no saved meal called '{name}'",
+                    "their_saved_meals": [r["name"] for r in rows][:10],
+                    "say": "There's no shortcut called that yet. Do NOT offer a different "
+                           "saved meal. Ask what was in it, estimate it, and after it is "
+                           "logged offer to save it under that name."}
         return {"error": f"no saved meal called '{name}'",
                 "maybe": found["candidates"],
                 "ask": "if one of these is it, ask which; pass remember_as with what they "
@@ -933,7 +978,10 @@ async def log_saved_meal(user_id: str, name: str, servings: float = 1.0,
     if "error" in out:
         return out
     saved_meals.touch(user_id, db, row)
-    if remember_as:
+    # Only a phrase that did NOT already find this meal is worth keeping.
+    # The model passes remember_as on direct hits too ("half my daily lunch"),
+    # and storing those fills the aliases with portions and filler.
+    if remember_as and "match" not in saved_meals.resolve([row], remember_as):
         saved_meals.add_alias(user_id, db, row, remember_as)
     out["from_saved_meal"] = row["name"]
     out["meal_id"] = meal["id"]

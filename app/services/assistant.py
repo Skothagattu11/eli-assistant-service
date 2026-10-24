@@ -882,7 +882,7 @@ def _done_so_far(done: List[tuple]) -> Optional[str]:
     for name, res in done:
         if not isinstance(res, dict):
             continue
-        if name == "confirm_meal":
+        if name in ("confirm_meal", "log_saved_meal") and "error" not in res:
             meals = res.get("logged_meals") or [{"name": res.get("name"), "this_meal": res.get("this_meal")}]
             for m in meals:
                 t = m.get("this_meal") or {}
@@ -893,6 +893,8 @@ def _done_so_far(done: List[tuple]) -> Optional[str]:
             day = _n((res.get("day_so_far") or {}).get("calories"))
             if day is not None:
                 lines.append(f"You're at {day:,} kcal for the day.")
+        elif name == "save_meal" and res.get("saved"):
+            lines.append(f"Saved. Next time just text '{res.get('name')}'.")
         elif name == "discard_meal" and res.get("meals"):
             lines.append("Skipped " + ", ".join(m.get("title") or "that" for m in res["meals"]) + ".")
         elif name == "estimate_meal" and res.get("pending"):
@@ -923,6 +925,43 @@ _BUSY_TOOLS = {"estimate_meal", "activity_vitamin_d", "set_contact", "decline_co
                "forget_contact"}
 
 
+_YES = re.compile(r"^\s*(yes|yeah|yep|yup|sure|ok|okay|please|do it|go ahead|save it|"
+                  r"sounds good|perfect|y|👍)[\s.!]*$", re.I)
+_NO = re.compile(r"^\s*(no|nope|nah|no thanks|not now|don'?t|skip|pass)[\s.!]*$", re.I)
+_OFFERED_NAME = re.compile(r"Want me to save it as '([^']+)'\?")
+
+
+def _answer_to_offer(user_id: str, text: str,
+                     history: List[Dict[str, str]]) -> Optional[str]:
+    """A plain yes or no to the save offer, answered without the model.
+
+    Left to the model, "yes" was once answered "Saved." with no save_meal call
+    at all (seen live) — the member then texted the name and it did not exist.
+    A claim of saving has to be the save itself, so the two plain answers are
+    handled here. Anything else ("call it pilaf night", a new meal) goes to the
+    model as usual. Never while a meal draft is open: then "yes" may be its.
+    """
+    last = next((h.get("content") or "" for h in reversed(history or [])
+                 if (h.get("role") or "") in ("assistant", "model")), "")
+    m = _OFFERED_NAME.search(last)
+    if not m or not (_YES.match(text) or _NO.match(text)):
+        return None
+    if _open_drafts(user_id):
+        return None
+    from app.services import log_writer  # noqa: PLC0415
+
+    name = m.group(1)
+    if _NO.match(text):
+        log_writer.decline_save(user_id)
+        return "No problem."
+    out = log_writer.save_meal(user_id, name)
+    if out.get("saved"):
+        return f"Saved. Next time just text '{out['name']}'."
+    if "already saved" in str(out.get("error")):
+        return f"You already have '{name}' saved — just text it any time."
+    return "I couldn't save that just now — say \"save it\" again in a minute."
+
+
 # ── the save offer, as its own message ──────────────────────────────────────
 #
 # Written by code, not the model, and sent as a second bubble (BUBBLE_BREAK). A
@@ -944,7 +983,14 @@ def _with_save_offer(reply: str, done: List[tuple], history: List[Dict[str, str]
         return reply
     from app.services.plain_text import BUBBLE_BREAK  # noqa: PLC0415
 
-    return reply.rstrip() + BUBBLE_BREAK + offer["text"]
+    # The model is told the offer goes separately and still copies it into its
+    # own reply (seen live), which would ask the same question twice. Any line
+    # of its own that offers to save under the suggested name goes.
+    name = (offer.get("suggested_name") or "").lower()
+    kept = [line for line in reply.split("\n")
+            if not (name and name in line.lower() and "save" in line.lower())]
+    body = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip() or reply.strip()
+    return body + BUBBLE_BREAK + offer["text"]
 
 
 def _with_people_ask(reply: str, user_id: str, chs: List[Dict[str, Any]],
@@ -1086,6 +1132,11 @@ async def run(
     when the photo is not food — a meal needs no tool calls, and its deterministic
     breakdown is cheaper and better than anything this loop would say.
     """
+    if can_write and not image and not media:
+        answered = _answer_to_offer(user_id, text, history or [])
+        if answered:
+            return answered, []
+
     client = get_client()
     turn_started = datetime.now(timezone.utc)
     people_chs = _people(user_id) if can_write else []

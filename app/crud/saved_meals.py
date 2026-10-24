@@ -40,7 +40,9 @@ PROMPT_CAP = 15
 FUZZY_CUTOFF = 0.82
 
 _FILLER = {"my", "the", "a", "an", "again", "same", "as", "log", "had",
-           "ate", "i", "today", "please", "saved", "shortcut", "favorite", "favourite"}
+           "ate", "i", "today", "please", "saved", "shortcut", "favorite", "favourite",
+           # Portions travel as `servings`, never as part of the name.
+           "half", "quarter", "third", "double", "twice", "x2", "x3", "of"}
 
 #: Words members swap freely for the same habit. "my regular lunch" was texted
 #: about a meal saved as "daily lunch" and needed an extra "did you mean?" turn;

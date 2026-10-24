@@ -585,6 +585,11 @@ DECLARATIONS = [
                     description="'new' for a different meal, or the ref of the UNLOGGED MEALS "
                                 "draft this corrects. Required whenever UNLOGGED MEALS lists any.",
                 ),
+                "not_saved": types.Schema(
+                    type=types.Type.BOOLEAN,
+                    description="True after they said it is NOT the saved meal this "
+                                "tool suggested.",
+                ),
             },
             required=["description"],
         ),
@@ -1640,7 +1645,7 @@ async def execute(
         # nothing reaches the log without a yes.
         return await log_writer.estimate_meal(
             user_id, desc, args.get("meal_type"), args.get("day"), args.get("replace_id"),
-            args.get("draft_id"))
+            args.get("draft_id"), bool(args.get("not_saved")))
 
     if name == "confirm_meal":
         return await log_writer.confirm_meal(user_id, args.get("draft_id"), bool(args.get("all")))
