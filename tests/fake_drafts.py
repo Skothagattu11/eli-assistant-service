@@ -51,6 +51,10 @@ class FakeDrafts:
         self.events.append((status, row["id"]))
         return True
 
+    def recent_logged(self, user_id, db=None, limit=40):
+        logged = [r for r in self.rows if r["user_id"] == user_id and r["status"] == "logged"]
+        return list(reversed(logged))[:limit]
+
     def mark(self, db, row, column):
         live = next((r for r in self.rows if r["id"] == row["id"]), None)
         if not live or live["status"] != "open" or live.get(column):
@@ -65,6 +69,7 @@ class FakeDrafts:
         return SimpleNamespace(
             open_drafts=self.open_drafts, add=self.add, revise=self.revise,
             close=self.close, mark=self.mark, event=self.event,
+            recent_logged=self.recent_logged,
             ref=real.ref, resolve=real.resolve, summary=real.summary,
             last_touched=real.last_touched,
             MAX_OPEN=real.MAX_OPEN,

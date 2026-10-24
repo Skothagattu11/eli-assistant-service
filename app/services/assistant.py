@@ -99,6 +99,7 @@ already know. Say it as a short list:
 
     Here's what I can do:
     • Log food — tell me what you ate and I'll work out the calories and macros
+    • Save meals you eat often — then "daily lunch" logs it in one text
     • Log water — "two glasses" is enough
     • Log your weight
     • Log a class at your club, and show you where you stand on challenges
@@ -187,6 +188,40 @@ confirm_meal with all=true; "just the wrap" → confirm_meal with that ref; "ski
 the eggs" → discard_meal with that ref. If "yes" could mean either, ask which.
 Never mention a draft more than once in a reply, and never nag: one line, no
 pressure, and if they ignore it, let it go.
+
+SAVED MEALS (SHORTCUTS)
+Members can keep meals they eat often under a name of their own — "daily lunch",
+"usual breakfast", "post-gym shake". Their saved meals are listed under SAVED
+MEALS below. The point is the least typing possible, so:
+
+USING ONE. A message that names a saved meal ("daily lunch", "had my usual
+breakfast", "half the daily lunch", "daily lunch x2") → log_saved_meal straight
+away, with servings for half/double. No "Good to log?" — they approved those
+numbers when they saved it. Reply with the numbers and the day total, then
+"(say undo if that's wrong)". Something close but not a saved name ("the lunch
+thing") → ask "Your daily lunch?" and on yes log it with remember_as set to what
+they said, so it matches next time.
+
+SAVING ONE. Any of "save this", "save that as daily lunch", "make this a
+shortcut", "favorite this", "remember this one" → save_meal. If they gave a name,
+use it exactly. If not, suggest one and let a yes accept it:
+  "Save it as 'daily lunch'? Or give it any name you like."
+Saving does not log an open draft — if the meal is still waiting, log it too
+when they've said yes to it.
+After saving, one line on how to use it: "Saved. Next time just text 'daily
+lunch'." Do not explain more than that.
+
+THE OFFER. confirm_meal sometimes returns offer_to_save. Its text is sent to
+them as a SEPARATE message right after your reply — so do not mention saving
+yourself; just confirm the meal as usual. Never offer to save on your own. If
+the last thing you sent was that offer, their next message is probably the
+answer: yes → save_meal with the suggested name, a name → save_meal with theirs,
+no → decline_save, and drop it.
+
+Changing them: "rename daily lunch to work lunch", "delete my usual breakfast"
+→ edit_saved_meal. "What shortcuts do I have" → list_saved_meals, one line each
+with calories. To change what's IN a saved meal, estimate the new version,
+then save_meal over it after edit_saved_meal deletes the old one.
 
 AFTER A WORKOUT
 Half an hour after a session ends they get one message: how did it go, and were
@@ -598,6 +633,34 @@ def _open_drafts(user_id: str) -> List[Dict[str, Any]]:
         return []
 
 
+def _saved_meals(user_id: str) -> List[Dict[str, Any]]:
+    """Live saved meals, or [] — a read failure must never cost the reply."""
+    try:
+        from app.core.database import get_supabase  # noqa: PLC0415
+        from app.crud import saved_meals  # noqa: PLC0415
+
+        return saved_meals.active(user_id, get_supabase())
+    except Exception as exc:  # noqa: BLE001
+        logger.info("assistant.saved_meals_read_failed", error=str(exc)[:120])
+        return []
+
+
+def _saved_block(rows: List[Dict[str, Any]]) -> str:
+    if not rows:
+        return ""
+    from app.crud import saved_meals  # noqa: PLC0415
+
+    lines = ["SAVED MEALS (their shortcuts — the name alone means log it)"]
+    for r in rows[:saved_meals.PROMPT_CAP]:
+        s = saved_meals.summary(r)
+        kcal = f", {s['calories']} kcal" if s["calories"] is not None else ""
+        also = f" (also: {', '.join(s['also_called'][:3])})" if s["also_called"] else ""
+        lines.append(f"• {s['name']}{also} — {', '.join(s['items'][:4])}{kcal}")
+    if len(rows) > saved_meals.PROMPT_CAP:
+        lines.append(f"…and {len(rows) - saved_meals.PROMPT_CAP} more; log_saved_meal finds any by name.")
+    return "\n".join(lines)
+
+
 def _drafts_block(drafts: List[Dict[str, Any]]) -> str:
     if not drafts:
         return ""
@@ -855,6 +918,30 @@ _BUSY_TOOLS = {"estimate_meal", "activity_vitamin_d", "set_contact", "decline_co
                "forget_contact"}
 
 
+# ── the save offer, as its own message ──────────────────────────────────────
+#
+# Written by code, not the model, and sent as a second bubble (BUBBLE_BREAK). A
+# question tacked onto the end of a receipt gets skimmed with the receipt; on
+# its own a beat later it gets read. Code also makes "once per conversation"
+# a rule rather than a request.
+
+_OFFER_MARK = "Want me to save it as '"
+
+
+def _with_save_offer(reply: str, done: List[tuple], history: List[Dict[str, str]]) -> str:
+    offer = next((r.get("offer_to_save") for name, r in reversed(done)
+                  if name == "confirm_meal" and isinstance(r, dict) and r.get("offer_to_save")),
+                 None)
+    if not offer or not offer.get("text"):
+        return reply
+    if any(_OFFER_MARK in (h.get("content") or h.get("text") or "") for h in history or []
+           if (h.get("role") or "") in ("assistant", "model")):
+        return reply
+    from app.services.plain_text import BUBBLE_BREAK  # noqa: PLC0415
+
+    return reply.rstrip() + BUBBLE_BREAK + offer["text"]
+
+
 def _with_people_ask(reply: str, user_id: str, chs: List[Dict[str, Any]],
                      done: List[tuple]) -> str:
     """At most once a day, append the one "who is this to you?" ask — only to a
@@ -878,7 +965,8 @@ def _with_people_ask(reply: str, user_id: str, chs: List[Dict[str, Any]],
 
 def _system_for(ctx: Any | None, memory: str = "",
                 drafts: List[Dict[str, Any]] | None = None,
-                people_chs: List[Dict[str, Any]] | None = None) -> str:
+                people_chs: List[Dict[str, Any]] | None = None,
+                saved: List[Dict[str, Any]] | None = None) -> str:
     """The prompt, with the member's real context appended.
 
     Injected every turn rather than offered as a tool. A tool the model may or
@@ -891,6 +979,9 @@ def _system_for(ctx: Any | None, memory: str = "",
     block = _drafts_block(drafts or [])
     if block:
         base += "\n\n" + block
+    shortcuts = _saved_block(saved or [])
+    if shortcuts:
+        base += "\n\n" + shortcuts
     names = {}
     if people_chs:
         from app.services import contacts  # noqa: PLC0415
@@ -995,7 +1086,9 @@ async def run(
     people_chs = _people(user_id) if can_write else []
     config = make_config(
         system_instruction=_system_for(ctx, memory, _open_drafts(user_id) if can_write else [],
-                                       people_chs) + (("\n\n" + surface) if surface else ""),
+                                       people_chs,
+                                       _saved_meals(user_id) if can_write else [])
+        + (("\n\n" + surface) if surface else ""),
         temperature=0.4, max_tokens=700,
         tools=tools_for(can_write),
     )
@@ -1074,6 +1167,9 @@ async def run(
                 reply = _with_people_ask(reply, user_id, people_chs, done)
             # Appended after the check: this link is minted here, not invented.
             reply = await _follow_up_link(reply, user_id, touched, read_data, history)
+            # Last, so the offer is the final bubble after any link card.
+            if can_write:
+                reply = _with_save_offer(reply, done, history)
             return reply, list(issued)
 
         # The model's own turn has to go back in, or the function_response has

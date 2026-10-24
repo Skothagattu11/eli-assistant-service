@@ -606,6 +606,77 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="save_meal",
+        description=(
+            "Save a meal as the member's own shortcut, so next time its name alone logs it "
+            "('daily lunch'). Saves the open draft named by draft_id, else the newest open "
+            "draft, else the meal they most recently logged. Saving does NOT log a draft. "
+            "No name from them? Suggest one ('daily lunch', 'usual breakfast') and save on yes."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "name": types.Schema(type=types.Type.STRING,
+                                     description="The shortcut name, in their words."),
+                "draft_id": types.Schema(type=types.Type.STRING,
+                                         description="Ref of the draft to save, if not the latest."),
+            },
+            required=["name"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="log_saved_meal",
+        description=(
+            "Log one of SAVED MEALS by name. Logs straight away with the saved numbers - "
+            "they approved them when they saved it, so do not ask 'Good to log?'. Use when "
+            "a message is (or contains) a saved meal's name: 'daily lunch', 'my usual "
+            "breakfast', 'half the daily lunch', 'daily lunch x2'. Then give the numbers "
+            "back and the day total, and that they can say undo."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "name": types.Schema(type=types.Type.STRING),
+                "servings": types.Schema(type=types.Type.NUMBER,
+                                         description="1 by default; 0.5 for half, 2 for double."),
+                "meal_type": types.Schema(type=types.Type.STRING,
+                                          enum=["breakfast", "lunch", "dinner", "snack"]),
+                "day": types.Schema(type=types.Type.STRING),
+                "remember_as": types.Schema(
+                    type=types.Type.STRING,
+                    description="What they called it, when it did not match and they then "
+                                "confirmed which saved meal they meant."),
+            },
+            required=["name"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="list_saved_meals",
+        description="Their saved meal shortcuts with calories. For 'what are my shortcuts'.",
+        parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+    ),
+    types.FunctionDeclaration(
+        name="edit_saved_meal",
+        description="Rename a saved meal (old name keeps working) or delete it.",
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "name": types.Schema(type=types.Type.STRING),
+                "new_name": types.Schema(type=types.Type.STRING),
+                "delete": types.Schema(type=types.Type.BOOLEAN),
+            },
+            required=["name"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="decline_save",
+        description="They said no to saving a meal you offered to save. Stops that offer recurring.",
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={"draft_id": types.Schema(type=types.Type.STRING)},
+        ),
+    ),
+    types.FunctionDeclaration(
         name="discard_meal",
         description=(
             "Drop a meal draft when they say not to log it. No arguments drops the most "
@@ -831,6 +902,9 @@ _WRITE_TOOLS = {"log_water", "log_weight", "log_sleep", "log_workout",
                 "create_reminder", "cancel_reminder",
                 "log_meal", "estimate_meal", "confirm_meal",
                 "discard_meal", "remove_meal", "clear_log",
+                "save_meal", "log_saved_meal", "edit_saved_meal", "decline_save",
+                # A read, but of one member's own meals, so it needs to know who.
+                "list_saved_meals",
                 # Writes a row to sun_exposure_sessions. activity_vitamin_d is
                 # deliberately NOT here: it only estimates, the same split as
                 # estimate_meal and confirm_meal.
@@ -1570,6 +1644,26 @@ async def execute(
 
     if name == "confirm_meal":
         return await log_writer.confirm_meal(user_id, args.get("draft_id"), bool(args.get("all")))
+
+    if name in ("save_meal", "log_saved_meal", "list_saved_meals",
+                "edit_saved_meal", "decline_save"):
+        # A storage failure is an answer the model can relay, not a dead turn.
+        try:
+            if name == "save_meal":
+                return log_writer.save_meal(user_id, args.get("name") or "", args.get("draft_id"))
+            if name == "log_saved_meal":
+                return await log_writer.log_saved_meal(
+                    user_id, args.get("name") or "", args.get("servings") or 1,
+                    args.get("meal_type"), args.get("day"), args.get("remember_as"))
+            if name == "list_saved_meals":
+                return log_writer.list_saved_meals(user_id)
+            if name == "edit_saved_meal":
+                return log_writer.edit_saved_meal(user_id, args.get("name") or "",
+                                                  args.get("new_name"), bool(args.get("delete")))
+            return log_writer.decline_save(user_id, args.get("draft_id"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("assistant.saved_meal_tool_failed", tool=name, error=str(exc)[:160])
+            return {"error": "saved meals aren't available right now — log it the usual way"}
 
     if name == "discard_meal":
         return log_writer.discard_meal(user_id, args.get("draft_id"), bool(args.get("all")))

@@ -91,6 +91,21 @@ def _link(m: re.Match) -> str:
     return f"{text}: {url}"
 
 
+#: Between two parts of a reply that should arrive as separate iMessages.
+#:
+#: An offer tacked onto the end of a confirmation ("Logged — 540 kcal. Save it
+#: as 'daily lunch'?") is read as part of the receipt and skimmed past. Its own
+#: bubble, a beat later, is read as a question. INVISIBLE SEPARATOR (U+2063) on
+#: its own between blank lines: the Sendblue sender splits on it, and a surface
+#: that does not (the app's chat) shows nothing worse than a paragraph break.
+BUBBLE_BREAK = "\n\n\u2063\n\n"
+
+
+def bubbles(text: str | None) -> list[str]:
+    """A reply split at BUBBLE_BREAK, empty parts dropped."""
+    return [p.strip() for p in (text or "").split("\u2063") if p.strip()]
+
+
 def to_plain(text: str | None) -> str:
     """Markdown-ish text to something iMessage renders as written."""
     if not text:

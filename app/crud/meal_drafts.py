@@ -83,6 +83,18 @@ def open_drafts(user_id: str, db: Any) -> List[Dict[str, Any]]:
     ).data or []
 
 
+def recent_logged(user_id: str, db: Any, limit: int = 40) -> List[Dict[str, Any]]:
+    """Drafts this member said yes to, newest first. What "save that" points
+    at, and the history a repeat meal is spotted in."""
+    return (
+        db.table(TABLE).select("*")
+        .eq("user_id", user_id).eq("status", "logged")
+        .order("closed_at", desc=True)
+        .limit(limit)
+        .execute()
+    ).data or []
+
+
 def add(user_id: str, db: Any, meal: Dict[str, Any], log_date: str,
         replace_id: Optional[str] = None, source: str = "text") -> Dict[str, Any]:
     row = (

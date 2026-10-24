@@ -50,7 +50,7 @@ from app.crud.sessions import append_exchange
 from app.services.assistant_tools import _short_url, _vitals_token, revoke_vitals_links
 from app.services.message_dispatch import dispatch
 from app.services.sendblue_client import get_sendblue_client
-from app.services import ai_consent, eli_groups, onboarding
+from app.services import ai_consent, eli_groups, onboarding, plain_text
 
 logger = structlog.get_logger(__name__)
 
@@ -58,6 +58,21 @@ router = APIRouter()
 
 
 _LINK_RE = re.compile(r"https://(?:app\.)?entropylifestyle\.com/[^\s<>\"')]+")
+
+
+#: The pause before a follow-up bubble. Long enough that it lands as a second
+#: message they notice, short enough not to feel like a separate conversation.
+BUBBLE_PAUSE_S = 1.5
+
+
+async def send_bubbles(client, number: str, msg: str) -> None:
+    """Send a reply: each BUBBLE_BREAK part as its own message, a beat apart,
+    and within each part every link as its own card."""
+    for i, bubble in enumerate(plain_text.bubbles(msg)):
+        if i:
+            await asyncio.sleep(BUBBLE_PAUSE_S)
+        for part in split_links(bubble):
+            await client.send_message(number, part)
 
 
 def split_links(msg: str) -> list[str]:
@@ -213,8 +228,7 @@ async def _handle_photo(user_id: str, number: str, media_url: str,
     question = _photo_question(kind, saw, caption, grounding)
 
     async def _send(_conversation_id: str, msg: str) -> None:
-        for part in split_links(msg):
-            await client.send_message(number, part)
+        await send_bubbles(client, number, msg)
 
     reply, _intent = await dispatch(
         user_id=user_id,
@@ -697,8 +711,7 @@ async def _answer(user_id: str, from_number: str, text: str, media_url, client, 
     # a single argument raised TypeError on every reply, which never showed
     # because inbound was pointed at a dead tunnel until 2026-10-01.
     async def _send(_conversation_id: str, msg: str) -> None:
-        for part in split_links(msg):
-            await client.send_message(from_number, part)
+        await send_bubbles(client, from_number, msg)
 
     reply, intent = await dispatch(
         user_id=user_id,

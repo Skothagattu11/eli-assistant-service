@@ -41,6 +41,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
+import re
 import uuid
 
 import httpx
@@ -48,7 +49,7 @@ import structlog
 
 from app.core.config import settings, get_p_headers
 from app.core.database import get_supabase
-from app.crud import meal_drafts
+from app.crud import meal_drafts, saved_meals
 
 logger = structlog.get_logger(__name__)
 
@@ -731,6 +732,10 @@ async def confirm_meal(user_id: str, draft_id: Optional[str] = None,
         }
     if still_open and "error" not in out:
         out["still_not_logged"] = still_open
+    if len(chosen) == 1 and "error" not in out:
+        offer = _save_offer(user_id, db, chosen[0])
+        if offer:
+            out["offer_to_save"] = offer
     return out
 
 
@@ -751,6 +756,228 @@ def discard_meal(user_id: str, draft_id: Optional[str] = None,
     if left:
         out["still_not_logged"] = left
     return out
+
+
+# ── saved meals ("daily lunch") ───────────────────────────────────────────────
+#
+# A saved meal is a meal the member already approved, kept under a name they
+# chose. Using it logs straight away: they have seen these exact numbers and
+# said yes once, and making them say yes again every day is the friction the
+# shortcut exists to remove. The reply still gives the numbers back, and
+# remove_meal undoes it like any other entry.
+#
+# Offering to save is the only proactive part, and it is deliberately rare: at
+# most once per meal, only when should_offer_save says the meal is one they
+# repeat, and never again for a meal they have said no to.
+
+_SUGGESTED = {"breakfast": "usual breakfast", "lunch": "daily lunch",
+              "dinner": "usual dinner", "snack": "usual snack"}
+
+
+def _title_words(title: str) -> set:
+    return {w for w in re.findall(r"[a-z]{3,}", (title or "").lower())
+            if w not in {"with", "and", "the", "some", "had", "for", "ate"}}
+
+
+def suggest_name(meal: Dict[str, Any], taken: set) -> str:
+    """A name they can accept with "yes": 'daily lunch', then 'daily lunch 2'."""
+    base = _SUGGESTED.get((meal.get("type") or "").lower(), "usual meal")
+    name, n = base, 2
+    while saved_meals.normalize(name) in taken:
+        name, n = f"{base} {n}", n + 1
+    return name
+
+
+#: How alike two meals' words must be to count as the same meal.
+SAME_MEAL = 0.6
+
+#: How many recent logged meals to look through for a repeat (about two weeks).
+OFFER_LOOKBACK = 40
+
+
+def _meal_words(meal: Dict[str, Any]) -> set:
+    """The title's words plus each item's — the title is the member's phrasing,
+    the items catch the same lunch described two ways."""
+    words = _title_words(meal.get("title") or "")
+    for item in meal.get("items") or []:
+        words |= _title_words(item.get("name") or "")
+    return words
+
+
+def should_offer_save(meal: Dict[str, Any], history: list, saved: list,
+                      declined: list) -> bool:
+    """Whether to ask "want to save this as a shortcut?" after logging `meal`.
+
+    meal      the meal just logged ({type, title, items, totals})
+    history   meals logged before it, newest first (each a {type, title, ...})
+    saved     their live saved meals' `meal` dicts
+    declined  meals they already said no to saving ({title})
+
+    Asking too often turns a helpful offer into a nag; asking never means the
+    feature is only found by members who guess it exists.
+
+    The rule: offer the SECOND time they log what is recognisably the same meal,
+    and never for a meal already saved or one they turned down. Once is a meal;
+    twice is a habit worth a shortcut.
+    """
+    words = _meal_words(meal)
+    if not words:
+        return False
+
+    def same(other: Dict[str, Any]) -> bool:
+        theirs = _meal_words(other)
+        # Jaccard on the words: "chicken rice bowl" and "rice bowl with chicken"
+        # are 1.0, "chicken salad" against "chicken rice bowl" is 0.25.
+        return bool(theirs) and len(words & theirs) / len(words | theirs) >= SAME_MEAL
+
+    if any(same(m) for m in saved) or any(same(m) for m in declined):
+        return False
+    return any(same(m) for m in history[:OFFER_LOOKBACK])
+
+
+def _save_offer(user_id: str, db: Any, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The offer for a just-logged draft, or None. Never costs the log."""
+    try:
+        meal = row.get("meal") or {}
+        rows = saved_meals.active(user_id, db)
+        history = [d.get("meal") or {} for d in meal_drafts.recent_logged(user_id, db)
+                   if d.get("id") != row.get("id")]
+        no = [d.get("meal") or {} for d in saved_meals.declined(user_id, db)]
+        if not should_offer_save(meal, history, [r.get("meal") or {} for r in rows], no):
+            return None
+        name = suggest_name(meal, {saved_meals.normalize(r["name"]) for r in rows})
+        return {
+            "suggested_name": name,
+            # Sent by code as its own message after the reply (assistant
+            # _with_save_offer), so every member reads the same words.
+            "text": (f"You've had this before. Want me to save it as '{name}'? "
+                     f"Then just text '{name}' to log it — or give it any name you like."),
+            "note_for_you": "This offer goes out as its own message after your reply. "
+                            "Do NOT mention saving in your reply.",
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.info("log_writer.save_offer_failed", error=str(exc)[:120])
+        return None
+
+
+def _meal_for_saving(user_id: str, db: Any, draft_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """What "save that" points at: the open draft named by ref, else the newest
+    open draft, else the meal they most recently said yes to."""
+    drafts = meal_drafts.open_drafts(user_id, db)
+    if draft_id or drafts:
+        row = meal_drafts.resolve(drafts, draft_id)
+        if row:
+            return row
+    if draft_id:
+        for d in meal_drafts.recent_logged(user_id, db, limit=10):
+            if str(d.get("id") or "").lower().startswith(draft_id.strip().lower()):
+                return d
+        return None
+    logged = meal_drafts.recent_logged(user_id, db, limit=1)
+    return logged[0] if logged else None
+
+
+def save_meal(user_id: str, name: str, draft_id: Optional[str] = None) -> Dict[str, Any]:
+    name = (name or "").strip()
+    if not saved_meals.normalize(name):
+        return {"error": "need a name for it — suggest one ('daily lunch') and ask"}
+    db = get_supabase()
+    rows = saved_meals.active(user_id, db)
+    clash = next((r for r in rows if saved_meals.normalize(r["name"]) == saved_meals.normalize(name)), None)
+    if clash:
+        return {"error": f"'{clash['name']}' is already saved",
+                "existing": saved_meals.summary(clash),
+                "ask": "replace it, or pick another name?"}
+    source = _meal_for_saving(user_id, db, draft_id)
+    if not source:
+        return {"error": "no meal to save yet — have them tell you what's in it first"}
+    try:
+        row = saved_meals.add(user_id, db, name, source.get("meal") or {}, source.get("id"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("log_writer.saved_meal_failed", error=str(exc)[:160])
+        return {"error": "could not save that shortcut — try again"}
+    out = {"saved": True, **saved_meals.summary(row),
+           "tell_them": f"Next time just text '{row['name']}' — or 'half {row['name']}', "
+                        f"'{row['name']} x2'."}
+    if source.get("status") == "open":
+        out["note"] = "Saved as a shortcut only — this draft is still NOT logged."
+    return out
+
+
+async def log_saved_meal(user_id: str, name: str, servings: float = 1.0,
+                         meal_type: str | None = None, day: str | None = None,
+                         remember_as: str | None = None) -> Dict[str, Any]:
+    db = get_supabase()
+    rows = saved_meals.active(user_id, db)
+    if not rows:
+        return {"error": "they have no saved meals yet", "how": "estimate it, then offer to save it"}
+    found = saved_meals.resolve(rows, name)
+    if "match" not in found:
+        return {"error": f"no saved meal called '{name}'",
+                "maybe": found["candidates"],
+                "ask": "if one of these is it, ask which; pass remember_as with what they "
+                       "said so next time it matches directly"}
+    row = found["match"]
+    try:
+        servings = float(servings or 1)
+    except (TypeError, ValueError):
+        servings = 1.0
+    if not 0 < servings <= 5:
+        return {"error": "servings should be between a bit and 5 — ask how much they had"}
+    meal = saved_meals.scaled(row.get("meal") or {}, servings)
+    meal["type"] = (meal_type or row.get("meal_type") or meal.get("type") or "snack").lower()
+    meal["title"] = row["name"] if servings == 1 else f"{row['name']} ×{servings:g}"
+    meal["id"] = f"asst-{int(datetime.now(timezone.utc).timestamp())}-{uuid.uuid4().hex[:6]}"
+    meal["logged_at"] = datetime.now(timezone.utc).isoformat()
+    out = await _post_meal(user_id, _day(day, user_id), meal)
+    if "error" in out:
+        return out
+    saved_meals.touch(user_id, db, row)
+    if remember_as:
+        saved_meals.add_alias(user_id, db, row, remember_as)
+    out["from_saved_meal"] = row["name"]
+    out["meal_id"] = meal["id"]
+    out["undo"] = "if they say undo/wrong, remove_meal with meal_id"
+    return out
+
+
+def list_saved_meals(user_id: str) -> Dict[str, Any]:
+    rows = saved_meals.active(user_id, get_supabase())
+    return {"saved_meals": [saved_meals.summary(r) for r in rows],
+            "none_yet": not rows}
+
+
+def edit_saved_meal(user_id: str, name: str, new_name: str | None = None,
+                    delete: bool = False) -> Dict[str, Any]:
+    db = get_supabase()
+    rows = saved_meals.active(user_id, db)
+    found = saved_meals.resolve(rows, name)
+    if "match" not in found:
+        return {"error": f"no saved meal called '{name}'", "maybe": found["candidates"]}
+    row = found["match"]
+    if delete:
+        saved_meals.update(user_id, db, row, {"status": "deleted"})
+        return {"deleted": row["name"], "note": "meals already logged from it stay logged"}
+    if new_name:
+        if any(saved_meals.normalize(r["name"]) == saved_meals.normalize(new_name)
+               for r in rows if r["id"] != row["id"]):
+            return {"error": f"'{new_name}' is already taken"}
+        # The old name keeps working — it is the word they have been texting.
+        aliases = [*(row.get("aliases") or []), row["name"]]
+        saved_meals.update(user_id, db, row, {"name": new_name.strip()[:60], "aliases": aliases})
+        return {"renamed": row["name"], "to": new_name.strip()}
+    return {"error": "say what to change: new_name, or delete=true"}
+
+
+def decline_save(user_id: str, draft_id: Optional[str] = None) -> Dict[str, Any]:
+    db = get_supabase()
+    source = _meal_for_saving(user_id, db, draft_id)
+    if source:
+        try:
+            saved_meals.decline(user_id, db, "declined", source.get("meal") or {})
+        except Exception as exc:  # noqa: BLE001
+            logger.info("log_writer.decline_failed", error=str(exc)[:120])
+    return {"ok": True, "note": "won't offer to save this one again"}
 
 
 # ── read-back ─────────────────────────────────────────────────────────────────

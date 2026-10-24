@@ -1,0 +1,307 @@
+"""Saved meals: "daily lunch" logs the lunch they already approved.
+
+Storage is faked; the matching (normalize, resolve, scaled, summary) is the
+real module, so these test the rules production uses.
+"""
+from __future__ import annotations
+
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.crud import saved_meals as real
+from app.services import assistant, assistant_tools, log_writer
+from tests.fake_drafts import FakeDrafts
+
+BOWL = {"meal_type": "lunch", "items": [
+    {"name": "chicken rice bowl", "portion": "1 bowl", "calories": 540, "protein_g": 38}]}
+
+
+class FakeSaved:
+    def __init__(self):
+        self.rows: list[dict] = []
+
+    def active(self, user_id, db=None):
+        return [r for r in self.rows if r["user_id"] == user_id and r["status"] == "active"]
+
+    def declined(self, user_id, db=None):
+        return [r for r in self.rows if r["user_id"] == user_id and r["status"] == "declined"]
+
+    def add(self, user_id, db, name, meal, source_draft_id=None):
+        row = {"id": uuid.uuid4().hex, "user_id": user_id, "name": name, "aliases": [],
+               "meal_type": meal.get("type"), "meal": meal, "status": "active", "use_count": 0}
+        self.rows.append(row)
+        return row
+
+    def decline(self, user_id, db, name, meal):
+        self.rows.append({"id": uuid.uuid4().hex, "user_id": user_id, "name": name,
+                          "aliases": [], "meal": meal, "status": "declined"})
+
+    def update(self, user_id, db, row, patch):
+        row.update(patch)
+        return True
+
+    def add_alias(self, user_id, db, row, alias):
+        row["aliases"] = [*row["aliases"], alias]
+        return True
+
+    def touch(self, user_id, db, row):
+        row["use_count"] = row.get("use_count", 0) + 1
+
+    def module(self):
+        return SimpleNamespace(
+            active=self.active, declined=self.declined, add=self.add, decline=self.decline,
+            update=self.update, add_alias=self.add_alias, touch=self.touch,
+            normalize=real.normalize, resolve=real.resolve, scaled=real.scaled,
+            summary=real.summary, PROMPT_CAP=real.PROMPT_CAP,
+        )
+
+
+@pytest.fixture
+def kitchen(monkeypatch):
+    drafts, saved, posted = FakeDrafts(), FakeSaved(), []
+    monkeypatch.setattr(log_writer, "get_supabase", lambda: MagicMock())
+    monkeypatch.setattr(log_writer, "meal_drafts", drafts.module())
+    monkeypatch.setattr(log_writer, "saved_meals", saved.module())
+    monkeypatch.setattr(log_writer, "_day", lambda day, uid=None: "2026-10-23")
+    monkeypatch.setattr(log_writer, "_parse_meal", AsyncMock(return_value=dict(BOWL)))
+
+    async def post(uid, day, meal):
+        posted.append(meal)
+        return {"logged": True, "name": meal["title"], "this_meal": meal["totals"],
+                "day_so_far": {"calories": sum(m["totals"]["calories"] for m in posted)},
+                "day": day}
+    monkeypatch.setattr(log_writer, "_post_meal", post)
+    return drafts, saved, posted
+
+
+async def _approved_lunch():
+    await log_writer.estimate_meal("u-1", "chicken rice bowl", "lunch")
+    return await log_writer.confirm_meal("u-1")
+
+
+# ── names ────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("said", ["daily lunch", "My Daily Lunch", "the daily lunch again",
+                                  "dialy lunch"])
+def test_the_ways_members_say_a_name_all_match(said):
+    rows = [{"name": "daily lunch", "aliases": []}, {"name": "usual breakfast", "aliases": []}]
+    assert real.resolve(rows, said)["match"]["name"] == "daily lunch"
+
+
+def test_a_vague_name_is_asked_about_not_guessed():
+    rows = [{"name": "work lunch", "aliases": []}, {"name": "gym lunch", "aliases": []}]
+    out = real.resolve(rows, "lunch")
+    assert "match" not in out and set(out["candidates"]) == {"work lunch", "gym lunch"}
+
+
+def test_the_usual_is_a_name_on_its_own():
+    assert real.normalize("the usual") == "the usual"
+
+
+def test_half_scales_items_and_totals():
+    meal = {"items": [{"name": "x", "calories": 540, "protein_g": 38}],
+            "totals": {"calories": 540, "protein_g": 38}}
+    half = real.scaled(meal, 0.5)
+    assert half["totals"]["calories"] == 270 and half["items"][0]["protein_g"] == 19
+    assert meal["totals"]["calories"] == 540  # the saved one is untouched
+
+
+# ── saving ───────────────────────────────────────────────────────────────────
+
+async def test_save_that_after_logging_saves_the_logged_meal(kitchen):
+    _, saved, _ = kitchen
+    await _approved_lunch()
+    out = log_writer.save_meal("u-1", "daily lunch")
+    assert out["saved"] and out["calories"] == 540
+    assert saved.rows[0]["meal"]["items"][0]["name"] == "chicken rice bowl"
+
+
+async def test_saving_an_open_draft_does_not_log_it(kitchen):
+    drafts, _, posted = kitchen
+    await log_writer.estimate_meal("u-1", "chicken rice bowl", "lunch")
+    out = log_writer.save_meal("u-1", "daily lunch")
+    assert out["saved"] and "NOT logged" in out["note"]
+    assert posted == [] and len(drafts.open_drafts("u-1")) == 1
+
+
+async def test_a_taken_name_is_refused_not_overwritten(kitchen):
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    out = log_writer.save_meal("u-1", "Daily Lunch")
+    assert "already saved" in out["error"]
+
+
+async def test_nothing_to_save_says_so(kitchen):
+    assert "no meal" in log_writer.save_meal("u-1", "daily lunch")["error"]
+
+
+# ── using ────────────────────────────────────────────────────────────────────
+
+async def test_the_name_logs_the_saved_numbers_without_reparsing(kitchen):
+    _, saved, posted = kitchen
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    log_writer._parse_meal.reset_mock()
+
+    out = await log_writer.log_saved_meal("u-1", "my daily lunch")
+    assert out["logged"] and out["from_saved_meal"] == "daily lunch"
+    assert posted[-1]["totals"]["calories"] == 540
+    log_writer._parse_meal.assert_not_called()
+    assert saved.rows[0]["use_count"] == 1
+
+
+async def test_each_use_is_its_own_entry(kitchen):
+    _, _, posted = kitchen
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    a = await log_writer.log_saved_meal("u-1", "daily lunch")
+    b = await log_writer.log_saved_meal("u-1", "daily lunch")
+    assert a["meal_id"] != b["meal_id"] and posted[-1]["id"] == b["meal_id"]
+
+
+async def test_half_logs_half(kitchen):
+    _, _, posted = kitchen
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    await log_writer.log_saved_meal("u-1", "daily lunch", servings=0.5)
+    assert posted[-1]["totals"]["calories"] == 270
+
+
+async def test_a_confirmed_near_miss_is_remembered(kitchen):
+    _, saved, _ = kitchen
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    await log_writer.log_saved_meal("u-1", "daily lunch", remember_as="the bowl")
+    assert "the bowl" in saved.rows[0]["aliases"]
+
+
+async def test_rename_keeps_the_old_name_working(kitchen):
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    log_writer.edit_saved_meal("u-1", "daily lunch", new_name="work lunch")
+    out = await log_writer.log_saved_meal("u-1", "daily lunch")
+    assert out["from_saved_meal"] == "work lunch"
+
+
+async def test_deleted_shortcuts_stop_matching(kitchen):
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    log_writer.edit_saved_meal("u-1", "daily lunch", delete=True)
+    assert "error" in await log_writer.log_saved_meal("u-1", "daily lunch")
+
+
+# ── the offer ────────────────────────────────────────────────────────────────
+
+async def test_offer_follows_should_offer_save(kitchen, monkeypatch):
+    monkeypatch.setattr(log_writer, "should_offer_save", lambda *a: True)
+    out = await _approved_lunch()
+    assert out["offer_to_save"]["suggested_name"] == "daily lunch"
+    assert "'daily lunch'" in out["offer_to_save"]["text"]
+
+
+async def test_suggested_name_does_not_collide(kitchen, monkeypatch):
+    monkeypatch.setattr(log_writer, "should_offer_save", lambda *a: True)
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    out = await _approved_lunch()
+    assert out["offer_to_save"]["suggested_name"] == "daily lunch 2"
+
+
+async def test_a_broken_offer_never_costs_the_log(kitchen, monkeypatch):
+    def boom(*a):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(log_writer, "should_offer_save", boom)
+    out = await _approved_lunch()
+    assert out["logged"] and "offer_to_save" not in out
+
+
+# ── wiring ───────────────────────────────────────────────────────────────────
+
+async def test_saved_meal_tools_need_an_identity():
+    for name in ("save_meal", "log_saved_meal", "list_saved_meals",
+                 "edit_saved_meal", "decline_save"):
+        out = await assistant_tools.execute(name, {"name": "x"}, "u-1", can_write=False)
+        assert "error" in out, name
+    read_only = {d.name for d in assistant_tools.tools_for(False)[0].function_declarations}
+    assert not read_only & {"save_meal", "log_saved_meal", "list_saved_meals"}
+
+
+def test_saved_meals_are_in_the_prompt():
+    rows = [{"name": "daily lunch", "aliases": ["the bowl"], "meal_type": "lunch",
+             "meal": BOWL | {"totals": {"calories": 540}}, "use_count": 3}]
+    prompt = assistant._system_for(None, saved=rows)
+    assert "SAVED MEALS (their shortcuts" in prompt
+    assert "• daily lunch (also: the bowl) — chicken rice bowl, 540 kcal" in prompt
+
+
+# ── the offer arrives as its own message ─────────────────────────────────────
+
+OFFER = {"suggested_name": "daily lunch",
+         "text": "You've had this before. Want me to save it as 'daily lunch'? ..."}
+
+
+def test_the_offer_is_appended_as_a_separate_bubble():
+    from app.services import plain_text
+    reply = assistant._with_save_offer(
+        "Logged — 540 kcal.", [("confirm_meal", {"logged": True, "offer_to_save": OFFER})], [])
+    assert plain_text.bubbles(reply) == ["Logged — 540 kcal.", OFFER["text"]]
+
+
+def test_the_offer_is_made_once_per_conversation():
+    history = [{"role": "assistant", "content": "Logged.\n\n⁣\n\n" + OFFER["text"]}]
+    reply = assistant._with_save_offer(
+        "Logged — 540 kcal.", [("confirm_meal", {"offer_to_save": OFFER})], history)
+    assert reply == "Logged — 540 kcal."
+
+
+def test_no_offer_no_extra_bubble():
+    from app.services import plain_text
+    reply = assistant._with_save_offer("Logged.", [("confirm_meal", {"logged": True})], [])
+    assert plain_text.bubbles(reply) == ["Logged."]
+
+
+async def test_sendblue_sends_each_bubble_separately_after_a_pause(monkeypatch):
+    from app.api import sendblue_webhook
+    from app.services.plain_text import BUBBLE_BREAK
+    sent, slept = [], []
+    client = SimpleNamespace(send_message=AsyncMock(side_effect=lambda n, t: sent.append(t)))
+    monkeypatch.setattr(sendblue_webhook.asyncio, "sleep", AsyncMock(side_effect=slept.append))
+
+    await sendblue_webhook.send_bubbles(client, "+1555", "Logged — 540 kcal." + BUBBLE_BREAK + "Save it?")
+    assert sent == ["Logged — 540 kcal.", "Save it?"]
+    assert slept == [sendblue_webhook.BUBBLE_PAUSE_S]
+
+
+# ── when to offer ────────────────────────────────────────────────────────────
+
+LUNCH = {"title": "chicken rice bowl", "items": [{"name": "chicken"}, {"name": "rice"}]}
+
+
+def test_offered_the_second_time_the_same_meal_is_logged():
+    again = {"title": "rice bowl with chicken", "items": [{"name": "rice"}, {"name": "chicken"}]}
+    assert log_writer.should_offer_save(LUNCH, [again], [], [])
+
+
+def test_not_offered_the_first_time():
+    assert not log_writer.should_offer_save(LUNCH, [{"title": "oatmeal with berries"}], [], [])
+
+
+def test_not_offered_when_already_saved_or_declined():
+    assert not log_writer.should_offer_save(LUNCH, [LUNCH], [LUNCH], [])
+    assert not log_writer.should_offer_save(LUNCH, [LUNCH], [], [{"title": "chicken rice bowl"}])
+
+
+def test_a_different_meal_sharing_one_word_is_not_a_repeat():
+    salad = {"title": "chicken salad", "items": [{"name": "chicken"}, {"name": "lettuce"}]}
+    assert not log_writer.should_offer_save(LUNCH, [salad], [], [])
+
+
+async def test_a_missing_table_is_a_message_not_a_crash(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError('relation "saved_meals" does not exist')
+    monkeypatch.setattr(log_writer, "list_saved_meals", boom)
+    out = await assistant_tools.execute("list_saved_meals", {}, "u-1", can_write=True)
+    assert "isn't available" in out["error"] or "aren't available" in out["error"]
