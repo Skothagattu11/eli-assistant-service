@@ -39,8 +39,16 @@ PROMPT_CAP = 15
 #: How close a spelling has to be to count as the same name ("dialy lunch").
 FUZZY_CUTOFF = 0.82
 
-_FILLER = {"my", "the", "a", "an", "usual", "again", "same", "as", "log", "had",
+_FILLER = {"my", "the", "a", "an", "again", "same", "as", "log", "had",
            "ate", "i", "today", "please", "saved", "shortcut", "favorite", "favourite"}
+
+#: Words members swap freely for the same habit. "my regular lunch" was texted
+#: about a meal saved as "daily lunch" and needed an extra "did you mean?" turn;
+#: dropping these makes both "lunch". Two shortcuts that differ only by one of
+#: these ("usual lunch", "daily lunch") then count as one name, so saving the
+#: second is refused as a duplicate rather than becoming a guess later.
+_HABIT = {"usual", "regular", "daily", "normal", "typical", "standard",
+          "everyday", "go-to", "goto"}
 
 
 def _now() -> str:
@@ -48,11 +56,23 @@ def _now() -> str:
 
 
 def normalize(name: str) -> str:
-    """'My Daily Lunch!' → 'daily lunch'. Filler goes, unless that leaves nothing
-    ('the usual' is a perfectly good name on its own)."""
-    words = re.findall(r"[a-z0-9']+", (name or "").lower())
-    kept = [w for w in words if w not in _FILLER]
-    return " ".join(kept or words)
+    """'My Regular Lunch!' → 'lunch'. Filler and habit words go, unless that
+    leaves nothing: then only filler goes, so 'the usual' and 'my usual' are
+    both 'usual' — a perfectly good name on its own."""
+    words = _words(name)
+    kept = [w for w in words if w not in _FILLER and w not in _HABIT]
+    return " ".join(kept or [w for w in words if w not in _FILLER] or words)
+
+
+def _words(name: str) -> List[str]:
+    return re.findall(r"[a-z0-9'-]+", (name or "").lower())
+
+
+def _spelled(name: str) -> str:
+    """Filler gone, habit words kept — for catching a typo ('dialy lunch'),
+    which normalize cannot see because the misspelt word is not a habit word."""
+    words = _words(name)
+    return " ".join([w for w in words if w not in _FILLER] or words)
 
 
 def active(user_id: str, db: Any) -> List[Dict[str, Any]]:
@@ -90,6 +110,10 @@ def resolve(rows: List[Dict[str, Any]], said: str) -> Dict[str, Any]:
     close = difflib.get_close_matches(want, list(names), n=3, cutoff=FUZZY_CUTOFF)
     if len(close) == 1:
         return {"match": names[close[0]]}
+    spelled = {_spelled(r["name"]): r for r in rows}
+    typo = difflib.get_close_matches(_spelled(said), list(spelled), n=3, cutoff=FUZZY_CUTOFF)
+    if len(typo) == 1:
+        return {"match": spelled[typo[0]]}
     # Words in common ("lunch") are a hint, not a match.
     loose = close or [n for n in names if set(n.split()) & set(want.split())]
     return {"candidates": [names[n]["name"] for n in loose][:4]}

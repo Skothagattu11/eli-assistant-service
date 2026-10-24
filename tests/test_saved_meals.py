@@ -98,7 +98,7 @@ def test_a_vague_name_is_asked_about_not_guessed():
 
 
 def test_the_usual_is_a_name_on_its_own():
-    assert real.normalize("the usual") == "the usual"
+    assert real.normalize("the usual") == real.normalize("my usual") == "usual"
 
 
 def test_half_scales_items_and_totals():
@@ -305,3 +305,22 @@ async def test_a_missing_table_is_a_message_not_a_crash(monkeypatch):
     monkeypatch.setattr(log_writer, "list_saved_meals", boom)
     out = await assistant_tools.execute("list_saved_meals", {}, "u-1", can_write=True)
     assert "isn't available" in out["error"] or "aren't available" in out["error"]
+
+
+# ── habit words are interchangeable ──────────────────────────────────────────
+
+@pytest.mark.parametrize("said", ["my regular lunch", "usual lunch", "normal lunch", "lunch"])
+def test_regular_usual_daily_all_mean_the_same_saved_meal(said):
+    rows = [{"name": "daily lunch", "aliases": []}, {"name": "usual breakfast", "aliases": []}]
+    assert real.resolve(rows, said)["match"]["name"] == "daily lunch"
+
+
+def test_the_usual_alone_is_still_its_own_name():
+    rows = [{"name": "the usual", "aliases": []}, {"name": "daily lunch", "aliases": []}]
+    assert real.resolve(rows, "my usual")["match"]["name"] == "the usual"
+
+
+async def test_regular_lunch_is_a_duplicate_of_daily_lunch(kitchen):
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    assert "already saved" in log_writer.save_meal("u-1", "regular lunch")["error"]
