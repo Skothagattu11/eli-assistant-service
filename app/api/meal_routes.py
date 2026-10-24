@@ -18,7 +18,7 @@ from fastapi import APIRouter, BackgroundTasks, Header
 from pydantic import BaseModel
 
 from app.core.config import settings, get_p_headers
-from app.services import ai_consent
+from app.services import ai_consent, ai_gateway
 from app.services.gemini_client import get_client, make_config, extract_json, FLASH, FLASH_LITE
 
 logger = structlog.get_logger(__name__)
@@ -230,6 +230,7 @@ async def _write_meal_background(
 async def analyze_meal(req: AnalyzeRequest, authorization: Optional[str] = Header(None)):
     """Step 1: Parse food description with Gemini, check for conflicts."""
     ai_consent.refuse_if_declined(req.user_id)
+    ai_gateway.bind_subject(req.user_id)
     date_str = req.date or _today(req.user_id)
     auth_token = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
 

@@ -15,18 +15,33 @@ logger = structlog.get_logger(__name__)
 FLASH = "gemini-2.5-flash"
 FLASH_LITE = "gemini-2.5-flash-lite"
 
-_client: genai.Client | None = None
+_client = None
 
 
-def get_client() -> genai.Client:
+def get_client():
+    """The Gemini client every caller uses: the SDK client behind the privacy
+    gateway (consent, media metadata, identifiers — see ai_gateway). Vertex
+    only, which is what the Google Cloud BAA covers; never an API key."""
     global _client
     if _client is None:
-        _client = genai.Client(
+        from app.services.ai_gateway import GatewayClient  # noqa: PLC0415
+
+        _client = GatewayClient(genai.Client(
             vertexai=True,
             project=os.getenv("GOOGLE_CLOUD_PROJECT"),
             location=os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),
-        )
+        ))
     return _client
+
+
+def warn_if_api_key() -> None:
+    """Log loudly if a Gemini API key is configured. Requests here go through
+    Vertex under the BAA; a key means someone may switch a call to the consumer
+    API, which the BAA does not cover."""
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        if os.getenv(name):
+            logger.error("gemini_client.api_key_present", var=name,
+                         note="Vertex only - the BAA does not cover the Gemini API")
 
 
 def make_config(

@@ -10,13 +10,15 @@ For each expired session:
 2. Write to chat_history
 3. Mark chat_session is_active = False
 """
+import re
+
 import structlog
 from datetime import datetime, timedelta, timezone
 
 from app.core.database import get_supabase
 from app.crud.chat_history import archive_session
 from app.crud.sessions import redact_tokens
-from app.services import ai_consent
+from app.services import ai_consent, ai_gateway
 from app.services.gemini_client import get_client, make_config, FLASH_LITE
 
 logger = structlog.get_logger(__name__)
@@ -35,7 +37,32 @@ what it needs to pick up where this left off. In 3-6 sentences cover:
 - What they seemed to need from the conversation
 
 Be specific and factual. Never include links, codes or tokens, and never their
-name, email, phone number, address or birthday. No bullet points, no markdown."""
+name, email, phone number, address or birthday. Never write down a wearable
+reading (sleep hours, HRV, heart rate, recovery, steps, strain, stress, SpO2,
+temperature): say what the conversation was about ("talked about a poor week of
+sleep"), not the numbers. No bullet points, no markdown."""
+
+
+# Wearable readings must not settle into memory. This summary is fed back to
+# the model every turn for weeks, and Garmin's terms (privacy policy §7) bar
+# building an AI knowledge base from their data. The prompt asks; this checks.
+_WEARABLE = re.compile(
+    r"\b(hrv|heart rate|rhr|bpm|pulse|sleep|slept|recovery|readiness|strain|stress|"
+    r"body battery|spo2|oxygen|temperature|temp|respirat\w*|steps?|vo2)\b", re.I)
+_READING = re.compile(
+    r"\b\d+(?:[.:,]\d+)?\s*(?:h\d{1,2}(?:m(?:in)?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|ms|bpm|%|k|steps|°\s*[cf]?|"
+    r"degrees)?(?:\s*\d+\s*m(?:in)?s?)?(?![\w])", re.I)
+
+
+def strip_wearable_numbers(summary: str) -> str:
+    """Numbers out of every sentence that mentions a wearable signal. Food,
+    water and weight sentences keep theirs: the member typed those themselves."""
+    out = []
+    for sentence in re.split(r"(?<=[.!?])\s+", summary or ""):
+        if _WEARABLE.search(sentence) and re.search(r"\d", sentence):
+            sentence = re.sub(r"\s{2,}", " ", _READING.sub("", sentence)).replace(" ,", ",").replace(" .", ".")
+        out.append(sentence)
+    return " ".join(out).strip()
 
 
 async def _summarise_transcript(history: list) -> str:
@@ -62,7 +89,7 @@ async def _summarise_transcript(history: list) -> str:
             contents=prompt,
             config=config,
         )
-        return response.text.strip()
+        return strip_wearable_numbers(response.text.strip())
     except Exception as e:
         logger.warning("Archive summary generation failed", error=str(e))
         # Fallback: use the existing session_summary if LLM fails
@@ -148,8 +175,10 @@ async def archive_expired_sessions() -> int:
             # Generate LLM summary; fall back to existing session_summary.
             # Only with an explicit AI yes: a nightly job is nobody's request,
             # so NULL is not consent here (ai_consent.py).
-            summary = (await _summarise_transcript(history)
-                       if ai_consent.granted(user_id) else "")
+            summary = ""
+            if ai_consent.granted(user_id):
+                with ai_gateway.use_subject(user_id, "summary", background=True):
+                    summary = await _summarise_transcript(history)
             if not summary and existing_summary:
                 summary = existing_summary
 

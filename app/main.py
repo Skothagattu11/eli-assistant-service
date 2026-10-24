@@ -40,6 +40,9 @@ async def lifespan(app: FastAPI):
             "will send no X-Service-Key header and may receive 401 in production. "
             "Set PERSONALIZATION_SERVICE_KEY to match SERVICE_API_KEY on hos-personalization-api."
         )
+    from app.services.gemini_client import warn_if_api_key  # noqa: PLC0415
+
+    warn_if_api_key()
     yield
     logger.info("Stopping reminder scheduler")
     stop_scheduler()
@@ -290,8 +293,9 @@ async def chat_message(payload: dict,
 
     if not user_id or not text:
         return {"reply": "Missing user_id or message.", "intent": "error"}
-    from app.services import ai_consent
+    from app.services import ai_consent, ai_gateway
     ai_consent.refuse_if_declined(user_id)
+    ai_gateway.bind_subject(user_id)
 
     db = get_supabase()
 

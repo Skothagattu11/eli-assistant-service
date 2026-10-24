@@ -36,7 +36,7 @@ from app.handlers.rehab_handler import handle_rehab
 from app.core.database import get_user_local_date
 from app.services.context_service import ContextService
 from app.services.intent_router import IntentRouter, Intent
-from app.services import assistant
+from app.services import ai_gateway, assistant
 
 logger = structlog.get_logger(__name__)
 _intent_router = IntentRouter()
@@ -106,7 +106,14 @@ async def _patch_checkin_rating(user_id: str, date_str: str, rating: int) -> Non
         logger.warning("Checkin rating patch failed", user_id=user_id, error=str(e))
 
 
-async def dispatch(
+async def dispatch(user_id: str, *args, **kwargs) -> tuple[Optional[str], str]:
+    """`_dispatch` with every model call inside it attributed to this member,
+    so the AI gateway checks their consent and keeps their identifiers out."""
+    with ai_gateway.use_subject(user_id, "chat"):
+        return await _dispatch(user_id, *args, **kwargs)
+
+
+async def _dispatch(
     user_id: str,
     text: str,
     conversation_id: str,

@@ -399,7 +399,7 @@ class TestDispatchSendsPhotosToTheAssistant:
 
         from app.services import message_dispatch
 
-        src = inspect.getsource(message_dispatch.dispatch)
+        src = inspect.getsource(message_dispatch._dispatch)
         assert "if image is not None:" in src
         assert "intent = Intent.QUESTION" in src
 
@@ -408,7 +408,7 @@ class TestDispatchSendsPhotosToTheAssistant:
 
         from app.services import message_dispatch
 
-        src = inspect.getsource(message_dispatch.dispatch)
+        src = inspect.getsource(message_dispatch._dispatch)
         assert "image=image" in src
 
     def test_a_failed_read_does_not_fall_through_to_a_blind_handler(self):
@@ -418,7 +418,7 @@ class TestDispatchSendsPhotosToTheAssistant:
 
         from app.services import message_dispatch
 
-        src = inspect.getsource(message_dispatch.dispatch)
+        src = inspect.getsource(message_dispatch._dispatch)
         assert "if not reply and image is not None:" in src
 
 
@@ -430,7 +430,7 @@ class TestTheAssistantAttachesTheImageLast:
 
         from app.services import assistant
 
-        src = inspect.getsource(assistant.run)
+        src = inspect.getsource(assistant._run)
         text_at = src.index("types.Part(text=text)")
         image_at = src.index("types.Part.from_bytes")
         assert text_at < image_at
@@ -469,7 +469,7 @@ class TestWhatGoesInTheTranscript:
 
         from app.services import message_dispatch
 
-        src = inspect.getsource(message_dispatch.dispatch)
+        src = inspect.getsource(message_dispatch._dispatch)
         assert "history_text or text" in src
 
     def test_the_transcript_line_cannot_be_mistaken_for_a_meal_description(self):

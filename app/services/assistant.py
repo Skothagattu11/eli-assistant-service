@@ -25,15 +25,18 @@ Tool results go back as `function_response` parts in one Content, which is what
 the SDK expects when several calls come back in a single turn — appending them
 as separate user turns makes the model lose which answer belonged to which call.
 
-WHY THE LINKS ARE NOT POST-PROCESSED
+WHY THE LINKS ARE STAND-IN URLS, NOT PLACEHOLDERS
 
-It is tempting to have the model emit a placeholder and substitute real URLs
-afterwards, so a token can never be hallucinated. It is also wrong: the model
-then cannot phrase around the link ("here's water, and sleep if you get to it"),
-and a placeholder it forgets to emit is a reply with no way to act. Instead the
-tool returns the real URL and the model is told to use it verbatim — and
-`_links_are_real` checks that, dropping to a deterministic reply if it invents
-one. Trust, then verify, then fall back.
+A link's fragment is a week-long access code to the member's vitals, so it may
+not reach the model (privacy gateway, docs/2026-10-24-eli-ai-privacy-gateway.md).
+A {{token}} placeholder would be wrong: the model cannot phrase around it
+("here's water, and sleep if you get to it"), and one it forgets is a reply with
+no way to act. So the model is given a URL that is still a URL —
+https://entropylifestyle.com/l/1 — and uses it exactly as it used the real one.
+`_links_are_real` checks every stand-in in the reply was issued this turn,
+dropping to a deterministic reply if one was invented, and only then are the
+stand-ins swapped for the real links (ai_handles). Trust, then verify, then
+fall back — the same rule, without the code ever leaving.
 """
 from __future__ import annotations
 
@@ -45,6 +48,8 @@ import structlog
 from google.genai import types
 
 from app.services.assistant_tools import _resolve_day, _short_url, _vitals_token, execute, tools_for
+from app.services import ai_gateway
+from app.services.ai_handles import TurnHandles
 from app.services.gemini_client import FLASH, get_client, make_config
 
 logger = structlog.get_logger(__name__)
@@ -1137,14 +1142,32 @@ async def run(
         if answered:
             return answered, []
 
+    # Every model call below is for this member: the gateway checks their
+    # consent and keeps their identifiers out (ai_gateway).
+    with ai_gateway.use_subject(user_id, surface="app" if surface else "imessage"):
+        return await _run(user_id, text, history, ctx, can_write, memory,
+                          image, image_mime, surface, media)
+
+
+async def _run(user_id: str, text: str, history: List[Dict[str, str]] | None, ctx: Any | None,
+               can_write: bool, memory: str, image: bytes | None, image_mime: str,
+               surface: str, media: List[tuple[bytes, str]] | None) -> tuple[str | None, List[str]]:
     client = get_client()
     turn_started = datetime.now(timezone.utc)
     people_chs = _people(user_id) if can_write else []
+    # Record ids and link codes never reach the model: it sees per-turn
+    # handles and stand-in URLs instead (ai_handles).
+    from app.crud import meal_drafts  # noqa: PLC0415
+
+    handles = TurnHandles()
+    drafts = _open_drafts(user_id) if can_write else []
+    system = _system_for(ctx, memory, drafts, people_chs,
+                         _saved_meals(user_id) if can_write else [])
+    for d in drafts:
+        ref = meal_drafts.ref(d)
+        system = system.replace(f"ref {ref} —", f"ref {handles.handle(ref, 'draft')} —")
     config = make_config(
-        system_instruction=_system_for(ctx, memory, _open_drafts(user_id) if can_write else [],
-                                       people_chs,
-                                       _saved_meals(user_id) if can_write else [])
-        + (("\n\n" + surface) if surface else ""),
+        system_instruction=system + (("\n\n" + surface) if surface else ""),
         temperature=0.4, max_tokens=700,
         tools=tools_for(can_write),
     )
@@ -1209,13 +1232,14 @@ async def run(
             reply = (resp.text or "").strip()
             if not reply:
                 return None, list(issued)
-            if not _links_are_real(reply, issued_set):
+            if not _links_are_real(reply, handles.stand_ins()):
                 logger.warning("assistant.hallucinated_link", user_id=user_id)
                 # Do not send a dead link. The one real URL we have beats a
                 # plausible-looking token that goes nowhere.
                 if issued:
                     return f"Here you go: {issued[-1]}", list(issued)
                 return None, list(issued)
+            reply = handles.restore_links(reply)
             if estimated_only:
                 reply = _no_false_logged(reply)
             if can_write:
@@ -1234,7 +1258,7 @@ async def run(
 
         parts: list[types.Part] = []
         for call in calls:
-            args = dict(call.args or {})
+            args = handles.resolve_args(dict(call.args or {}))
             result = await execute(call.name, args, user_id, can_write=can_write)
             ok = not (isinstance(result, dict) and "error" in result)
             if ok:
@@ -1256,7 +1280,7 @@ async def run(
                 issued.append(url)
                 issued_set.add(url)
             parts.append(
-                types.Part.from_function_response(name=call.name, response=result)
+                types.Part.from_function_response(name=call.name, response=handles.outbound(result))
             )
         contents.append(types.Content(role="user", parts=parts))
 

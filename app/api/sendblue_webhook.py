@@ -50,7 +50,7 @@ from app.crud.sessions import append_exchange
 from app.services.assistant_tools import _short_url, _vitals_token, revoke_vitals_links
 from app.services.message_dispatch import dispatch
 from app.services.sendblue_client import get_sendblue_client
-from app.services import ai_consent, eli_groups, onboarding, plain_text
+from app.services import ai_consent, ai_gateway, eli_groups, onboarding, plain_text
 
 logger = structlog.get_logger(__name__)
 
@@ -672,7 +672,10 @@ async def process_inbound(body: dict) -> dict:
         await client.send_message(from_number, refusal)
         logger.info("sendblue.ai_consent_refused")
         return {"status": "ai_consent_off"}
-    out = await _answer(user_id, from_number, text, media_url, client, db, body)
+    # The photo reader and the assistant both call the model; both are for
+    # this member (ai_gateway: consent, identifiers).
+    with ai_gateway.use_subject(user_id, "imessage"):
+        out = await _answer(user_id, from_number, text, media_url, client, db, body)
     if disclose:
         await client.send_message(from_number, ai_consent.DISCLOSURE)
     return out

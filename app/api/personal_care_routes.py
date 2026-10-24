@@ -30,7 +30,7 @@ from app.core.auth import member_or_service, service_only
 from app.core import database
 import hashlib
 
-from app.services import ai_consent, obf_client, pc_extract, pc_rule_pipeline, pc_ruleset
+from app.services import ai_consent, ai_gateway, obf_client, pc_extract, pc_rule_pipeline, pc_ruleset
 from app.services.pc_products import MIN_INGREDIENTS, find_by_name as _find_by_name, tokens as _tokens
 from app.services.pc_products import write_back as _write_back
 from app.services.pc_normalizer import RulesetIndex, parse
@@ -143,6 +143,7 @@ async def extract_ingredients(
                                        with that name, or null ("flip it over").
     """
     ai_consent.refuse_if_declined(_caller or user_id)
+    ai_gateway.bind_subject(_caller or user_id)
     image_bytes = await image.read()
     if len(image_bytes) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="Image too large")

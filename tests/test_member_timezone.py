@@ -145,6 +145,6 @@ class TestEveryCallSiteGotTheFix:
 
         from app.services import assistant
 
-        src = inspect.getsource(assistant.run)
+        src = inspect.getsource(assistant._run)
         assert '_resolve_day(args.get("day"))' not in src
         assert '_resolve_day(args.get("day"), user_id)' in src

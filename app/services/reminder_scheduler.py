@@ -15,7 +15,7 @@ from app.crud.activations import get_active_activations, update_last_reminder_se
 from app.crud.sessions import get_session, save_session
 from app.services.context_service import ContextService, UserContext
 from app.services.gemini_client import get_client, make_config, FLASH
-from app.services import ai_consent, activity_checkin, challenge_moments, digest, draft_nudges, log_writer
+from app.services import ai_consent, ai_gateway, activity_checkin, challenge_moments, digest, draft_nudges, log_writer
 from app.services.sendblue_client import get_sendblue_client
 
 logger = structlog.get_logger(__name__)
@@ -183,11 +183,12 @@ async def _build_morning_message(
         try:
             client = get_client()
             config = make_config(system_instruction=system_prompt, temperature=0.5, max_tokens=180)
-            resp = await client.aio.models.generate_content(
-                model=FLASH,
-                contents=user_prompt,
-                config=config,
-            )
+            with ai_gateway.use_subject(ctx.user_id, "reminder", background=True):
+                resp = await client.aio.models.generate_content(
+                    model=FLASH,
+                    contents=user_prompt,
+                    config=config,
+                )
             message = (resp.text or "").strip()
             if message:
                 return message
@@ -366,11 +367,12 @@ async def _build_evening_summary(ctx: UserContext, tasks_completed: int, tasks_t
         try:
             client = get_client()
             config = make_config(system_instruction=system_prompt, temperature=0.4, max_tokens=120)
-            resp = await client.aio.models.generate_content(
-                model=FLASH,
-                contents=user_prompt,
-                config=config,
-            )
+            with ai_gateway.use_subject(ctx.user_id, "reminder", background=True):
+                resp = await client.aio.models.generate_content(
+                    model=FLASH,
+                    contents=user_prompt,
+                    config=config,
+                )
             summary = (resp.text or "").strip()
             if summary:
                 return summary
