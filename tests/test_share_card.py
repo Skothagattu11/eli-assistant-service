@@ -82,6 +82,7 @@ class TestTheCardLink:
         async def _tok(_uid):
             return "abcdefghij"
         monkeypatch.setattr(at, "_vitals_token", _tok)
+        monkeypatch.setattr(at, "_campaign_card_token", lambda *a: None)
         args = {"kind": kind}
         if day:
             args["day"] = day
@@ -146,3 +147,101 @@ class TestTheToolIsOffered:
 
         assert "share_card" in SYSTEM
         assert "Want today's card to share?" in SYSTEM
+
+
+class TestTheCampaignCard:
+    """A share-card campaign delivery (hos-energy-app docs/share-cards/SPEC.md)
+    beats the website card when the member has one for that kind and day; with
+    none, the website /m link is exactly what it was."""
+
+    TOKEN = "Abc_def-ghijklmnopqrstuvwx12"
+
+    def _db(self, monkeypatch, rows):
+        from unittest.mock import MagicMock
+
+        seen = {}
+
+        class Q:
+            def __getattr__(self, name):
+                def f(*a, **k):
+                    seen.setdefault(name, []).append(a)
+                    return self
+                return f
+
+            def execute(self):
+                return MagicMock(data=rows)
+
+        db = MagicMock()
+        db.table = lambda name: (seen.setdefault("table", []).append(name), Q())[1]
+        monkeypatch.setattr("app.core.database.get_supabase", lambda: db)
+        return seen
+
+    def _row(self, kind="workout", status="sent", channel="push", token=None):
+        return {"token": token or self.TOKEN, "channel": channel,
+                "share_campaigns": {"status": status, "share_templates": {"kind": kind}}}
+
+    async def _run(self, monkeypatch, kind, rows, day=None):
+        from app.services import assistant_tools as at
+
+        async def _tok(_uid):
+            return "abcdefghij"
+        monkeypatch.setattr(at, "_vitals_token", _tok)
+        monkeypatch.setattr(at.log_writer, "_member_today",
+                            lambda _u: __import__("datetime").date(2026, 10, 24))
+        seen = self._db(monkeypatch, rows)
+        args = {"kind": kind}
+        if day:
+            args["day"] = day
+        out = await at.execute("share_card", args, "u-1", can_write=False)
+        return out, seen
+
+    async def test_a_live_campaign_card_is_the_app_link(self, monkeypatch):
+        out, seen = await self._run(monkeypatch, "workout", [self._row()])
+        assert out["url"] == f"https://app.entropylifestyle.com/card/{self.TOKEN}"
+        assert seen["table"] == ["share_deliveries"]
+        assert ("user_id", "u-1") in seen["eq"]
+        assert ("data_date", "2026-10-24") in seen["eq"]   # the member's today
+
+    async def test_yesterday_looks_up_yesterday(self, monkeypatch):
+        _, seen = await self._run(monkeypatch, "workout", [], day="yesterday")
+        assert ("data_date", "2026-10-23") in seen["eq"]
+
+    async def test_the_kind_maps_to_template_kinds(self, monkeypatch):
+        out, _ = await self._run(monkeypatch, "nutrition", [self._row(kind="food")])
+        assert out["url"].startswith("https://app.entropylifestyle.com/card/")
+        out, _ = await self._run(monkeypatch, "nutrition", [self._row(kind="workout")])
+        assert out["url"].startswith("https://entropylifestyle.com/m")
+
+    async def test_the_text_delivery_is_preferred(self, monkeypatch):
+        eli = "E" * 30
+        out, _ = await self._run(monkeypatch, "day", [
+            self._row(kind="daily", channel="push"),
+            self._row(kind="daily", channel="eli", token=eli)])
+        assert out["url"].endswith(eli)
+
+    async def test_a_draft_or_cancelled_campaign_is_not_used(self, monkeypatch):
+        for status in ("draft", "scheduled", "cancelled"):
+            out, _ = await self._run(monkeypatch, "workout", [self._row(status=status)])
+            assert out["url"].startswith("https://entropylifestyle.com/m"), status
+
+    async def test_no_campaign_keeps_the_website_card_unchanged(self, monkeypatch):
+        out, _ = await self._run(monkeypatch, "sunlight", [])
+        assert out["url"] == "https://entropylifestyle.com/m?share=sunlight#abcdefghij/sunlight"
+
+    async def test_a_workout_with_no_campaign_falls_back_to_the_day_card(self, monkeypatch):
+        out, _ = await self._run(monkeypatch, "workout", [])
+        assert out["url"] == "https://entropylifestyle.com/m?share=vitals#abcdefghij"
+
+    async def test_a_failed_lookup_is_the_fallback_not_an_error(self, monkeypatch):
+        from app.services import assistant_tools as at
+
+        def boom():
+            raise RuntimeError("db down")
+        monkeypatch.setattr("app.core.database.get_supabase", boom)
+        assert at._campaign_card_token("u-1", "workout", "2026-10-24") is None
+
+    def test_a_malformed_token_is_never_linked(self, monkeypatch):
+        from app.services import assistant_tools as at
+
+        self._db(monkeypatch, [self._row(token="short")])
+        assert at._campaign_card_token("u-1", "workout", "2026-10-24") is None
