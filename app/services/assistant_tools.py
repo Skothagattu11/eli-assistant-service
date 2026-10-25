@@ -303,15 +303,16 @@ DECLARATIONS = [
             "progress. Pick the kind from what the day holds: 'nutrition' when the "
             "conversation is about food they logged, 'sunlight' for a sun session, "
             "'weight' for a weigh-in, and 'day' for everything else - the whole day on "
-            "one card. The link opens the card ready to save or share, so do not explain "
-            "how; just send it."
+            "one card; 'workout' when they ask for the card of a workout they did. The "
+            "link opens the card ready to save or share, so do not explain how; just "
+            "send it."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
                 "kind": types.Schema(
                     type=types.Type.STRING,
-                    enum=["day", "nutrition", "sunlight", "weight"],
+                    enum=["day", "nutrition", "sunlight", "weight", "workout"],
                     description="Which card. 'day' is the whole day and the safe default.",
                 ),
                 "day": types.Schema(
@@ -983,6 +984,74 @@ def _short_url(code: str, metric: Optional[str], q: list[str]) -> str:
             + f"#{code}" + (f"/{metric}" if metric else ""))
 
 
+#: The app's card page (hos-energy-app docs/share-cards/SPEC.md, D5). Opens the
+#: card in the app, or on the website when the app is not installed.
+CARD_LINK_BASE = "https://app.entropylifestyle.com/card/"
+
+#: share_card tool kind -> share_templates.kind values that answer it.
+CAMPAIGN_KINDS = {
+    "day": ("daily", "vitals"),
+    "nutrition": ("food",),
+    "sunlight": ("sun",),
+    "weight": ("weight",),
+    "workout": ("workout",),
+}
+
+_CARD_TOKEN = re.compile(r"^[A-Za-z0-9_-]{24,128}$")
+
+
+def _campaign_card_token(user_id: str, kind: str, day_iso: str) -> Optional[str]:
+    """The token of a live share-card campaign delivery for this member, kind
+    and day, or None.
+
+    A campaign card (share_deliveries, minted by fn_share_campaign_materialize)
+    is designed by hand and drawn by the render service, so when one exists for
+    what the member is asking about it beats the generic /m card. Only an
+    existing delivery is reused: minting one here would need a campaign to hang
+    it on (campaign_id is NOT NULL), and a card nobody designed for this member
+    is exactly what the fallback already does.
+
+    Prefers the delivery that was sent by text (channel 'eli'), so opens and
+    shares are counted against the channel the member is in. Never raises: a
+    lookup that fails is the fallback, not an error.
+    """
+    kinds = CAMPAIGN_KINDS.get(kind)
+    if not kinds:
+        return None
+    try:
+        from app.core.database import get_supabase  # noqa: PLC0415
+
+        now = datetime.now(timezone.utc).isoformat()
+        res = (
+            get_supabase().table("share_deliveries")
+            .select("token, channel, created_at, "
+                    "share_campaigns!inner(status, share_templates!inner(kind))")
+            .eq("user_id", user_id)
+            .eq("data_date", day_iso)
+            .gt("expires_at", now)
+            .order("created_at", desc=True)
+            .limit(20)
+            .execute()
+        )
+        rows = res.data or []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.campaign_card_lookup_failed", error=str(exc)[:160])
+        return None
+
+    def live(r: dict) -> bool:
+        camp = r.get("share_campaigns") or {}
+        tpl = camp.get("share_templates") or {}
+        return (camp.get("status") in ("sending", "sent")
+                and tpl.get("kind") in kinds
+                and bool(_CARD_TOKEN.match(r.get("token") or "")))
+
+    usable = [r for r in rows if live(r)]
+    if not usable:
+        return None
+    usable.sort(key=lambda r: r.get("channel") != "eli")  # stable: newest eli first
+    return usable[0]["token"]
+
+
 async def revoke_vitals_links(user_id: str) -> None:
     """Every vitals link this member has stops working. Best effort: STOP must
     complete even if the API is down, and the links expire on their own."""
@@ -1374,12 +1443,23 @@ async def execute(
             "weight": ("weight", "weight"),
         }
         kind = (args.get("kind") or "day").strip().lower()
+        day = _resolve_day(args.get("day"), user_id)
+        # A campaign card for this kind and day, when the member has one: the
+        # app's /card/<token> page. Otherwise the website card below, unchanged.
+        card_token = _campaign_card_token(
+            user_id, kind, day or _iso(log_writer._member_today(user_id)))
+        if card_token:
+            return {
+                "url": CARD_LINK_BASE + card_token,
+                "card": kind,
+                "note": "Opens their card ready to save or share. Send the link on "
+                        "its own and say nothing about how to save it.",
+            }
         metric, share = CARDS.get(kind, CARDS["day"])
         token = await _vitals_token(user_id)
         if not token:
             return {"error": "could not make their card link just now"}
         q = [f"share={share}"]
-        day = _resolve_day(args.get("day"), user_id)
         if day:
             q.append(f"d={day}")
         return {

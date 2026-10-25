@@ -71,3 +71,43 @@ async def deregister(body: DeregisterRequest):
     if result.get("error"):
         raise HTTPException(status_code=502, detail=result["error"])
     return result
+
+
+# ── outbound: one text from another of our services ──────────────────────────
+#
+# hos-notification-system sends share-card campaigns' Eli deliveries here
+# (hos-energy-app docs/share-cards/SPEC.md, Phase 6). Service key only: it texts
+# an arbitrary member, so no member token can reach it. The opt-in rule and the
+# send live in app/services/outbound.py.
+
+_UUID = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+
+
+class OutboundRequest(BaseModel):
+    user_id: str = Field(..., pattern=_UUID)
+    text: str = Field(..., min_length=1, max_length=1000)
+    # Its own line under the text, so iMessage previews it. https only: this is
+    # a link we are vouching for in the member's thread.
+    link: Optional[str] = Field(None, max_length=500, pattern=r"^https://\S+$")
+
+
+@router.post("/outbound", dependencies=[Depends(_service_only)])
+async def outbound(body: OutboundRequest):
+    """Text one opted-in member.
+
+    200 {"status": "sent", "message_handle"}; 409 when the member has not opted
+    in to texts (or has said STOP) — the caller records that as a skip; 502
+    when Sendblue refused it.
+    """
+    from app.core.database import get_supabase  # noqa: PLC0415
+    from app.services import outbound as outbound_svc  # noqa: PLC0415
+
+    if not body.text.strip():
+        raise HTTPException(status_code=422, detail="text is empty")
+    try:
+        res = await outbound_svc.send(body.user_id, body.text, body.link, get_supabase())
+    except outbound_svc.NotOptedIn:
+        raise HTTPException(status_code=409, detail="not opted in")
+    except outbound_svc.SendFailed as exc:
+        raise HTTPException(status_code=502, detail=f"send failed: {exc}")
+    return {"status": "sent", "message_handle": (res or {}).get("message_handle")}
