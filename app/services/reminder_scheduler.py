@@ -673,24 +673,8 @@ async def _morning_extras(user_id: str, day: str, ctx) -> dict:
     except Exception as e:  # noqa: BLE001
         logger.warning("digest.challenges_failed", error=str(e)[:160])
 
-    # Today's session from each coach protocol they are working.
-    #
-    # Only `active` assignments come back — the endpoint excludes `locked`, which
-    # is what this member's most-recently-assigned protocol actually is ("Skin
-    # Health & Acne", awaiting intake and coach review). Locked means there is no
-    # plan yet, so reporting its tasks would be inventing an instruction.
-    try:
-        base = settings.PERSONALIZATION_API_URL.rstrip("/")
-        async with httpx.AsyncClient(timeout=10.0) as c:
-            r = await c.get(
-                f"{base}/api/v2/entropy/coach-protocol/{user_id}/today",
-                params={"for_date": day}, headers=get_p_headers())
-        if r.status_code == 200:
-            extras["coach"] = (r.json() or {}).get("protocols") or []
-        else:
-            logger.info("digest.coach_unavailable", status=r.status_code)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("digest.coach_failed", error=str(e)[:160])
+    # No coach-protocol fetch: the morning shows challenges, not protocols (see
+    # digest.build_morning). Expert-led challenges come with the challenges above.
 
     # Today's plan, already in hand from the context fetch above.
     extras["protocol_name"] = getattr(ctx, "protocol_name", "") or ""
