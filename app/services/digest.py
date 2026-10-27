@@ -725,6 +725,21 @@ def _join(names: list[str]) -> str:
     return ", ".join(names)
 
 
+def _by_group(challenges: Optional[list]) -> list:
+    """Same-titled challenges told apart by group: a member in the public and a
+    private group of Posture Reset is in two challenges, and each is named.
+    "Posture Reset (public group)", "Posture Reset (private group)"."""
+    cs = list(challenges or [])
+    titles = [(c.get("title") or "").strip() for c in cs]
+    out = []
+    for c, t in zip(cs, titles):
+        g = c.get("group")
+        if t and titles.count(t) > 1 and g in ("public", "private"):
+            c = {**c, "title": f"{t} ({g} group)"}
+        out.append(c)
+    return out
+
+
 def challenge_bullets(challenges: Optional[list]) -> list[str]:
     """What today needs, grouped by WHAT TO DO rather than listed per challenge.
 
@@ -1160,6 +1175,7 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
     # The challenge recap rides in the Yesterday section rather than the
     # Challenges one: it is history, and Challenges is the list of things that can
     # still be done today. Appended last so the metrics they logged come first.
+    challenges = _by_group(challenges)
     y_bullets = yesterday_bullets(yesterday, classes_this_week)
     kept = challenge_yesterday_bullet(challenges)
     if kept and y_bullets:

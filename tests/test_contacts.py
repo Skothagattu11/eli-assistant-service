@@ -195,3 +195,35 @@ async def test_nobody_outside_their_challenges(monkeypatch):
     db = _db_poke({})
     out = await contacts.poke("me", db, "kai_t")
     assert "error" in out and not db.rpc.called
+
+
+# xc55: people in runs (expert / Mix / template groups).
+
+def _runs():
+    return [
+        {"id": "pub", "title": "Posture Reset", "kind": "run", "group": "public", "members": 13,
+         "people": [{"user_id": "u-big", "username": "maya"}]},
+        {"id": "priv", "title": "Posture Reset", "kind": "run", "group": "private", "members": 1, "people": []},
+        {"id": "neck", "title": "Neck Posture Reset", "kind": "run", "group": "private", "members": 3,
+         "people": [{"user_id": "u-sam", "username": "sam_k"}]},
+    ]
+
+
+def test_only_the_small_group_prompts_an_ask_even_when_titles_collide():
+    from app.services import contacts
+    p = contacts.ask_candidate(_runs())
+    assert p["username"] == "sam_k"
+
+
+def test_the_ask_names_the_private_group():
+    from app.services import contacts
+    p = contacts.ask_candidate(_runs())
+    small = {"neck", "priv"}
+    assert "your private Neck Posture Reset group" in contacts.ask_text(p, small)
+
+
+def test_poke_stays_out_of_runs():
+    from app.services import contacts
+    p = contacts.people(_runs())[0]
+    ch, choices = contacts._which_challenge(p, None)
+    assert ch is None and choices == []
