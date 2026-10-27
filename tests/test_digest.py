@@ -1163,6 +1163,32 @@ class TestPlanTaskRemindersReachSendblueMembers:
         assert "prefixes = (" in src
         assert "startswith" in src or "prefixes" in src
 
+    def test_challenge_habit_and_session_reminders_are_accepted(self):
+        """RUNH_/RUN_: push skips Sendblue members and the app stands its own
+        habit reminder down once a server one exists, so leaving them out here
+        meant nobody reminded the member at all."""
+        from unittest.mock import MagicMock
+
+        from app.services.reminder_scheduler import _due_reminders
+
+        rows = [
+            {"id": "a", "task_name": "Stand up and move", "remind_at_time": "14:44",
+             "current_task_id": "RUNH_1b4e4997-6fd3-4d7e-bfe5-7365281bd5cb_1cdd716a-f527-4fe3-abac-b9beec49c043",
+             "apply_to_recurring": True, "fires_today": 0, "updated_at": None},
+            {"id": "b", "task_name": "Neck session", "remind_at_time": "09:00",
+             "current_task_id": "RUN_1b4e4997_x", "apply_to_recurring": False,
+             "fires_today": 0, "updated_at": None},
+            {"id": "c", "task_name": "Plan task", "remind_at_time": "10:00",
+             "current_task_id": "some_plan_task", "apply_to_recurring": False,
+             "fires_today": 0, "updated_at": None},
+        ]
+        db = MagicMock()
+        q = db.table.return_value.select.return_value.eq.return_value.eq.return_value
+        q.execute.return_value = MagicMock(data=rows)
+
+        got = {r["id"] for r in _due_reminders("u1", db)}
+        assert got == {"a", "b"}, "challenge reminders in, unknown kinds still out"
+
     def test_the_docstring_records_why_push_can_no_longer_own_it(self):
         from app.services.reminder_scheduler import _due_reminders
 

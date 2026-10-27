@@ -712,6 +712,16 @@ def _due_reminders(user_id: str, db) -> list:
     every 21 minutes, with no way to answer it. This path sends once on the first
     fire and again only when the member snoozes. Adding CPT_ adds one message per
     reminder per day, for reminders the member set by hand.
+
+    RUN_ / RUNH_ (CHALLENGE SESSIONS AND HABITS) — THE SAME GAP AGAIN
+
+    A reminder set on a challenge habit from Today is stored as RUNH_<run>_<item>
+    (a session as RUN_...). The push cron skips Sendblue members, this list left
+    both prefixes out, and the app drops its own local habit reminder once a
+    server one exists for that habit ("the server one fires until done") — so
+    for a Sendblue member, setting the reminder silenced the habit completely.
+    Observed live 2026-10-27: an active RUNH_ reminder at 14:44, fires_today 0,
+    next_fire_at never advanced.
     """
     try:
         res = (
@@ -729,7 +739,7 @@ def _due_reminders(user_id: str, db) -> list:
     # CPT_ included — see the docstring. Still a prefix allowlist rather than
     # "everything", so a reminder kind added later has to be considered rather
     # than inheriting a channel by default.
-    prefixes = ("custom_", "SUPP_", "foundation_", "CPT_")
+    prefixes = ("custom_", "SUPP_", "foundation_", "CPT_", "RUN_", "RUNH_")
     return [
         {
             "what": r.get("task_name"),
