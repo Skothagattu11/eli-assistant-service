@@ -1279,3 +1279,15 @@ class TestTheEveningDigestReadsTheMembersOwnDay:
             "a server-wide today is back in _run_reminders"
         assert "_member_today(user_id)" in src, \
             "the per-member date is gone"
+
+
+def test_a_public_and_a_private_group_are_named_apart():
+    from app.services.digest import challenge_bullets, _by_group
+    base = {"metric": "coach_session", "requirement": {}, "today": {"counted": False},
+            "daysCounted": 0, "expert": True}
+    cs = _by_group([{**base, "title": "Posture Reset", "group": "public"},
+                    {**base, "title": "Posture Reset", "group": "private"},
+                    {**base, "title": "Neck Posture Reset", "group": "private"}])
+    out = challenge_bullets(cs)
+    assert out == ["Do today's session — Neck Posture Reset, Posture Reset (private group), "
+                   "Posture Reset (public group)"]

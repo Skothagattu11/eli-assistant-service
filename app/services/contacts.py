@@ -65,8 +65,18 @@ def people(chs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             row = out.setdefault(uid, {**p, "user_id": uid, "challenges": [], "shared": []})
             row["challenges"].append(c.get("title"))
             row["shared"].append({"id": c.get("id"), "title": c.get("title"),
+                                  "kind": c.get("kind") or "club", "group": c.get("group"),
                                   "done_today": p.get("done_today")})
     return list(out.values())
+
+
+def where(s: Dict[str, Any]) -> str:
+    """A shared challenge in words. Runs say which group, because one challenge
+    can be joined twice — "your private Neck Posture Reset group"."""
+    title = s.get("title") or "your challenge"
+    if s.get("kind") == "run" and s.get("group") in ("public", "private"):
+        return f"your {s['group']} {title} group"
+    return title
 
 
 def label(p: Dict[str, Any]) -> Optional[str]:
@@ -221,7 +231,8 @@ def progress(user_id: str, db: Any, who: str) -> Dict[str, Any]:
 
 def _which_challenge(p: Dict[str, Any], challenge: Optional[str]) -> tuple:
     """(the shared challenge to poke in, or None, and the choices if ambiguous)."""
-    shared = [s for s in p.get("shared") or [] if s.get("id")]
+    # Poking is a club-challenge action (fn_challenge_poke_as); runs cheer in the app.
+    shared = [s for s in p.get("shared") or [] if s.get("id") and s.get("kind", "club") == "club"]
     if challenge:
         q = challenge.strip().lower()
         hit = [s for s in shared if q in (s.get("title") or "").lower()]
@@ -259,6 +270,9 @@ async def poke(user_id: str, db: Any, who: str, challenge: Optional[str] = None,
     if len(found) > 1:
         return {"error": "more than one person matches — ask which", "matches": [view(p) for p in found]}
     p = found[0]
+    if not any(s.get("kind", "club") == "club" for s in p.get("shared") or []):
+        return {"error": "you only share expert or group challenges with them, where pokes "
+                         "are not available — they can be cheered from the challenge in the app"}
     ch, choices = _which_challenge(p, challenge)
     if ch is None:
         return {"ask_which": True, "challenges": [s.get("title") for s in choices],
@@ -308,9 +322,11 @@ def ask_candidate(chs: List[Dict[str, Any]], now: Optional[datetime] = None) -> 
     everyone = people(chs)
     if asked_today(everyone, now):
         return None
-    small = {c.get("title") for c in chs if (c.get("members") or 0) <= MAX_ASK_MEMBERS}
+    # By id, not title: a public and a private group of the same challenge share
+    # a title, and only the small one may prompt an ask.
+    small = {c.get("id") for c in chs if (c.get("members") or 0) <= MAX_ASK_MEMBERS}
     for p in everyone:
-        if not small.intersection(p.get("challenges") or []):
+        if not small.intersection(s.get("id") for s in p.get("shared") or []):
             continue
         if p.get("nickname") or p.get("relationship") or p.get("declined"):
             continue
@@ -321,9 +337,13 @@ def ask_candidate(chs: List[Dict[str, Any]], now: Optional[datetime] = None) -> 
     return None
 
 
-def ask_text(p: Dict[str, Any]) -> str:
-    where = next((c for c in (p.get("challenges") or []) if c), "your challenge")
-    return (f"@{p.get('username') or 'someone'} is in {where} with you. Want to tell me who "
+def ask_text(p: Dict[str, Any], small_ids: Optional[set] = None) -> str:
+    shared = p.get("shared") or []
+    # Name the small challenge the ask is about when we know it.
+    pick = next((s for s in shared if small_ids and s.get("id") in small_ids), None) or \
+        next((s for s in shared if s.get("title")), None)
+    place = where(pick) if pick else next((c for c in (p.get("challenges") or []) if c), "your challenge")
+    return (f"@{p.get('username') or 'someone'} is in {place} with you. Want to tell me who "
             "they are to you? wife, husband, partner, girlfriend, boyfriend, or something "
             "else. You can also give them a name to see instead of their username, or just "
             "say skip.")

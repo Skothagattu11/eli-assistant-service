@@ -1013,7 +1013,8 @@ def _with_people_ask(reply: str, user_id: str, chs: List[Dict[str, Any]],
             return reply
         contacts.mark_asked(user_id, get_supabase(), p)
         logger.info("contacts.asked", inline=True)
-        return f"{reply}\n\n{contacts.ask_text(p)}"
+        small = {c.get("id") for c in chs if (c.get("members") or 0) <= contacts.MAX_ASK_MEMBERS}
+        return f"{reply}\n\n{contacts.ask_text(p, small)}"
     except Exception as exc:  # noqa: BLE001
         logger.info("assistant.people_ask_failed", error=str(exc)[:120])
         return reply
