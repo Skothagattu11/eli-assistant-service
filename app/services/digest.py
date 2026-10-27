@@ -676,6 +676,9 @@ _CHALLENGE_PLAIN = {
     "showup": "Show up — a class or check-in counts",
     "nutrition_log": "Log your food",
     "workout_session": "Get a workout in",
+    # An expert-led challenge: the coach's plan for the day, which counts at
+    # five minutes of its session (fn_run_settle_day).
+    "coach_session": "Do today's session",
 }
 
 
@@ -746,6 +749,9 @@ def challenge_bullets(challenges: Optional[list]) -> list[str]:
 
     for c in challenges or []:
         title = (c.get("title") or "").strip()
+        # A coach's rest day asks for nothing, so it is not a to-do.
+        if (c.get("today") or {}).get("rest"):
+            continue
         if (c.get("today") or {}).get("counted"):
             if title:
                 done.append(title)
@@ -784,11 +790,13 @@ def challenge_bullets(challenges: Optional[list]) -> list[str]:
         if g["needed"]:
             line += f" ({g['banked']} of {int(g['needed'])} days)"
         if g["titles"]:
-            line += f" — {_join(sorted(g['titles']))}"
+            # set(): one challenge joined twice (a public and a private group)
+            # is one name to read.
+            line += f" — {_join(sorted(set(g['titles'])))}"
         out.append(line)
 
     if done:
-        out.append(f"Already done today — {_join(sorted(done))}")
+        out.append(f"Already done today — {_join(sorted(set(done)))}")
     return out
 
 
@@ -915,7 +923,8 @@ def challenge_steer(challenges: Optional[list]) -> Optional[str]:
     Nothing here invents a number or a stake. "Keep it going" with no evidence
     behind it is the kind of line that teaches people to stop reading.
     """
-    live = [c for c in (challenges or []) if c.get("metric")]
+    live = [c for c in (challenges or [])
+            if c.get("metric") and not (c.get("today") or {}).get("rest")]
     if not live:
         return None
 
@@ -1156,11 +1165,15 @@ def build_morning(*, sleep_hours: Optional[float], weight_logged: bool,
     if kept and y_bullets:
         y_bullets.append(kept)
     y = _section("Yesterday", y_bullets)
+    # NO PROTOCOLS IN THE MORNING. The plan's "Protocol — N tasks" line and the
+    # coach-protocol sessions are left out on purpose: the day's commitments are
+    # the challenges, and expert-led ones arrive in `challenges` like any other
+    # (the API folds run-engine challenges into /challenges/active). The
+    # protocol_name / task_count / coach arguments are still accepted so callers
+    # need no change, and are ignored here.
     t = _section("Today", today_bullets(
-        protocol_name=protocol_name, task_count=task_count,
-        total_minutes=total_minutes,
         reminders=agenda if agenda is not None else reminders,
-        sun=sun, coach=coach,
+        sun=sun,
     ))
     # Between Today and what is missing, deliberately. A challenge is a reason to
     # do the things in Today, so it reads after them; and it is not a gap in their

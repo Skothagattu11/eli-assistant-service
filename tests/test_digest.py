@@ -214,7 +214,7 @@ class TestMorningSummary:
         assert "Readiness" not in out             # and never invents one
         assert "0" not in out.split("\n")[0]
         assert "3 meals" in out and "1.8 L" in out
-        assert "Protocol —" in out and "5 tasks" in out
+        assert "Protocol" not in out
 
     def test_a_scored_morning_leads_with_the_number(self):
         out = build_morning(
@@ -919,29 +919,72 @@ class TestChallengeSteer:
         assert out.rstrip().endswith("Steady. Nothing needs fixing today.")
 
 
-class TestTheProtocolLabel:
-    def test_it_is_the_task_count_and_nothing_else(self):
-        """The NAME is noise to the person who owns it: every member on the base
-        plan is on "Foundation", so the word distinguishes nothing and still has to
-        be read. The DURATION is dropped because 105 minutes across nine tasks is
-        not a commitment anyone makes in one go — it reads as a cost, and the
-        per-task times are in the app."""
+class TestNoProtocolsInTheMorning:
+    """The morning lists challenges, not protocols. The plan's task count and the
+    coach-protocol sessions are accepted by build_morning and left out."""
+
+    def test_the_plan_task_count_is_not_shown(self):
         out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
                             protocol_name="Foundation", task_count=9,
                             total_minutes=105)
-        assert "Protocol — 9 tasks" in out
+        assert "Protocol" not in out
         assert "Foundation" not in out
-        assert "105" not in out
+        assert "9 tasks" not in out
 
-    def test_tasks_without_a_protocol_name_are_still_labelled(self):
-        out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
-                            task_count=4)
-        assert "Protocol — 4 tasks" in out
-
-    def test_a_protocol_with_no_tasks_points_at_the_app(self):
+    def test_a_protocol_with_no_tasks_says_nothing_either(self):
         out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
                             protocol_name="Foundation")
-        assert "Protocol — today's plan is in the app" in out
+        assert "Protocol" not in out and "plan is in the app" not in out
+
+    def test_coach_protocol_sessions_are_not_shown(self):
+        out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
+                            coach=[{"name": "Strength Foundation", "week": 1,
+                                    "weeksTotal": 4,
+                                    "tasks": [{"name": "Day A"}]}])
+        assert "Strength Foundation" not in out
+
+
+from app.services.digest import challenge_bullets  # noqa: E402
+
+
+class TestExpertChallenges:
+    """Expert-led challenges arrive from /challenges/active as metric
+    `coach_session` (run-engine challenges folded in by the API)."""
+
+    def _expert(self, **today):
+        return {"title": "Posture Reset", "metric": "coach_session",
+                "requirement": {}, "today": {"counted": False, **today},
+                "yesterday": {"counted": True}, "daysCounted": 4,
+                "standing": None, "expert": True}
+
+    def test_a_session_still_due_is_a_challenge_to_do(self):
+        out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
+                            challenges=[self._expert()])
+        assert "Challenges" in out
+        assert "Do today's session — Posture Reset" in out
+        assert "One left today — Posture Reset." in out
+
+    def test_a_done_session_is_said_once(self):
+        out = build_morning(sleep_hours=7.0, weight_logged=True, link=None,
+                            challenges=[self._expert(counted=True)])
+        assert "Already done today — Posture Reset" in out
+
+    def test_a_rest_day_asks_for_nothing(self):
+        c = self._expert(rest=True)
+        c["today"]["counted"] = None
+        assert challenge_bullets([c]) == []
+
+    def test_one_challenge_in_two_groups_is_named_once(self):
+        out = challenge_bullets([self._expert(), self._expert()])
+        assert out == ["Do today's session — Posture Reset"]
+
+    def test_expert_and_club_challenges_share_the_section(self):
+        club = {"title": "Step Stampede", "metric": "steps",
+                "requirement": {"dayMinimum": 8000}, "today": {"counted": False},
+                "yesterday": {"counted": None}, "daysCounted": 1}
+        out = challenge_bullets([self._expert(), club])
+        assert "Do today's session — Posture Reset" in out
+        assert "8,000 steps — Step Stampede" in out
 
 
 class TestTheClock:
@@ -1051,15 +1094,6 @@ class TestCoachProtocols:
         from app.services.digest import coach_bullets
 
         assert "(week 1 of 4)" in coach_bullets([self.POSTURE])[0]
-
-    def test_they_sit_under_today_after_the_protocol_bullet(self):
-        out = build_morning(
-            sleep_hours=7.0, weight_logged=True, link=None,
-            protocol_name="Foundation", task_count=9,
-            coach=[self.POSTURE, self.STRENGTH],
-        )
-        assert out.index("Protocol — 9 tasks") < out.index("Posture Reset (week")
-        assert "Strength Foundation — Day A" in out
 
     def test_no_coach_protocols_changes_nothing(self):
         from app.services.digest import coach_bullets
