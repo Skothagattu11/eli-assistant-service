@@ -131,7 +131,7 @@ def test_run_due_builds_only_the_due_members(monkeypatch):
     ]
     monkeypatch.setattr(daily_outlook, "_candidates", lambda: members)
 
-    async def build(uid):
+    async def build(uid, timeout=None):
         built.append(uid)
         return {"summary": {}}
 
@@ -147,3 +147,24 @@ def test_the_job_is_scheduled():
 
     assert 'id="daily_outlooks"' in inspect.getsource(reminder_scheduler.start_scheduler)
     assert trends.week_compare  # the summary is the same computation the live path used
+
+
+def test_background_builds_wait_longer_and_failures_cool_down(monkeypatch):
+    """The first run timed out every member at 40 s while the API took 42-75 s,
+    and a member with no data would have been retried every 15 minutes."""
+    seen = []
+
+    async def window(user_id, days, timeout=None):
+        seen.append(timeout)
+        return None  # e.g. a 404: no data
+
+    monkeypatch.setattr(assistant_tools, "_readiness_window", window)
+    monkeypatch.setattr(daily_outlook, "_local_now", lambda uid: _at(7))
+    monkeypatch.setattr(daily_outlook, "_candidates",
+                        lambda: [{"user_id": "nodata", "now": _at(7), "row": None}])
+    daily_outlook._failed.clear()
+    assert asyncio.run(daily_outlook.run_due()) == 0
+    assert seen == [daily_outlook.BUILD_TIMEOUT_S] and daily_outlook.BUILD_TIMEOUT_S > 40
+    assert asyncio.run(daily_outlook.run_due()) == 0
+    assert len(seen) == 1  # cooling down, not retried
+    daily_outlook._failed.clear()

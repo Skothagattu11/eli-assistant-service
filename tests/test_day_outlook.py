@@ -224,7 +224,7 @@ def test_a_prefetched_read_is_used_and_a_stale_one_is_not(monkeypatch):
 
     from app.services import assistant, assistant_tools
 
-    async def window(user_id, days):
+    async def window(user_id, days, timeout=None):
         return {"metrics": [], "history": [], "score": 70, "band": "MODERATE"}
 
     monkeypatch.setattr(assistant_tools, "_readiness_window", window)

@@ -1171,7 +1171,8 @@ async def _api_get(path: str, params: Dict[str, Any] | None = None,
 READINESS_TIMEOUT_S = 40.0
 
 
-async def _readiness_window(user_id: str, days: int) -> Optional[Dict[str, Any]]:
+async def _readiness_window(user_id: str, days: int,
+                            timeout: float = None) -> Optional[Dict[str, Any]]:
     """The readiness detail payload: 30 days of score plus 7 metrics with the
     member's own baseline on each.
 
@@ -1186,7 +1187,7 @@ async def _readiness_window(user_id: str, days: int) -> Optional[Dict[str, Any]]
         # 19:00 Eastern date.today() is tomorrow and the window ends a day late.
         today = log_writer._member_today(user_id).isoformat()
         data = await _api_get(f"/api/v1/ow/readiness/{user_id}/{today}", {"days": days},
-                              timeout=READINESS_TIMEOUT_S)
+                              timeout=timeout or READINESS_TIMEOUT_S)
         if isinstance(data, dict) and "error" not in data and "metrics" in data:
             return data
         error = str((data or {}).get("error") or "no metrics in the reply")[:120]
