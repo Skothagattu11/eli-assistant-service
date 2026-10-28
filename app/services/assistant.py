@@ -40,7 +40,9 @@ fall back — the same rule, without the code ever leaving.
 """
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -1136,6 +1138,28 @@ def is_outlook(text: str) -> bool:
 OUTLOOK_ASK = "What's my day outlook?"
 
 
+#: Outlook reads already under way, by member: see prefetch_outlook.
+_OUTLOOK_PREFETCH: Dict[str, tuple] = {}  # user_id -> (monotonic start, task)
+
+#: A prefetch older than this is not used: the turn that started it never
+#: reached the outlook, and its numbers may be stale.
+OUTLOOK_PREFETCH_MAX_AGE_S = 120
+
+
+def prefetch_outlook(user_id: str, text: str) -> None:
+    """Start the outlook's readiness read now, when the message is an outlook.
+
+    The read takes 10-30 s, and so does the context the caller loads before the
+    assistant runs. Started first, the two overlap instead of adding up.
+    """
+    if not is_outlook(text):
+        return
+    from app.services.assistant_tools import _readiness_window  # noqa: PLC0415
+
+    _OUTLOOK_PREFETCH[user_id] = (time.monotonic(),
+                                  asyncio.ensure_future(_readiness_window(user_id, OUTLOOK_DAYS)))
+
+
 async def _outlook_note(user_id: str) -> str:
     """The rules plus the computed data, or the fallback when the data is down."""
     from app.services import trends  # noqa: PLC0415
@@ -1143,7 +1167,11 @@ async def _outlook_note(user_id: str) -> str:
     from app.services.assistant_tools import _readiness_window  # noqa: PLC0415
 
     try:
-        payload = await _readiness_window(user_id, OUTLOOK_DAYS)
+        at, started = _OUTLOOK_PREFETCH.pop(user_id, (0.0, None))
+        if started is not None and time.monotonic() - at > OUTLOOK_PREFETCH_MAX_AGE_S:
+            started.cancel()
+            started = None
+        payload = await (started if started is not None else _readiness_window(user_id, OUTLOOK_DAYS))
         if payload is None:
             return OUTLOOK_UNAVAILABLE
         summary = trends.week_compare(payload, log_writer._member_today(user_id))

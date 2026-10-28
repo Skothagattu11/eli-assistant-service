@@ -1139,7 +1139,8 @@ async def _api_delete(path: str, params: Dict[str, Any]) -> Dict[str, Any]:
         return {"error": "could not reach the reminders right now"}
 
 
-async def _api_get(path: str, params: Dict[str, Any] | None = None) -> Any:
+async def _api_get(path: str, params: Dict[str, Any] | None = None,
+                   timeout: float = 10.0) -> Any:
     """GET from the personalization API as the service.
 
     The service key was missing here. It went unnoticed because the only two
@@ -1148,7 +1149,7 @@ async def _api_get(path: str, params: Dict[str, Any] | None = None) -> Any:
     """
     base = settings.PERSONALIZATION_API_URL.rstrip("/")
     try:
-        async with httpx.AsyncClient(timeout=10.0) as c:
+        async with httpx.AsyncClient(timeout=timeout) as c:
             r = await c.get(
                 f"{base}{path}",
                 params=params or {},
@@ -1158,7 +1159,16 @@ async def _api_get(path: str, params: Dict[str, Any] | None = None) -> Any:
                 return {"error": f"HTTP {r.status_code}"}
             return r.json()
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)[:120]}
+        # Never an empty error: httpx's ReadTimeout has no message, and
+        # {"error": ""} passed every `not data.get("error")` check as a success -
+        # the day outlook went out on an empty payload that way (2026-10-28).
+        return {"error": str(exc)[:120] or type(exc).__name__}
+
+
+#: The readiness detail reads every wearable day in the window from Open
+#: Wearables before it answers, and measured 13 s and 32 s on 2026-10-28. Ten
+#: seconds, the default for the other reads, cut it off every time.
+READINESS_TIMEOUT_S = 40.0
 
 
 async def _readiness_window(user_id: str, days: int) -> Optional[Dict[str, Any]]:
@@ -1175,11 +1185,14 @@ async def _readiness_window(user_id: str, days: int) -> Optional[Dict[str, Any]]
         # The member's today, not the server's: Cloud Run is on UTC, so from
         # 19:00 Eastern date.today() is tomorrow and the window ends a day late.
         today = log_writer._member_today(user_id).isoformat()
-        data = await _api_get(f"/api/v1/ow/readiness/{user_id}/{today}", {"days": days})
-        if isinstance(data, dict) and not data.get("error"):
+        data = await _api_get(f"/api/v1/ow/readiness/{user_id}/{today}", {"days": days},
+                              timeout=READINESS_TIMEOUT_S)
+        if isinstance(data, dict) and "error" not in data and "metrics" in data:
             return data
-        logger.warning("assistant.readiness_window_failed", attempt=attempt,
-                       error=str((data or {}).get("error"))[:120])
+        error = str((data or {}).get("error") or "no metrics in the reply")[:120]
+        logger.warning("assistant.readiness_window_failed", attempt=attempt, error=error)
+        if "Timeout" in error:
+            break  # a second wait as long as the first helps nobody
     return None
 
 
