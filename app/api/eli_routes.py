@@ -279,6 +279,7 @@ async def chat(body: ChatBody, user_id: str = Depends(_member)):
     history = _history(_messages(conv["id"]))
 
     today, _tz = get_user_local_date(user_id)
+    assistant.prefetch_outlook(user_id, ask)
     try:
         ctx = await eli_scan._context_service.fetch(user_id, today)
     except Exception as e:

@@ -167,3 +167,75 @@ def test_the_button_wording_never_reaches_the_model():
     assert src.index("text = OUTLOOK_ASK") < src.index("final_parts = ")
     assert "challenge" not in assistant.OUTLOOK_ASK.lower()
     assert "OUTLOOK DATA is newer than CONTEXT" in OUTLOOK_RULES
+
+
+# ── a slow API is a failure, never an empty success (2026-10-28) ────────────
+
+def test_a_timeout_is_never_an_empty_error(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from app.services import assistant_tools
+
+    class Slow:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, *a, **k):
+            raise httpx.ReadTimeout("")
+
+    monkeypatch.setattr(assistant_tools.httpx, "AsyncClient", lambda **k: Slow())
+    out = asyncio.run(assistant_tools._api_get("/x"))
+    assert out["error"] == "ReadTimeout"
+
+
+def test_readiness_window_rejects_a_reply_without_metrics(monkeypatch):
+    import asyncio
+
+    from app.services import assistant_tools
+
+    calls = []
+
+    async def fake_get(path, params=None, timeout=10.0):
+        calls.append(timeout)
+        return {"error": "ReadTimeout"} if len(calls) == 1 else {}
+
+    monkeypatch.setattr(assistant_tools, "_api_get", fake_get)
+    monkeypatch.setattr(assistant_tools.log_writer, "_member_today", lambda uid: TODAY)
+    assert asyncio.run(assistant_tools._readiness_window("u", 15)) is None
+    assert calls == [assistant_tools.READINESS_TIMEOUT_S]  # no second wait after a timeout
+
+
+def test_the_outlook_read_starts_before_the_context_read():
+    import inspect
+
+    from app.api import eli_routes
+
+    src = inspect.getsource(eli_routes.chat)
+    assert src.index("assistant.prefetch_outlook(user_id, ask)") < src.index("_context_service.fetch")
+
+
+def test_a_prefetched_read_is_used_and_a_stale_one_is_not(monkeypatch):
+    import asyncio
+
+    from app.services import assistant, assistant_tools
+
+    async def window(user_id, days):
+        return {"metrics": [], "history": [], "score": 70, "band": "MODERATE"}
+
+    monkeypatch.setattr(assistant_tools, "_readiness_window", window)
+    monkeypatch.setattr(assistant_tools.log_writer, "_member_today", lambda uid: TODAY)
+
+    async def go():
+        assistant.prefetch_outlook("u", "what's my day outlook")
+        assert "u" in assistant._OUTLOOK_PREFETCH
+        note = await assistant._outlook_note("u")
+        assert "Readiness today 70" in note and "u" not in assistant._OUTLOOK_PREFETCH
+        assistant.prefetch_outlook("u", "log a glass of water")
+        assert "u" not in assistant._OUTLOOK_PREFETCH
+
+    asyncio.run(go())
