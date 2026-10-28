@@ -239,3 +239,16 @@ def test_a_prefetched_read_is_used_and_a_stale_one_is_not(monkeypatch):
         assert "u" not in assistant._OUTLOOK_PREFETCH
 
     asyncio.run(go())
+
+
+def test_an_outlook_has_room_after_the_models_thinking():
+    """700 tokens, thinking included, cut an outlook off at "sleep was 6h"."""
+    import inspect
+
+    from app.services import assistant
+
+    src = inspect.getsource(assistant._run)
+    assert "max_tokens=OUTLOOK_MAX_TOKENS if outlook else 700" in src
+    assert src.index("outlook = is_outlook(text)") < src.index("max_tokens=OUTLOOK_MAX_TOKENS")
+    assert assistant.OUTLOOK_MAX_TOKENS >= 2048
+    assert "never give water, food, steps" in OUTLOOK_RULES
