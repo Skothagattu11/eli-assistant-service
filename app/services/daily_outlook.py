@@ -26,6 +26,7 @@ live, the old way, and stores it.
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -46,8 +47,18 @@ BUILD_FROM_HOUR = 5
 RETRY_UNTIL_HOUR = 13
 RETRY_MINUTES = 45
 
-#: Members are built a few at a time: each build is one slow API call.
-CONCURRENCY = 3
+#: Members are built two at a time: each build is one slow API call, and three
+#: at once pushed each one to 42-75 s on 2026-10-28.
+CONCURRENCY = 2
+
+#: How long a background build waits for the readiness window. Nobody is waiting
+#: on it, so it can outlast the live path's 40 s: the first run timed out on
+#: every member at 40 s while the API answered in 42-75 s.
+BUILD_TIMEOUT_S = 180.0
+
+#: A member whose build failed (no data, or the API down) is not tried again
+#: for this long, so one 404 is not retried every 15 minutes all day.
+FAILED_COOLDOWN_S = 2 * 3600
 
 #: Members with a readiness score in this many days are built for.
 ACTIVE_DAYS = 7
@@ -111,16 +122,24 @@ def _store(user_id: str, day: date, payload: Dict[str, Any], summary: Dict[str, 
         logger.warning("daily_outlook.store_failed", error=str(exc)[:160])
 
 
-async def build(user_id: str) -> Optional[Dict[str, Any]]:
+#: user_id -> monotonic time of the last failed build (this instance only).
+_failed: Dict[str, float] = {}
+
+
+async def build(user_id: str, timeout: Optional[float] = None) -> Optional[Dict[str, Any]]:
     """Fetch the window, compute the outlook, store both. Returns the row shape
-    ({"payload", "summary"}) or None when the data did not load."""
+    ({"payload", "summary"}) or None when the data did not load.
+
+    `timeout` is the live path's 40 s unless the caller can wait longer."""
     from app.services import trends  # noqa: PLC0415
     from app.services.assistant_tools import _readiness_window  # noqa: PLC0415
 
     now = await asyncio.to_thread(_local_now, user_id)
-    payload = await _readiness_window(user_id, WINDOW_DAYS)
+    payload = await _readiness_window(user_id, WINDOW_DAYS, timeout=timeout)
     if payload is None:
+        _failed[user_id] = time.monotonic()
         return None
+    _failed.pop(user_id, None)
     summary = trends.week_compare(payload, now.date())
     await asyncio.to_thread(_store, user_id, now.date(), payload, summary)
     logger.info("daily_outlook.built", last_night=has_last_night(summary),
@@ -182,7 +201,9 @@ async def run_due() -> int:
     except Exception as exc:  # noqa: BLE001
         logger.error("daily_outlook.candidates_failed", error=str(exc)[:160])
         return 0
-    due = [m["user_id"] for m in members if _due(m["now"], m["row"])]
+    cooled = time.monotonic() - FAILED_COOLDOWN_S
+    due = [m["user_id"] for m in members
+           if _due(m["now"], m["row"]) and _failed.get(m["user_id"], cooled - 1) < cooled]
     if not due:
         return 0
     gate = asyncio.Semaphore(CONCURRENCY)
@@ -190,7 +211,7 @@ async def run_due() -> int:
     async def one(uid: str) -> bool:
         async with gate:
             try:
-                return await build(uid) is not None
+                return await build(uid, timeout=BUILD_TIMEOUT_S) is not None
             except Exception as exc:  # noqa: BLE001
                 logger.warning("daily_outlook.build_failed", error=str(exc)[:160])
                 return False
