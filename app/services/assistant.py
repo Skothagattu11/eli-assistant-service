@@ -1110,6 +1110,10 @@ with •, eight lines at most:
 
 Challenges are a small part of an outlook, not its subject. Do not open with
 them, do not list standings, and do not mention a challenge more than once.
+
+OUTLOOK DATA is newer than CONTEXT. Where they differ, or CONTEXT says a
+reading is missing, use OUTLOOK DATA: readiness and every vital in it were read
+for this answer.
 A vital under NOT COMING THROUGH is unmeasured: say it is not coming through,
 never give it a number."""
 
@@ -1122,6 +1126,14 @@ have no readings, and never invent one."""
 
 def is_outlook(text: str) -> bool:
     return bool(_OUTLOOK.search(text or ""))
+
+
+#: What the model is asked when the member asks for their outlook. The app's
+#: button sends a long question that ends "...and anything my challenges need
+#: from me", and on 2026-10-28 the model answered that clause literally - three
+#: challenge targets and no vitals, with the outlook data right there. The words
+#: are the button's, not the member's, so the model gets the plain question.
+OUTLOOK_ASK = "What's my day outlook?"
 
 
 async def _outlook_note(user_id: str) -> str:
@@ -1138,6 +1150,10 @@ async def _outlook_note(user_id: str) -> str:
     except Exception as exc:  # noqa: BLE001
         logger.warning("assistant.outlook_failed", error=str(exc)[:160])
         return OUTLOOK_UNAVAILABLE
+    # Counts only, never values: enough to tell an empty block from an ignored one.
+    logger.info("assistant.outlook", readiness=summary["readiness"].get("today") is not None,
+                last_day=len(summary["last_day"]), weeks=len(summary["this_week_vs_last_week"]),
+                missing=len(summary["not_coming_through"]))
     return (OUTLOOK_RULES + "\n\nOUTLOOK DATA (computed from their own readings just now)\n"
             + trends.outlook_block(summary))
 
@@ -1266,6 +1282,7 @@ async def _run(user_id: str, text: str, history: List[Dict[str, str]] | None, ct
     # Last, after the surface note: the outlook sets its own length.
     if is_outlook(text):
         system += "\n\n" + await _outlook_note(user_id)
+        text = OUTLOOK_ASK
     system = handles.hide_people(system)
     config = make_config(
         system_instruction=system,

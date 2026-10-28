@@ -147,3 +147,23 @@ def test_short_usernames_are_not_bare_words():
     h = TurnHandles()
     h.person(["@run"], "@run")
     assert h.hide_people("went for a run with @run") == "went for a run with Person A"
+
+
+def test_readiness_today_falls_back_to_history():
+    p = _payload()
+    p["score"] = None
+    p["history"][0]["score"] = 76  # history[0] is today in this fixture
+    assert trends.week_compare(p, TODAY)["readiness"]["today"] == 76
+
+
+def test_the_button_wording_never_reaches_the_model():
+    """The app's button asks about challenges by name; the model answered that
+    clause and skipped the vitals (2026-10-28)."""
+    import inspect
+
+    from app.services import assistant
+
+    src = inspect.getsource(assistant._run)
+    assert src.index("text = OUTLOOK_ASK") < src.index("final_parts = ")
+    assert "challenge" not in assistant.OUTLOOK_ASK.lower()
+    assert "OUTLOOK DATA is newer than CONTEXT" in OUTLOOK_RULES

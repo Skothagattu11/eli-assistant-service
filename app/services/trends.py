@@ -482,7 +482,11 @@ def week_compare(payload: Dict[str, Any], today: date) -> Dict[str, Any]:
             continue
     this_r = [v for d, v in hist.items() if this_start <= d <= today]
     last_r = [v for d, v in hist.items() if last_start <= d < this_start]
-    readiness: Dict[str, Any] = {"today": payload.get("score"), "band": payload.get("band")}
+    # The header score can be missing while today's history row has one.
+    score = payload.get("score")
+    readiness: Dict[str, Any] = {"today": score if score is not None else
+                                 (round(hist[today]) if today in hist else None),
+                                 "band": payload.get("band")}
     if this_r:
         readiness["this_week_average"] = round(sum(this_r) / len(this_r))
     if last_r:
