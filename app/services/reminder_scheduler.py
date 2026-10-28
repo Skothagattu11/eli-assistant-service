@@ -1226,6 +1226,14 @@ async def _run_eli_media_purge():
         logger.error("eli_media.purge_failed", error=str(e))
 
 
+async def _run_daily_outlooks():
+    from app.services import daily_outlook  # noqa: PLC0415
+    try:
+        await daily_outlook.run_due()
+    except Exception as e:
+        logger.error("daily_outlook.job_failed", error=str(e))
+
+
 def start_scheduler():
     _scheduler.add_job(_run_reminders, IntervalTrigger(minutes=5), id="reminders", replace_existing=True)
     # Late is harmless — it archives whatever has expired by then. Skipped costs
@@ -1241,6 +1249,10 @@ def start_scheduler():
     # Eli media is kept 30 days. Daily is plenty; a late run deletes a little later.
     _scheduler.add_job(_run_eli_media_purge, IntervalTrigger(hours=24), id="eli_media_purge",
                        replace_existing=True, misfire_grace_time=24 * 3600)
+    # Outlook numbers ahead of the question (daily_outlook). Every 15 minutes so
+    # each member's row lands soon after their own morning, whatever timezone.
+    _scheduler.add_job(_run_daily_outlooks, IntervalTrigger(minutes=15), id="daily_outlooks",
+                       replace_existing=True, misfire_grace_time=15 * 60, max_instances=1)
     _scheduler.start()
     logger.info("Reminder scheduler started")
 

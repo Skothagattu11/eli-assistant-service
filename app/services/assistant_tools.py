@@ -1420,8 +1420,14 @@ async def execute(
     if name in ("get_trends", "compare_metrics"):
         from app.services import trends  # noqa: PLC0415
 
+        from app.services import daily_outlook  # noqa: PLC0415
+
         days = max(7, min(int(args.get("days") or 30), 30))
-        payload = await _readiness_window(user_id, days)
+        # Today's stored window when the morning build has run: the same numbers
+        # in milliseconds instead of a 13-35 s read.
+        stored = await daily_outlook.today(user_id)
+        payload = (daily_outlook.window(stored["payload"], days) if stored and stored.get("payload")
+                   else await _readiness_window(user_id, days))
         if payload is None:
             # Worded so it cannot be read as "they have no data": on 2026-10-22 a
             # dropped call became "I don't have any sleep data for you this week"
