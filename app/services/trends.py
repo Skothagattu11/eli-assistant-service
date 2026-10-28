@@ -44,6 +44,7 @@ cannot make.
 from __future__ import annotations
 
 import math
+from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import structlog
@@ -338,3 +339,193 @@ def correlate(payload: Dict[str, Any], a: str, b: str,
             "conclusion to them."
         ),
     }
+
+
+# ── the day outlook: last day, this week against last week ──────────────────
+#
+# "What's my day outlook?" is a question about how they come into today, and
+# that is three windows at once: last night and yesterday, the week so far,
+# and the week before it as the yardstick. Computed here for the same reason
+# as everything above: the model writes the sentences, never the averages.
+#
+# NO DATES GO TO THE MODEL. Days are named relative to today ("yesterday",
+# "day 2 of the week"): a calendar date tied to one person's health readings is
+# an identifier on HIPAA's Safe Harbor list, and the outlook does not need one.
+
+#: The metrics the outlook reads, in the order a reply would mention them.
+OUTLOOK_ORDER = ["sleep", "hrv", "rhr", "respiratory_rate", "spo2", "sleep_efficiency",
+                 "deep_sleep", "rem_sleep", "activity", "workouts", "water", "food", "sun",
+                 "weight"]
+
+OUTLOOK_LABEL = {
+    **METRIC_LABEL,
+    "respiratory_rate": "breathing rate", "spo2": "blood oxygen",
+    "sleep_efficiency": "sleep efficiency", "deep_sleep": "deep sleep",
+    "rem_sleep": "REM sleep", "workouts": "workouts", "weight": "weight",
+}
+
+#: Week-on-week moves smaller than this are "about the same".
+WEEK_SAME_PCT = 3.0
+
+_LB_PER_KG = 2.20462
+
+
+def _fmt_outlook(key: str, value: Optional[float], unit: str) -> Optional[str]:
+    if value is None:
+        return None
+    v = float(value)
+    if unit == "brpm":
+        return f"{v:.1f} breaths/min"
+    if unit == "%":
+        return f"{v:.1f}%" if key == "spo2" else f"{v:.0f}%"
+    if unit == "kg":
+        return f"{v:.1f} kg ({v * _LB_PER_KG:.0f} lbs)"
+    if unit == "count":
+        n = int(round(v))
+        return f"{n} workout" + ("" if n == 1 else "s")
+    return _fmt(key, v, unit)
+
+
+def _actual_days(metric: Dict[str, Any]) -> Dict[date, float]:
+    """{the day it happened: value}. `metrics` entries marked "yesterday" are
+    keyed by the readiness date they feed, one day after they happened."""
+    shift = timedelta(days=1) if metric.get("when") == "yesterday" else timedelta(0)
+    out: Dict[date, float] = {}
+    for d, v in _series(metric):
+        try:
+            out[date.fromisoformat(str(d)[:10]) - shift] = v
+        except ValueError:
+            continue
+    return out
+
+
+def _change(key: str, this: float, last: float, unit: str,
+            lower_is_better: bool, neutral: bool) -> Dict[str, Any]:
+    this_t, last_t = _fmt_outlook(key, this, unit), _fmt_outlook(key, last, unit)
+    pct = ((this - last) / abs(last) * 100) if last else 0.0
+    if this_t == last_t or abs(pct) < WEEK_SAME_PCT:
+        return {"move": "about the same"}
+    up = this > last
+    out: Dict[str, Any] = {"move": f"{'up' if up else 'down'} {abs(pct):.0f}%"}
+    if not neutral:
+        out["is_better"] = (not up) if lower_is_better else up
+    return out
+
+
+def week_compare(payload: Dict[str, Any], today: date) -> Dict[str, Any]:
+    """Last night and yesterday, then this week (Monday to today) against last
+    week (Monday to Sunday), for every vital the payload carries."""
+    this_start = today - timedelta(days=today.weekday())
+    last_start = this_start - timedelta(days=7)
+    yday = today - timedelta(days=1)
+
+    last_day: List[Dict[str, Any]] = []
+    weeks: List[Dict[str, Any]] = []
+    missing: List[str] = []
+    every = {m.get("key"): m for m in
+             (payload.get("metrics") or []) + (payload.get("more_metrics") or [])}
+
+    for key in OUTLOOK_ORDER:
+        m = every.get(key)
+        if not m:
+            continue
+        unit = m.get("unit") or ""
+        label = OUTLOOK_LABEL.get(key, key)
+        lower, neutral = bool(m.get("lower_is_better")), bool(m.get("neutral"))
+        days = _actual_days(m)
+        night = m.get("when") == "last_night"
+        total = key == "workouts"  # a count adds up; everything else averages
+
+        # Last night's reading is keyed by this morning; a day's by yesterday.
+        latest = days.get(today if night else yday)
+        if latest is not None:
+            row: Dict[str, Any] = {"metric": label,
+                                   "when": "last night" if night else "yesterday",
+                                   "value": _fmt_outlook(key, latest, unit)}
+            if m.get("usual"):
+                row["their_usual"] = _fmt_outlook(key, float(m["usual"]), unit)
+            last_day.append(row)
+
+        this_vals = [v for d, v in days.items() if this_start <= d <= today]
+        last_vals = [v for d, v in days.items() if last_start <= d < this_start]
+        if not this_vals and not last_vals:
+            missing.append(label)
+            continue
+
+        def agg(vals: List[float]) -> Optional[float]:
+            if not vals:
+                return None
+            return sum(vals) if total else sum(vals) / len(vals)
+
+        this_v, last_v = agg(this_vals), agg(last_vals)
+        w: Dict[str, Any] = {
+            "metric": label,
+            "this_week": _fmt_outlook(key, this_v, unit) if this_v is not None else "no readings",
+            "this_week_days": len(this_vals),
+            "last_week": _fmt_outlook(key, last_v, unit) if last_v is not None else "no readings",
+            "last_week_days": len(last_vals),
+        }
+        if total:
+            w["note"] = "a total for the week, and this week is not over"
+        elif this_v is not None and last_v is not None and min(len(this_vals), len(last_vals)) >= 2:
+            w.update(_change(key, this_v, last_v, unit, lower, neutral))
+        else:
+            w["move"] = "too few days to compare"
+        weeks.append(w)
+
+    hist: Dict[date, float] = {}
+    for h in payload.get("history") or []:
+        try:
+            if h.get("score") is not None:
+                hist[date.fromisoformat(str(h["date"])[:10])] = float(h["score"])
+        except (KeyError, ValueError):
+            continue
+    this_r = [v for d, v in hist.items() if this_start <= d <= today]
+    last_r = [v for d, v in hist.items() if last_start <= d < this_start]
+    readiness: Dict[str, Any] = {"today": payload.get("score"), "band": payload.get("band")}
+    if this_r:
+        readiness["this_week_average"] = round(sum(this_r) / len(this_r))
+    if last_r:
+        readiness["last_week_average"] = round(sum(last_r) / len(last_r))
+
+    return {
+        "today_is": today.strftime("%A"),
+        "days_into_this_week": (today - this_start).days + 1,
+        "readiness": readiness,
+        "last_day": last_day,
+        "this_week_vs_last_week": weeks,
+        "not_coming_through": missing,
+    }
+
+
+def outlook_block(summary: Dict[str, Any]) -> str:
+    """The week_compare result as prompt text, one fact per line."""
+    lines = [f"Today is {summary['today_is']}, day {summary['days_into_this_week']} of the week."]
+    r = summary.get("readiness") or {}
+    if r.get("today") is not None:
+        bits = [f"Readiness today {r['today']}" + (f" ({r['band']})" if r.get("band") else "")]
+        if r.get("this_week_average") is not None:
+            bits.append(f"this week averages {r['this_week_average']}")
+        if r.get("last_week_average") is not None:
+            bits.append(f"last week {r['last_week_average']}")
+        lines.append(", ".join(bits) + ".")
+    else:
+        lines.append("No readiness score today.")
+    if summary["last_day"]:
+        lines.append("LAST NIGHT AND YESTERDAY")
+        for row in summary["last_day"]:
+            usual = f" (their usual {row['their_usual']})" if row.get("their_usual") else ""
+            lines.append(f"• {row['metric']}, {row['when']}: {row['value']}{usual}")
+    if summary["this_week_vs_last_week"]:
+        lines.append("THIS WEEK SO FAR vs LAST WEEK (average per day with a reading; "
+                     "days counted in brackets)")
+        for w in summary["this_week_vs_last_week"]:
+            tail = w.get("move") or w.get("note") or ""
+            if "is_better" in w:
+                tail += ", better for them" if w["is_better"] else ", worse for them"
+            lines.append(f"• {w['metric']}: {w['this_week']} ({w['this_week_days']}d) vs "
+                         f"{w['last_week']} ({w['last_week_days']}d) — {tail}")
+    if summary["not_coming_through"]:
+        lines.append("NOT COMING THROUGH (no readings either week — unmeasured, not zero): "
+                     + ", ".join(summary["not_coming_through"]))
+    return "\n".join(lines)

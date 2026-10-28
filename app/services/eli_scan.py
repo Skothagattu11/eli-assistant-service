@@ -282,8 +282,9 @@ async def summarize(conversation: Dict[str, Any], history: List[Dict[str, str]])
 SURFACES = {"today": "Today", "vitals": "Vitals", "hub": "Hub"}
 
 _SURFACE_FOCUS = {
-    "today": "their plan for today: tasks, habits, challenge check-ins and quick logs. "
-             "Mix what's next on the plan with logging and their challenges.",
+    "today": "their day: how their body is doing (sleep, readiness, vitals), what is on "
+             "their plan, and quick logs. Challenges are one part of the day, not the "
+             "lead: bring one up only when it needs something today or they ask.",
     "vitals": "their vitals: sleep, water, food, weight, sun, steps and readiness. "
               "Lean towards logging and reading their numbers and trends.",
     "hub": "their clubs and challenges: standings, what it takes to move up, who is "
