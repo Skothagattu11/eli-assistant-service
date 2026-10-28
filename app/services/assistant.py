@@ -1094,6 +1094,7 @@ _OUTLOOK = re.compile(
 OUTLOOK_DAYS = 15
 
 OUTLOOK_RULES = """THEY ASKED FOR THEIR DAY OUTLOOK (overrides the reply length above)
+Start with the first bullet - no "Here's your outlook" line before it.
 Answer from OUTLOOK DATA below. It is computed from their own readings; quote
 its numbers, never work out your own. In this order, as short lines starting
 with •, eight lines at most:
@@ -1105,8 +1106,10 @@ with •, eight lines at most:
 • This week against last week: the two or three vitals that moved most, both
   numbers and how many days each week has. Say so plainly when a week is thin.
 • What that means for today, in general terms: push, hold steady or go easy,
-  and one concrete thing worth doing. Lean on readiness and their own usual.
-  Never say one metric caused or affected another, and no medical advice.
+  and one concrete thing worth doing. Decide it from readiness and last night
+  against their usual only - never give water, food, steps or any other habit
+  as the reason. Never say one metric caused or affected another, and no
+  medical advice.
 • Last, at most ONE short line on challenges, and only if one needs something
   today. If nothing is due, leave challenges out entirely.
 
@@ -1116,8 +1119,9 @@ them, do not list standings, and do not mention a challenge more than once.
 OUTLOOK DATA is newer than CONTEXT. Where they differ, or CONTEXT says a
 reading is missing, use OUTLOOK DATA: readiness and every vital in it were read
 for this answer.
-A vital under NOT COMING THROUGH is unmeasured: say it is not coming through,
-never give it a number."""
+A vital under NOT COMING THROUGH is unmeasured: never give it a number. If
+HRV or sleep is among them, say in a few words on the first bullet that it is
+not coming through."""
 
 OUTLOOK_UNAVAILABLE = """THEY ASKED FOR THEIR DAY OUTLOOK, BUT THEIR VITALS DID NOT LOAD
 This is a temporary fault, not missing data. Say their numbers did not load just
@@ -1136,6 +1140,9 @@ def is_outlook(text: str) -> bool:
 #: challenge targets and no vitals, with the outlook data right there. The words
 #: are the button's, not the member's, so the model gets the plain question.
 OUTLOOK_ASK = "What's my day outlook?"
+
+#: Room for eight bullets after the model's own thinking.
+OUTLOOK_MAX_TOKENS = 2048
 
 
 #: Outlook reads already under way, by member: see prefetch_outlook.
@@ -1308,13 +1315,16 @@ async def _run(user_id: str, text: str, history: List[Dict[str, str]] | None, ct
     if surface:
         system += "\n\n" + surface
     # Last, after the surface note: the outlook sets its own length.
-    if is_outlook(text):
+    outlook = is_outlook(text)
+    if outlook:
         system += "\n\n" + await _outlook_note(user_id)
         text = OUTLOOK_ASK
     system = handles.hide_people(system)
     config = make_config(
         system_instruction=system,
-        temperature=0.4, max_tokens=700,
+        # Gemini 2.5 Flash thinks first and those tokens come out of this limit,
+        # so 700 cut the second outlook of 2026-10-28 off at "sleep was 6h".
+        temperature=0.4, max_tokens=OUTLOOK_MAX_TOKENS if outlook else 700,
         tools=tools_for(can_write),
     )
 
@@ -1376,6 +1386,8 @@ async def _run(user_id: str, text: str, history: List[Dict[str, str]] | None, ct
 
         if not calls:
             reply = (resp.text or "").strip()
+            if "MAX_TOKENS" in str(getattr(cand, "finish_reason", "")):
+                logger.warning("assistant.reply_truncated", outlook=outlook, chars=len(reply))
             if not reply:
                 return None, list(issued)
             if not _links_are_real(reply, handles.stand_ins()):
