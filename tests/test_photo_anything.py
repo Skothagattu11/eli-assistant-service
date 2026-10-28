@@ -431,7 +431,7 @@ class TestTheAssistantAttachesTheImageLast:
         from app.services import assistant
 
         src = inspect.getsource(assistant._run)
-        text_at = src.index("types.Part(text=text)")
+        text_at = src.index("types.Part(text=handles.hide_people(text))")
         image_at = src.index("types.Part.from_bytes")
         assert text_at < image_at
 

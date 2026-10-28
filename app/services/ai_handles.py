@@ -13,6 +13,16 @@ So for one assistant turn:
          tool arguments are mapped back before the tool runs.
   links  every `url` in a tool result becomes https://entropylifestyle.com/l/<n>,
          and the real URL replaces it in the reply.
+  people every other member they share a challenge with — @username, the name
+         the member gave them, a board's leader — becomes "Person A" in the
+         prompt, the history, their message and tool results; tool arguments
+         are mapped back, and the reply gets the real name again.
+
+Why people too: the gateway's tripwire keeps the MEMBER's own name out, but the
+people in their challenges are third parties who never agreed to anything, and
+"@sam_r is 2 days ahead" ties a real handle to someone's health data. The model
+needs to tell people apart, not to know who they are. A name the member types
+for the first time ("she's Sarah") is their own words and passes through.
 
 Why a URL-shaped stand-in rather than a {{token}}: the model already handles
 URLs well — it phrases around them, puts them on their own line, and
@@ -41,12 +51,24 @@ ID_KEYS = frozenset({"id", "meal_id", "event_id", "draft_id", "ref", "goal_id",
                      "challenge_id", "replace_id", "user_id", "workout_id", "session_id"})
 
 
+#: Keys whose whole value is a person's name in a tool result.
+PERSON_KEYS = frozenset({"username", "nickname", "your_name_for_them", "leaderName",
+                         "leader", "name_for_them", "display"})
+
+#: Never treated as a name: what members call family, and placeholders.
+NOT_NAMES = frozenset({"someone", "mom", "mum", "dad", "wife", "husband", "partner",
+                       "brother", "sister", "son", "daughter", "friend", "boss",
+                       "me", "you", "them", "him", "her", "eli", "entropy"})
+
+
 class TurnHandles:
     def __init__(self) -> None:
         self._to_handle: Dict[str, str] = {}
         self._to_real: Dict[str, str] = {}
         self._links: List[str] = []
         self._n = 0
+        self._people: Dict[str, str] = {}      # real term (lower) -> "Person A"
+        self._person_real: Dict[str, str] = {}  # "Person A" -> how the reply names them
 
     # ── ids ──────────────────────────────────────────────────────────────
 
@@ -64,7 +86,10 @@ class TurnHandles:
         """The real value behind a handle; anything else unchanged (so "new",
         "latest" and a ref the model typed from memory still behave as before)."""
         if isinstance(value, str):
-            return self._to_real.get(value.strip(), value)
+            real = self._to_real.get(value.strip())
+            if real is not None:
+                return real
+            return self.restore_people(value)
         return value
 
     def resolve_args(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -106,4 +131,42 @@ class TurnHandles:
                 return self.handle(value, "draft" if key in ("ref", "draft_id") else "item")
             if _UUID.match(value):
                 return self.handle(value)
+            if key in PERSON_KEYS and value.strip().lower() in self._people:
+                return self._people[value.strip().lower()]
+            return self.hide_people(value)
         return value
+
+    # ── people ───────────────────────────────────────────────────────────
+
+    def person(self, terms: List[str], shown_as: str) -> str:
+        """One person, under every name they go by. `shown_as` is what the reply
+        calls them when the stand-in comes back."""
+        terms = [t.strip() for t in terms if t and len(t.strip()) >= 2
+                 and t.strip().lower().lstrip("@") not in NOT_NAMES]
+        if not terms:
+            return ""
+        for t in terms:
+            if t.lower() in self._people:
+                return self._people[t.lower()]
+        n = len(self._person_real)
+        label = "Person " + (chr(65 + n) if n < 26 else f"{chr(65 + n // 26 - 1)}{chr(65 + n % 26)}")
+        for t in terms:
+            self._people[t.lower()] = label
+        self._person_real[label] = shown_as
+        return label
+
+    def hide_people(self, text: str) -> str:
+        if not text or not self._people:
+            return text
+        # Longest first, so "@sam_r" goes before a nickname "Sam" inside it.
+        for term in sorted(self._people, key=len, reverse=True):
+            text = re.sub(r"(?<![\w@])" + re.escape(term) + r"(?!\w)",
+                          self._people[term], text, flags=re.IGNORECASE)
+        return text
+
+    def restore_people(self, text: str) -> str:
+        if not text or not self._person_real:
+            return text
+        for label in sorted(self._person_real, key=len, reverse=True):
+            text = re.sub(re.escape(label) + r"(?![A-Z])", self._person_real[label], text)
+        return text

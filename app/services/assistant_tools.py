@@ -1172,8 +1172,10 @@ async def _readiness_window(user_id: str, days: int) -> Optional[Dict[str, Any]]
     # drops one call, and the answer that follows a failure is "I can't load
     # that" - worse than the second or two a retry costs.
     for attempt in (1, 2):
-        data = await _api_get(f"/api/v1/ow/readiness/{user_id}/{date.today().isoformat()}",
-                              {"days": days})
+        # The member's today, not the server's: Cloud Run is on UTC, so from
+        # 19:00 Eastern date.today() is tomorrow and the window ends a day late.
+        today = log_writer._member_today(user_id).isoformat()
+        data = await _api_get(f"/api/v1/ow/readiness/{user_id}/{today}", {"days": days})
         if isinstance(data, dict) and not data.get("error"):
             return data
         logger.warning("assistant.readiness_window_failed", attempt=attempt,

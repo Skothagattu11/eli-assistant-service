@@ -1071,6 +1071,77 @@ def _system_for(ctx: Any | None, memory: str = "",
     return base + header + _clock_line(ctx) + block
 
 
+# ── the day outlook ─────────────────────────────────────────────────────────
+#
+# "What's my day outlook?" (the button on the app's Today tab, or the same
+# words by text) is a read of their body first: last night, yesterday, and
+# this week against last week across every vital, then what that means for
+# today, with challenges as one closing line. The numbers are computed in
+# trends.week_compare and injected, not left to a tool call the model may skip:
+# an outlook without the data is a horoscope.
+
+_OUTLOOK = re.compile(
+    r"\boutlook\b"
+    r"|\bhow(?:'s| is| does)\s+(?:my\s+)?(?:day|today)\s+(?:looking|look|shaping up)\b"
+    r"|\bwhat does\s+(?:my\s+)?(?:day|today)\s+look like\b"
+    r"|\bbrief me\b",
+    re.IGNORECASE)
+
+#: Days of readiness history the outlook asks for: enough to cover all of last
+#: week from a Sunday (7 + 7), plus the day the shifted habits need.
+OUTLOOK_DAYS = 15
+
+OUTLOOK_RULES = """THEY ASKED FOR THEIR DAY OUTLOOK (overrides the reply length above)
+Answer from OUTLOOK DATA below. It is computed from their own readings; quote
+its numbers, never work out your own. In this order, as short lines starting
+with •, eight lines at most:
+
+• How they come into today: readiness, and last night's sleep, HRV and resting
+  heart rate against their usual. Breathing rate, blood oxygen and sleep stages
+  only when they moved this week.
+• Yesterday: steps, workouts, food, water, sun — whichever have a reading.
+• This week against last week: the two or three vitals that moved most, both
+  numbers and how many days each week has. Say so plainly when a week is thin.
+• What that means for today, in general terms: push, hold steady or go easy,
+  and one concrete thing worth doing. Lean on readiness and their own usual.
+  Never say one metric caused or affected another, and no medical advice.
+• Last, at most ONE short line on challenges, and only if one needs something
+  today. If nothing is due, leave challenges out entirely.
+
+Challenges are a small part of an outlook, not its subject. Do not open with
+them, do not list standings, and do not mention a challenge more than once.
+A vital under NOT COMING THROUGH is unmeasured: say it is not coming through,
+never give it a number."""
+
+OUTLOOK_UNAVAILABLE = """THEY ASKED FOR THEIR DAY OUTLOOK, BUT THEIR VITALS DID NOT LOAD
+This is a temporary fault, not missing data. Say their numbers did not load just
+now and to ask again in a minute; give what is on today's plan from CONTEXT,
+and at most one line on a challenge that needs something today. Never say they
+have no readings, and never invent one."""
+
+
+def is_outlook(text: str) -> bool:
+    return bool(_OUTLOOK.search(text or ""))
+
+
+async def _outlook_note(user_id: str) -> str:
+    """The rules plus the computed data, or the fallback when the data is down."""
+    from app.services import trends  # noqa: PLC0415
+    from app.services import log_writer  # noqa: PLC0415
+    from app.services.assistant_tools import _readiness_window  # noqa: PLC0415
+
+    try:
+        payload = await _readiness_window(user_id, OUTLOOK_DAYS)
+        if payload is None:
+            return OUTLOOK_UNAVAILABLE
+        summary = trends.week_compare(payload, log_writer._member_today(user_id))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant.outlook_failed", error=str(exc)[:160])
+        return OUTLOOK_UNAVAILABLE
+    return (OUTLOOK_RULES + "\n\nOUTLOOK DATA (computed from their own readings just now)\n"
+            + trends.outlook_block(summary))
+
+
 def _clock_line(ctx: Any | None) -> str:
     """The member's own wall clock, for the model to reason from.
 
@@ -1096,6 +1167,28 @@ def _clock_line(ctx: Any | None) -> str:
     return (f"Right now it is {now.strftime('%H:%M')} on "
             f"{now.strftime('%A %d %B')} in their timezone ({tz_name}). "
             f"Work out any relative time from this - never guess a clock time. An explicit clock time in their message ALWAYS wins over a relative one: 'drink water for 2 m at 2 37pm' is 14:37, not two minutes from now. If a message carries both and they disagree, say which you used, or ask - a reminder set three minutes off is one that arrives after the thing it was for.\n")
+
+
+def _register_people(handles: TurnHandles, people_chs: List[Dict[str, Any]],
+                     ctx: Any | None) -> None:
+    """Give everyone the member shares a challenge with a stand-in for this
+    turn (ai_handles). The member's own name is the gateway's job."""
+    try:
+        from app.services import contacts  # noqa: PLC0415
+
+        for p in contacts.people(people_chs or []):
+            username = (p.get("username") or "").strip().lstrip("@")
+            # Bare usernames only from 4 letters: "@run" is a person, "run" is a run.
+            terms = ([f"@{username}"] + ([username] if len(username) >= 4 else []) if username else [])
+            terms.append(p.get("nickname") or "")
+            handles.person(terms, contacts.display(p))
+        for c in getattr(ctx, "challenges", None) or []:
+            leader = ((c.get("standing") or {}).get("leaderName") or "").strip()
+            if leader:
+                handles.person([leader, f"@{leader.lstrip('@')}"], leader)
+    except Exception as exc:  # noqa: BLE001
+        # Never fail the turn over this; the gateway's tripwire still runs.
+        logger.warning("assistant.people_handles_failed", error=str(exc)[:160])
 
 
 async def run(
@@ -1161,14 +1254,21 @@ async def _run(user_id: str, text: str, history: List[Dict[str, str]] | None, ct
     from app.crud import meal_drafts  # noqa: PLC0415
 
     handles = TurnHandles()
+    _register_people(handles, people_chs, ctx)
     drafts = _open_drafts(user_id) if can_write else []
     system = _system_for(ctx, memory, drafts, people_chs,
                          _saved_meals(user_id) if can_write else [])
     for d in drafts:
         ref = meal_drafts.ref(d)
         system = system.replace(f"ref {ref} —", f"ref {handles.handle(ref, 'draft')} —")
+    if surface:
+        system += "\n\n" + surface
+    # Last, after the surface note: the outlook sets its own length.
+    if is_outlook(text):
+        system += "\n\n" + await _outlook_note(user_id)
+    system = handles.hide_people(system)
     config = make_config(
-        system_instruction=system + (("\n\n" + surface) if surface else ""),
+        system_instruction=system,
         temperature=0.4, max_tokens=700,
         tools=tools_for(can_write),
     )
@@ -1178,10 +1278,10 @@ async def _run(user_id: str, text: str, history: List[Dict[str, str]] | None, ct
         contents.append(
             types.Content(
                 role="model" if h.get("role") == "assistant" else "user",
-                parts=[types.Part(text=h.get("content") or "")],
+                parts=[types.Part(text=handles.hide_people(h.get("content") or ""))],
             )
         )
-    final_parts = [types.Part(text=text)]
+    final_parts = [types.Part(text=handles.hide_people(text))]
     if image:
         # After the text, not before: the question is what tells the model what to
         # look for, and a model that reads the picture first tends to answer the
@@ -1240,7 +1340,7 @@ async def _run(user_id: str, text: str, history: List[Dict[str, str]] | None, ct
                 if issued:
                     return f"Here you go: {issued[-1]}", list(issued)
                 return None, list(issued)
-            reply = handles.restore_links(reply)
+            reply = handles.restore_people(handles.restore_links(reply))
             if estimated_only:
                 reply = _no_false_logged(reply)
             if can_write:
