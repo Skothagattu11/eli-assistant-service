@@ -1154,34 +1154,33 @@ OUTLOOK_PREFETCH_MAX_AGE_S = 120
 
 
 def prefetch_outlook(user_id: str, text: str) -> None:
-    """Start the outlook's readiness read now, when the message is an outlook.
+    """Start reading the outlook now, when the message is an outlook.
 
-    The read takes 10-30 s, and so does the context the caller loads before the
-    assistant runs. Started first, the two overlap instead of adding up.
+    Usually today's row is already built (daily_outlook) and this is a quick
+    read. When it is not, the build takes 10-30 s, and so does the context the
+    caller loads before the assistant runs: started first, the two overlap.
     """
     if not is_outlook(text):
         return
-    from app.services.assistant_tools import _readiness_window  # noqa: PLC0415
+    from app.services import daily_outlook  # noqa: PLC0415
 
     _OUTLOOK_PREFETCH[user_id] = (time.monotonic(),
-                                  asyncio.ensure_future(_readiness_window(user_id, OUTLOOK_DAYS)))
+                                  asyncio.ensure_future(daily_outlook.today_or_build(user_id)))
 
 
 async def _outlook_note(user_id: str) -> str:
     """The rules plus the computed data, or the fallback when the data is down."""
-    from app.services import trends  # noqa: PLC0415
-    from app.services import log_writer  # noqa: PLC0415
-    from app.services.assistant_tools import _readiness_window  # noqa: PLC0415
+    from app.services import daily_outlook, trends  # noqa: PLC0415
 
     try:
         at, started = _OUTLOOK_PREFETCH.pop(user_id, (0.0, None))
         if started is not None and time.monotonic() - at > OUTLOOK_PREFETCH_MAX_AGE_S:
             started.cancel()
             started = None
-        payload = await (started if started is not None else _readiness_window(user_id, OUTLOOK_DAYS))
-        if payload is None:
+        row = await (started if started is not None else daily_outlook.today_or_build(user_id))
+        if not row:
             return OUTLOOK_UNAVAILABLE
-        summary = trends.week_compare(payload, log_writer._member_today(user_id))
+        summary = row["summary"]
     except Exception as exc:  # noqa: BLE001
         logger.warning("assistant.outlook_failed", error=str(exc)[:160])
         return OUTLOOK_UNAVAILABLE
@@ -1189,8 +1188,28 @@ async def _outlook_note(user_id: str) -> str:
     logger.info("assistant.outlook", readiness=summary["readiness"].get("today") is not None,
                 last_day=len(summary["last_day"]), weeks=len(summary["this_week_vs_last_week"]),
                 missing=len(summary["not_coming_through"]))
-    return (OUTLOOK_RULES + "\n\nOUTLOOK DATA (computed from their own readings just now)\n"
+    return (OUTLOOK_RULES + "\n\nOUTLOOK DATA (computed from their own readings this morning)\n"
             + trends.outlook_block(summary))
+
+
+async def _numbers_note(user_id: str) -> str:
+    """Today's outlook numbers for any other turn, when they are already built.
+
+    So "why is my sleep down?" after the outlook, or any question about their
+    week, answers from the same figures without another slow read. Never builds:
+    a turn that is not about their numbers must not wait on one.
+    """
+    from app.services import daily_outlook, trends  # noqa: PLC0415
+
+    try:
+        row = await daily_outlook.today(user_id)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not row or not row.get("summary"):
+        return ""
+    return ("THEIR NUMBERS TODAY (computed from their own readings this morning; use "
+            "these for questions about last night, yesterday or this week against last, "
+            "and get_trends for longer windows)\n" + trends.outlook_block(row["summary"]))
 
 
 def _clock_line(ctx: Any | None) -> str:
@@ -1319,6 +1338,10 @@ async def _run(user_id: str, text: str, history: List[Dict[str, str]] | None, ct
     if outlook:
         system += "\n\n" + await _outlook_note(user_id)
         text = OUTLOOK_ASK
+    else:
+        numbers = await _numbers_note(user_id)
+        if numbers:
+            system += "\n\n" + numbers
     system = handles.hide_people(system)
     config = make_config(
         system_instruction=system,
