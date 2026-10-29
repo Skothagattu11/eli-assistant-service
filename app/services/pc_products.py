@@ -39,7 +39,8 @@ def valid_barcode(value: Optional[str]) -> Optional[str]:
     return digits if _BARCODE.match(digits) else None
 
 
-def write_back(barcode: str, name, brand, category: str, text: str, toks: list[str], source: str) -> bool:
+def write_back(barcode: str, name, brand, category: str, text: str, toks: list[str], source: str,
+               source_url: Optional[str] = None) -> bool:
     """Cache the product so the next scan of this barcode is a Supabase hit.
     Best-effort: a failed write must not fail the scan that triggered it."""
     try:
@@ -47,6 +48,7 @@ def write_back(barcode: str, name, brand, category: str, text: str, toks: list[s
             "p_barcode": barcode, "p_name": name, "p_brand": brand,
             "p_category": category if category in CATEGORIES else "other",
             "p_ingredients_raw": text, "p_ingredients": toks, "p_source": source,
+            "p_source_url": source_url,
         }).execute()
         return True
     except Exception as e:  # noqa: BLE001
