@@ -612,6 +612,44 @@ DECLARATIONS = [
         ),
     ),
     types.FunctionDeclaration(
+        name="log_meal_for",
+        description=(
+            "Log a meal for OTHER people ('log it for Priya too', 'me, my wife and @sam had "
+            "the same'), each with their own portion. Uses the meal draft just shown, or the "
+            "meal they logged for themselves a moment ago. Call it as soon as they ask, with "
+            "check_only=true: it says whether they can (logging for others needs Entropy "
+            "Plus) and who it would go to. Then ask 'Log it for Priya and Sam?' and on yes "
+            "call again without check_only. It never logs THEIR portion: if they ate it too, "
+            "confirm_meal as usual."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "people": types.Schema(
+                    type=types.Type.ARRAY,
+                    items=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "who": types.Schema(
+                                type=types.Type.STRING,
+                                description="Their words: a name they saved ('Sammy'), who "
+                                            "they are ('my wife') or @username."),
+                            "servings": types.Schema(
+                                type=types.Type.NUMBER,
+                                description="Their portion of the meal shown: 1 by default, "
+                                            "0.5 for half, 2 for double."),
+                        },
+                        required=["who"],
+                    ),
+                ),
+                "draft_id": types.Schema(type=types.Type.STRING,
+                                         description="Ref from UNLOGGED MEALS, if not the latest."),
+                "check_only": types.Schema(type=types.Type.BOOLEAN),
+            },
+            required=["people"],
+        ),
+    ),
+    types.FunctionDeclaration(
         name="save_meal",
         description=(
             "Save a meal as the member's own shortcut, so next time its name alone logs it "
@@ -906,7 +944,7 @@ DECLARATIONS = [
 # been handed the ability to do.
 _WRITE_TOOLS = {"log_water", "log_weight", "log_sleep", "log_workout",
                 "create_reminder", "cancel_reminder",
-                "log_meal", "estimate_meal", "confirm_meal",
+                "log_meal", "estimate_meal", "confirm_meal", "log_meal_for",
                 "discard_meal", "remove_meal", "clear_log",
                 "save_meal", "log_saved_meal", "edit_saved_meal", "decline_save",
                 # A read, but of one member's own meals, so it needs to know who.
@@ -1751,6 +1789,17 @@ async def execute(
 
     if name == "confirm_meal":
         return await log_writer.confirm_meal(user_id, args.get("draft_id"), bool(args.get("all")))
+
+    if name == "log_meal_for":
+        from app.services import log_for_others  # noqa: PLC0415
+
+        try:
+            return await log_for_others.log_meal_for(
+                user_id, list(args.get("people") or []), args.get("draft_id"),
+                bool(args.get("check_only")))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("assistant.log_meal_for_failed", error=str(exc)[:160])
+            return {"error": "logging for others isn't available right now — try again soon"}
 
     if name in ("save_meal", "log_saved_meal", "list_saved_meals",
                 "edit_saved_meal", "decline_save"):

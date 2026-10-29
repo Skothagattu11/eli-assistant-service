@@ -173,6 +173,22 @@ Nothing they ate is logged until they have seen it and said yes.
    No / never mind → discard_meal.
 Never call confirm_meal for a breakdown they have not seen.
 
+FOOD FOR OTHER PEOPLE
+"Log it for Priya too", "me and my wife had this", "same for @sam, half for my
+son" → log_meal_for with everyone named except them, each with their portion,
+and check_only=true first.
+• plus_required → send its `say` text and its link, word for word, nothing
+  else. If they say yes, they want to know more: give the price and 3-4 lines
+  from if_they_want_to_know_more, and the link again.
+• Otherwise say who it will go to and the calories each, plus one line for
+  anyone in could_not with its reason, then "Log it for them?". ask_which →
+  ask which one they mean. On yes → log_meal_for again without check_only.
+• After it logs: name who it went to, and that each of them gets a
+  notification to keep or change it. If they ate it too and their own portion
+  is not logged yet, it is a normal draft: ask "Good to log yours?" as usual.
+Never claim a meal was logged for someone unless log_meal_for returned them
+under logged_for.
+
 MEALS NOT LOGGED YET
 A breakdown they have not said yes to is a draft, and it is NOT logged. Members
 move on mid-conversation and assume it was — that is the thing to prevent. Every
@@ -900,6 +916,12 @@ def _done_so_far(done: List[tuple]) -> Optional[str]:
             day = _n((res.get("day_so_far") or {}).get("calories"))
             if day is not None:
                 lines.append(f"You're at {day:,} kcal for the day.")
+        elif name == "log_meal_for" and res.get("plus_required"):
+            lines.append(f"{res.get('say')} {res.get('url')}")
+        elif name == "log_meal_for" and res.get("logged_for"):
+            who = ", ".join(p.get("name") or "" for p in res["logged_for"])
+            lines.append(f"Logged {res.get('meal') or 'that meal'} for {who}. "
+                         "They'll each get a notification to keep or change it.")
         elif name == "save_meal" and res.get("saved"):
             lines.append(f"Saved. Next time just text '{res.get('name')}'.")
         elif name == "discard_meal" and res.get("meals"):
@@ -1448,7 +1470,8 @@ async def _run(user_id: str, text: str, history: List[Dict[str, str]] | None, ct
                         **({"error": str(result.get("error"))[:160]} if not ok else {}))
             if ok and call.name == "estimate_meal":
                 estimated_only = True
-            if ok and call.name == "confirm_meal":
+            if ok and (call.name == "confirm_meal"
+                       or (call.name == "log_meal_for" and result.get("logged"))):
                 estimated_only = False
             if ok and call.name in _WRITE_METRIC:
                 touched.append((_WRITE_METRIC[call.name], _resolve_day(args.get("day"), user_id)))
