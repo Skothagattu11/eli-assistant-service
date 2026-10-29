@@ -21,6 +21,7 @@ from app.api.scan_routes import router as scan_router
 from app.api.eli_routes import router as eli_router
 from app.api.january_routes import router as january_router
 from app.api.personal_care_routes import router as personal_care_router
+from app.api.resolve_routes import router as resolve_router
 from app.services.reminder_scheduler import start_scheduler, stop_scheduler
 from app.services.context_service import ContextService
 from app.core.database import get_supabase
@@ -70,6 +71,7 @@ app.include_router(scan_router)
 app.include_router(eli_router)  # Ask Eli about a scan
 app.include_router(january_router)
 app.include_router(personal_care_router)
+app.include_router(resolve_router)
 
 
 @app.get("/health")
