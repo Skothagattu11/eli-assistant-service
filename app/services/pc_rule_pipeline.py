@@ -1,7 +1,6 @@
 """Personal care: turn unknown ingredients into rules (spec §8.2–8.4).
 
-Runs every few hours. For each unknown ingredient that at least
-MIN_DISTINCT_USERS people have scanned:
+Runs every few hours. For each unknown ingredient someone has scanned:
 
   A. Alias match    — near-identical spelling of a known ingredient → alias.
   B. Family pattern — "*paraben", "PEG-*", "CI #####" … → new ingredient that
@@ -20,6 +19,7 @@ on it, so two instances can never both process the same name.
 from __future__ import annotations
 
 import asyncio
+import os
 import difflib
 import json
 import re
@@ -35,7 +35,15 @@ from app.services.pc_normalizer import RulesetIndex, normalize_name, parse
 
 logger = structlog.get_logger(__name__)
 
-MIN_DISTINCT_USERS = 3
+# Steps A and B are lookups (a near-identical spelling, a known family), so
+# they run from the first scan: waiting for three different people kept every
+# unknown "pending" while the app had few scanners, and products went unscored.
+MIN_DISTINCT_USERS = 1
+# Step C asks Gemini to propose effects. Its proposals still pass the
+# promotion policy (only small, confident ones go live without a person), so
+# one scanner is enough here too; raise it with PC_GEMINI_MIN_USERS if cost or
+# noise grows.
+MIN_USERS_FOR_GEMINI = int(os.environ.get("PC_GEMINI_MIN_USERS", "1"))
 BATCH_LIMIT = 200
 GEMINI_BATCH = 40
 # Character similarity can't separate typos from different ingredients:
@@ -299,6 +307,9 @@ async def run_once(*, gemini=ask_gemini) -> dict:
             changed = True
             continue
 
+        if (row.get("distinct_users") or 0) < MIN_USERS_FOR_GEMINI:
+            await asyncio.to_thread(_release, name)  # not enough scanners to ask Gemini yet
+            continue
         for_gemini.append({"normalized": name, "seen_in": (row.get("sample_products") or [])[:3]})
 
     # C. Gemini, in batches

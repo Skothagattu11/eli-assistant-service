@@ -135,8 +135,11 @@ def env(monkeypatch):
     return install, published
 
 
-async def test_full_pass(env):
+async def test_full_pass(env, monkeypatch):
     install, published = env
+    # Gemini's gate set above one scanner so the test shows the split: a lone
+    # scan still gets the lookups (A, B) but waits for Gemini.
+    monkeypatch.setattr(pl, "MIN_USERS_FOR_GEMINI", 2)
     db = install([
         _unknown("tocopheryl acetat"),      # A: alias (0.97) of tocopheryl acetate
         _unknown("niacinimide"),            # C: typo below the alias bar → Gemini names it → link
@@ -144,7 +147,7 @@ async def test_full_pass(env):
         _unknown("bakuchiol"),              # C: Gemini, confident bonus → live
         _unknown("polyglyceryl-4 caprate"), # C: Gemini, big penalty → review
         _unknown("made in france"),         # C: junk → ignored
-        _unknown("rare thing", users=2),    # below threshold: untouched
+        _unknown("rare thing", users=1),    # one scanner: lookups only, not sent to Gemini
         _unknown("glycerin"),               # already known by the server's ruleset
     ])
 
@@ -169,7 +172,7 @@ async def test_full_pass(env):
     stats = await pl.run_once(gemini=fake_gemini)
     by = {u["normalized_name"]: u for u in db.tables["pc_unknown_ingredients"]}
 
-    assert stats["candidates"] == 7 and stats["alias"] == 1 and stats["family"] == 1
+    assert stats["candidates"] == 8 and stats["alias"] == 1 and stats["family"] == 1
     assert stats["gemini"] == 2 and stats["gemini_alias"] == 1 and stats["ignored"] == 1
     assert by["tocopheryl acetat"]["resolved_to"] == "tocopheryl_acetate"
     assert by["niacinimide"]["status"] == "mapped" and by["niacinimide"]["resolved_to"] == "niacinamide"
@@ -178,6 +181,7 @@ async def test_full_pass(env):
     assert not any(r["ingredient_id"] == "niacinamide" for r in db.tables["pc_rules"])
     assert by["hexylparaben"]["status"] == "mapped"
     assert by["glycerin"]["status"] == "mapped" and by["glycerin"]["resolved_to"] == "glycerin"
+    assert by["rare thing"]["status"] == "pending", "back in the queue for when more people scan it"
     assert by["made in france"]["status"] == "ignored"
     assert by["rare thing"]["status"] == "pending"
     assert by["bakuchiol"]["status"] == "mapped"           # its only rule went live
@@ -221,6 +225,16 @@ async def test_claimed_by_another_instance_is_skipped(env):
 
 async def test_nothing_to_do_does_not_publish(env):
     install, published = env
-    install([_unknown("x", users=1)])
+    install([])
     stats = await pl.run_once(gemini=None)
     assert stats["candidates"] == 0 and published == []
+
+
+async def test_one_scanner_is_enough(env):
+    """A single scan used to wait for two more people before anything ran."""
+    install, published = env
+    db = install([_unknown("tocopheryl acetat", users=1), _unknown("hexylparaben", users=1)])
+    stats = await pl.run_once(gemini=None)
+    by = {u["normalized_name"]: u for u in db.tables["pc_unknown_ingredients"]}
+    assert stats["alias"] == 1 and stats["family"] == 1
+    assert by["tocopheryl acetat"]["status"] == "mapped" and by["hexylparaben"]["status"] == "mapped"
