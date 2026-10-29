@@ -406,3 +406,29 @@ def test_week_line_carries_coverage_and_usual():
     assert eli_groups.week_line(summary) == (
         "readiness avg 68 (7/7 days, flat); sleep avg 8h 34m (5/7 days, above their usual 7h 43m); "
         "avg 8,017 steps (7/7 days); no readings this week for HRV")
+
+
+async def test_yes_to_eli_s_log_question_goes_back_to_their_own_assistant(group, monkeypatch):
+    """'Log it for Priya and Sam?' -> 'yes' reads as chat to the one-message
+    router; with a meal waiting and Eli having just asked them, it is the answer."""
+    state, client, personal, answer = group
+    state["history"] = [
+        {"role": "eli", "content": "Dal and rice, 450 kcal each for Pri and @alex. Log it for them?",
+         "created_at": (NOW - timedelta(seconds=30)).isoformat()},
+        {"role": "member", "from_number": SAM, "content": "Eli log the dal for Pri and alex too",
+         "created_at": (NOW - timedelta(seconds=50)).isoformat()},
+    ]
+    waiting = {"u-sam": True}
+    monkeypatch.setattr(eli_groups, "answering_a_meal", lambda db, uid: waiting.get(uid, False))
+    state["kind"] = "group"
+    out = await eli_groups.handle(_body(SAM, "yes"), MagicMock(), client, personal, NOW)
+    assert out["status"] == "group_logged"
+    personal.assert_awaited_once_with("u-sam", SAM, "yes")
+    answer.assert_not_called()
+
+    # No meal waiting: the same "yes" is just a reply in the group.
+    personal.reset_mock()
+    waiting["u-sam"] = False
+    out = await eli_groups.handle(_body(SAM, "yes"), MagicMock(), client, personal, NOW)
+    assert out["status"] == "group_answered"
+    personal.assert_not_called()

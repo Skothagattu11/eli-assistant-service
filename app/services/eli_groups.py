@@ -666,7 +666,9 @@ Rules:
 ROUTER = """Classify one message sent to a health assistant in a group chat.
 
 "write": it asks to log, record, change, cancel or set something for the sender
-  (water, a meal, weight, a workout, sleep, a reminder, their plan).
+  (water, a meal, weight, a workout, sleep, a reminder, their plan), or to log a
+  meal for other people ("log it for Priya too", "same for @sam", "log dinner for
+  all of us").
 "own": it asks about the sender's OWN data: their sleep, recovery, weight, meals,
   steps, workouts, plan or progress.
 "group": anything else - general questions, ideas, the group, a challenge or who is
@@ -684,6 +686,13 @@ streak, days done or what's left IN THIS CHALLENGE ("what's my status", "how am 
 doing", "where do I stand", "am I winning") is "group". It is "own" only when it asks
 for personal health or logs (sleep, recovery, weight, meals, heart rate) or their
 plan outside this challenge."""
+
+
+def answering_a_meal(db: Any, user_id: str) -> bool:
+    """They have a meal draft from the last few minutes (the 1:1 rule)."""
+    from app.services.message_dispatch import _fresh_draft  # noqa: PLC0415
+
+    return _fresh_draft(user_id, db)
 
 
 async def route(text: str, chat_kind: Optional[str] = None) -> str:
@@ -871,6 +880,12 @@ async def handle(body: Dict[str, Any], db: Any, client: Any,
             await client.send_message(sender, ai_consent.DISCLOSURE)
 
     kind = await route(question)
+    # "yes" to "Good to log?" or "Log it for them?" reads as chat to the router,
+    # which sees one message. Eli just asked this sender, and they have a meal
+    # waiting, so it is the answer and goes back to their own assistant.
+    if (kind != "write" and sender_uid and is_follow_up(history, sender, now)
+            and answering_a_meal(db, sender_uid)):
+        kind = "write"
     if kind in ("write", "own") and not sender_uid:
         await _say(db, client, group, sb_id,
                    "That one needs your own data. Text me 1:1 at this number and I'll set you up.")
