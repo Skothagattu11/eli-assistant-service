@@ -1196,16 +1196,18 @@ class TestPlanTaskRemindersReachSendblueMembers:
         assert "3c32c13" in doc
         assert "nobody sent it" in doc
 
-    def test_a_first_fire_requires_an_unused_allowance(self):
-        """Which is why the counter mattering is load-bearing: fires_today was
-        never reset for plan-task reminders, so a stuck counter silenced BOTH
-        channels — the push cap and this test are the same number."""
+    def test_a_first_text_waits_for_pushs_handover(self):
+        """Push first (2026-10-29): a reminder is texted only once
+        hos-personalization-api sets stage 'imessage' after two unanswered
+        pushes, and repeats only once it is 'texted'."""
         import inspect
 
         from app.services import reminder_scheduler
 
         src = inspect.getsource(reminder_scheduler._run_reminders)
-        assert "not rem.get(\"fires\")" in src
+        assert 'first_fire = rem.get("stage") == "imessage"' in src
+        assert '"stage": "texted"' in src
+        assert "mine: list = []" in src  # nothing folded into digests
 
 
 # hos-messaging-service#3: where the member stands, from the live board.

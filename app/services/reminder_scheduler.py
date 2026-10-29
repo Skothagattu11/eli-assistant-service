@@ -722,12 +722,22 @@ def _due_reminders(user_id: str, db) -> list:
     for a Sendblue member, setting the reminder silenced the habit completely.
     Observed live 2026-10-27: an active RUNH_ reminder at 14:44, fires_today 0,
     next_fire_at never advanced.
+
+    PUSH FIRST, THEN THIS (2026-10-29)
+
+    Every reminder is listed here (the morning digest previews the day's), but
+    one is only TEXTED once hos-personalization-api has handed it over: push at
+    its time, push again 15 minutes later, and only if neither was opened and
+    the task is not done does it set `stage` to 'imessage', 30 minutes after the
+    second push. `stage` is in each item; _run_reminders sends 'imessage' and
+    repeats 'texted'. A reminder push owns is never texted, and no reminder is
+    folded into a digest any more.
     """
     try:
         res = (
             db.table("user_task_reminders")
             .select("id, task_name, remind_at_time, current_task_id, "
-                    "apply_to_recurring, fires_today, updated_at")
+                    "apply_to_recurring, fires_today, updated_at, stage")
             .eq("user_id", user_id)
             .eq("is_active", True)
             .execute()
@@ -748,6 +758,7 @@ def _due_reminders(user_id: str, db) -> list:
             "recurring": bool(r.get("apply_to_recurring")),
             "fires": int(r.get("fires_today") or 0),
             "last_sent": r.get("updated_at"),
+            "stage": r.get("stage"),
         }
         for r in rows
         if str(r.get("current_task_id") or "").startswith(prefixes)
@@ -1065,25 +1076,22 @@ async def _run_reminders():
 
             all_reminders = _due_reminders(user_id, db)
 
-            # Reminders no digest can carry in time get their own text, at
-            # their own time. `reminders_for_window` only claims one within
-            # BATCHED_WITHIN_MINUTES of a window, so without this a 10:00
-            # stretch is classified as standalone and then sent by nobody —
-            # correctly excluded from every digest and silently dropped.
+            # Reminders are texted on their own clock, before the digest block,
+            # because most ticks have no digest at all.
             #
-            # Checked before the digest block, because a standalone reminder is
-            # due on its own clock and most ticks have no digest at all.
-            standalone = digest.send_separately(all_reminders, windows.as_dict())
+            # Push first (2026-10-29): only reminders hos-personalization-api has
+            # handed over after two unanswered pushes are texted. 'imessage' is
+            # the first text; 'texted' repeats on the snooze clock until done.
+            handed_over = [r for r in all_reminders if r.get("stage") in ("imessage", "texted")]
             now_utc = datetime.now(timezone.utc)
-            for rem in standalone:
-                at = _parse_hhmm(rem.get("at") or "")
-                first_fire = at is not None and window_start <= at < window_end and not rem.get("fires")
+            for rem in handed_over:
+                first_fire = rem.get("stage") == "imessage"
                 # A reminder repeats until the member stops it. That is the
                 # difference between a reminder and an announcement, and with
                 # an explicit way out it is the member's choice how long it
                 # goes on — unlike the push side, which re-nagged 165 times in
                 # a week with no way to answer it.
-                repeat = _snooze_due(rem, now_utc)
+                repeat = rem.get("stage") == "texted" and _snooze_due(rem, now_utc)
                 if not (first_fire or repeat):
                     continue
 
@@ -1111,6 +1119,7 @@ async def _run_reminders():
                     try:
                         db.table("user_task_reminders").update({
                             "fires_today": int(rem.get("fires") or 0) + 1,
+                            "stage": "texted",
                             "updated_at": now_utc.isoformat(),
                         }).eq("id", rem["id"]).execute()
                     except Exception as e:  # noqa: BLE001
@@ -1132,12 +1141,9 @@ async def _run_reminders():
             day = log_writer.get_day(user_id, today)
             totals = day.get("day_totals") or {}
             link = await _digest_link(user_id)
-            # Member-set reminders this window carries. The ones it cannot are
-            # sent standalone above, so between the two every reminder is
-            # delivered exactly once.
-            mine = digest.reminders_for_window(
-                all_reminders, windows.as_dict()[due_name], windows.as_dict(),
-            )
+            # No reminders ride in a digest any more: push carries them, and
+            # the ones nobody answered are texted on their own above.
+            mine: list = []
 
             if due_name == "morning":
                 extras = await _morning_extras(user_id, today, ctx)
