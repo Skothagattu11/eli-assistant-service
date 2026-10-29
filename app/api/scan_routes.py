@@ -45,7 +45,7 @@ def _is_rate_limited(user_id: str) -> bool:
 
 class ScanEventRequest(BaseModel):
     user_id: str                    = Field(..., min_length=1, max_length=64)
-    scan_method: str                = Field(..., pattern="^(barcode|image_label|image_food)$")
+    scan_method: str                = Field(..., pattern="^(barcode|image_label|image_food|name_search)$")
     scan_purpose: str               = Field(..., pattern="^(log|shop)$")
     session_scan_index: int         = Field(..., ge=1)
     tracking_consented: bool        = True

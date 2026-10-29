@@ -43,7 +43,10 @@ class Resolved:
     status: str                       # "found" | "need_input"
     domain: str = "personal_care"
     product: Optional[dict] = None    # barcode, name, brand, category, ingredients_raw, ingredients, source, source_label, source_url
-    hint: Optional[dict] = None       # what we know without ingredients: {name, brand}
+    # What we know without ingredients: {name, brand, from}. `from` says who
+    # named it: "obf" means a personal care catalogue knows the product;
+    # "upcitemdb" is any barcode's name and may well be a food.
+    hint: Optional[dict] = None
     next_step: Optional[str] = None   # None | "snap_label" | "find_by_name"
     message: Optional[str] = None
     tried: list[str] = field(default_factory=list)
@@ -141,7 +144,7 @@ async def resolve_personal_care(*, barcode: Optional[str] = None, name: Optional
             obf = None
         if obf:
             toks = pc_products.tokens(obf.get("ingredients_text"))
-            hint = {"name": obf.get("name"), "brand": obf.get("brand")}
+            hint = {"name": obf.get("name"), "brand": obf.get("brand"), "from": "obf"}
             if len(toks) >= pc_products.MIN_INGREDIENTS:
                 p = _product(code, obf["name"], obf["brand"], obf["category"], obf["ingredients_text"], toks,
                              "obf", f"https://world.openbeautyfacts.org/product/{code}")
@@ -162,7 +165,7 @@ async def resolve_personal_care(*, barcode: Optional[str] = None, name: Optional
             tried.append("upcitemdb")
             named = await upc_client.name_for(code)
             if named:
-                hint = {**(hint or {}), **{k: v for k, v in named.items() if v}}
+                hint = {**(hint or {}), **{k: v for k, v in named.items() if v}, "from": "upcitemdb"}
 
     name = (name or (hint or {}).get("name") or "").strip() or None
     brand = (brand or (hint or {}).get("brand") or "").strip() or None
@@ -175,7 +178,8 @@ async def resolve_personal_care(*, barcode: Optional[str] = None, name: Optional
         if p:
             return Resolved("found", product=p, hint=hint, tried=tried)
         # We know what it is but nobody publishes its list: the label is the way.
-        return Resolved("need_input", hint={"name": name, "brand": brand}, next_step="snap_label",
+        return Resolved("need_input", hint={"name": name, "brand": brand, "from": (hint or {}).get("from") or "member"},
+                        next_step="snap_label",
                         message=MSG_SNAP, tried=tried)
 
     return Resolved("need_input", hint=hint, next_step="find_by_name" if not code else "snap_label",

@@ -162,7 +162,8 @@ async def test_nothing_anywhere_asks_for_the_label_with_a_clear_message(sources)
 async def test_named_but_unpublished_asks_for_the_label(sources):
     state, calls, saved = sources
     r = await pr.resolve_personal_care(name="Some Indie Balm", brand="Tiny Co")
-    assert r.status == "need_input" and r.next_step == "snap_label" and r.hint == {"name": "Some Indie Balm", "brand": "Tiny Co"}
+    assert r.status == "need_input" and r.next_step == "snap_label"
+    assert r.hint == {"name": "Some Indie Balm", "brand": "Tiny Co", "from": "member"}
 
 
 async def test_no_ai_consent_skips_the_web(sources):
@@ -171,3 +172,15 @@ async def test_no_ai_consent_skips_the_web(sources):
                     "source_domain": "a.com", "source_url": "https://a.com", "per_100g": None}
     r = await pr.resolve_personal_care(name="Ultra Facial Cream", allow_web=False)
     assert r.status == "need_input" and not [c for c in calls if c.startswith("web:")]
+
+
+async def test_databases_only_names_the_barcode_and_says_who_named_it(sources):
+    """The scanner's parallel lookup: no web search, and a UPCitemdb name is
+    marked as such so it never decides the product is personal care."""
+    state, calls, saved = sources
+    state["upc"] = {"name": "Honey Nut Cheerios", "brand": "General Mills"}
+    state["web"] = {"name": "x", "brand": None, "category": "other", "ingredients_raw": LIST,
+                    "source_domain": "a.com", "source_url": "https://a.com", "per_100g": None}
+    r = await pr.resolve_personal_care(barcode="016000275287", allow_web=False)
+    assert r.status == "need_input" and r.hint["from"] == "upcitemdb" and r.hint["name"] == "Honey Nut Cheerios"
+    assert not [c for c in calls if c.startswith("web:")]

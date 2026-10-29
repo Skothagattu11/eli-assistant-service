@@ -27,6 +27,11 @@ class ResolveRequest(BaseModel):
     barcode: Optional[str] = Field(None, max_length=20)
     name: Optional[str] = Field(None, max_length=160)
     brand: Optional[str] = Field(None, max_length=80)
+    # False: databases only (cache, OBF, DailyMed, the barcode's name). The
+    # scanner sends this on every barcode, in parallel with the food chain, so
+    # a food barcode never costs a web search; the member's "Find it online"
+    # sends true.
+    web: bool = True
     user_id: Optional[str] = None  # services only; a member is identified by their token
 
 
@@ -45,7 +50,7 @@ async def resolve(body: ResolveRequest, _caller: Optional[str] = Depends(member_
     if ai_ok:
         ai_gateway.bind_subject(who)
     r = await product_resolve.resolve_personal_care(
-        barcode=body.barcode, name=body.name, brand=body.brand, allow_web=ai_ok)
+        barcode=body.barcode, name=body.name, brand=body.brand, allow_web=ai_ok and body.web)
     logger.info("product_resolve", domain=body.domain, status=r.status,
                 source=(r.product or {}).get("source"), tried=r.tried)
     return r.json()
