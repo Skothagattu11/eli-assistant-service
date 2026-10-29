@@ -177,3 +177,25 @@ class TestEveryReminderIsDeliveredExactlyOnce:
                                  {"what": "Zinc", "at": "21:00"}])
         assert len(lines) == 2
         assert any("Vit D and Creatine (07:30)" in ln for ln in lines)
+
+
+class TestPushFirstHandover:
+    """Push owns a reminder until two pushes go unanswered (2026-10-29); only
+    then is it texted. _due_reminders lists every reminder with its stage."""
+
+    def test_stage_travels_with_each_reminder(self):
+        from unittest.mock import MagicMock
+
+        from app.services.reminder_scheduler import _due_reminders
+
+        rows = [{"id": "a", "task_name": "Vitamin D", "remind_at_time": "12:45",
+                 "current_task_id": "CPT_1", "apply_to_recurring": True,
+                 "fires_today": 2, "updated_at": None, "stage": "imessage"},
+                {"id": "b", "task_name": "Stretch", "remind_at_time": "15:00",
+                 "current_task_id": "custom_stretch", "apply_to_recurring": False,
+                 "fires_today": 0, "updated_at": None, "stage": None}]
+        db = MagicMock()
+        q = db.table.return_value.select.return_value.eq.return_value.eq.return_value
+        q.execute.return_value = MagicMock(data=rows)
+        got = {r["id"]: r["stage"] for r in _due_reminders("u1", db)}
+        assert got == {"a": "imessage", "b": None}
