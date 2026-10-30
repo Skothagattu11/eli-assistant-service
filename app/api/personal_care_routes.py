@@ -18,6 +18,8 @@ gets: the snapshot only changes when a rule is published.
 from __future__ import annotations
 
 import asyncio
+import gzip
+import json
 import re
 from typing import Optional
 
@@ -65,6 +67,13 @@ async def get_ruleset(
     if have == version or request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
 
+    # Compressed when the caller can take it (the app's HTTP client always
+    # can): with the CosIng dictionary the snapshot is megabytes of JSON that
+    # gzip shrinks to a fraction, and every phone downloads each version once.
+    if "gzip" in (request.headers.get("accept-encoding") or "").lower():
+        body = await asyncio.to_thread(lambda: gzip.compress(json.dumps(snapshot).encode(), compresslevel=6))
+        return Response(content=body, media_type="application/json",
+                        headers={**headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
     return JSONResponse(content=snapshot, headers=headers)
 
 
