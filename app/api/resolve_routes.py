@@ -1,7 +1,7 @@
 """POST /api/product/resolve — one path from a barcode or a name to an
 ingredient list, for every scanner in the app (see services/product_resolve).
 
-Body: {"domain": "personal_care", "barcode"?: "...", "name"?: "...", "brand"?: "..."}
+Body: {"domain": "personal_care" | "food", "barcode"?: "...", "name"?: "...", "brand"?: "...", "web"?: bool}
 At least one of barcode / name. The answer always has the same shape:
 status "found" with a product, or "need_input" with next_step and the
 message to show ("snap_label" or "find_by_name").
@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api/product", tags=["product"])
 
 
 class ResolveRequest(BaseModel):
-    domain: Literal["personal_care"] = "personal_care"
+    domain: Literal["personal_care", "food"] = "personal_care"
     barcode: Optional[str] = Field(None, max_length=20)
     name: Optional[str] = Field(None, max_length=160)
     brand: Optional[str] = Field(None, max_length=80)
@@ -49,8 +49,8 @@ async def resolve(body: ResolveRequest, _caller: Optional[str] = Depends(member_
         ai_ok = False
     if ai_ok:
         ai_gateway.bind_subject(who)
-    r = await product_resolve.resolve_personal_care(
-        barcode=body.barcode, name=body.name, brand=body.brand, allow_web=ai_ok and body.web)
+    resolve = product_resolve.resolve_food if body.domain == "food" else product_resolve.resolve_personal_care
+    r = await resolve(barcode=body.barcode, name=body.name, brand=body.brand, allow_web=ai_ok and body.web)
     logger.info("product_resolve", domain=body.domain, status=r.status,
                 source=(r.product or {}).get("source"), tried=r.tried)
     return r.json()

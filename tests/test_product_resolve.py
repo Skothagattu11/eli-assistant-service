@@ -184,3 +184,75 @@ async def test_databases_only_names_the_barcode_and_says_who_named_it(sources):
     r = await pr.resolve_personal_care(barcode="016000275287", allow_web=False)
     assert r.status == "need_input" and r.hint["from"] == "upcitemdb" and r.hint["name"] == "Honey Nut Cheerios"
     assert not [c for c in calls if c.startswith("web:")]
+
+
+# ── Food ─────────────────────────────────────────────────────────────────────
+
+from app.services import usda_client  # noqa: E402
+
+
+def test_usda_keeps_the_first_per_100g_value():
+    food = {"fdcId": 1, "description": "CHEERIOS CEREAL", "brandOwner": "General Mills", "ingredients": "Oats, Sugar, Salt",
+            "foodNutrients": [{"nutrientNumber": "208", "value": 359}, {"nutrientNumber": "205", "value": 74.4},
+                              {"nutrientNumber": "208", "value": 117}, {"nutrientNumber": "307", "value": 487}]}
+    p = usda_client.to_product(food, "16000275287")
+    assert p["per_100g"] == {"calories": 359.0, "carbs": 74.4, "sodium_mg": 487.0}
+    assert p["source"] == "usda" and p["name"] == "Cheerios Cereal"
+
+
+@pytest.fixture
+def food_sources(monkeypatch):
+    state = {"usda": None, "usda_name": None, "upc": None, "web": None}
+    calls: list[str] = []
+
+    async def by_barcode(code):
+        calls.append("usda")
+        return state["usda"]
+
+    async def by_name(name, brand=None):
+        calls.append(f"usda_name:{name}")
+        return state["usda_name"]
+
+    async def upc(code):
+        calls.append("upc")
+        return state["upc"]
+
+    async def find(query, *, domain):
+        calls.append(f"web:{domain}:{query}")
+        return state["web"]
+
+    monkeypatch.setattr(usda_client, "by_barcode", by_barcode)
+    monkeypatch.setattr(usda_client, "by_name", by_name)
+    monkeypatch.setattr(upc_client, "name_for", upc)
+    monkeypatch.setattr(web, "find", find)
+    return state, calls
+
+
+async def test_food_barcode_found_in_usda(food_sources):
+    state, calls = food_sources
+    state["usda"] = {"barcode": "16000275287", "name": "Cheerios", "per_100g": {"calories": 359}, "source": "usda",
+                     "source_label": "USDA FoodData Central", "source_url": "https://fdc.nal.usda.gov/x"}
+    r = await pr.resolve_food(barcode="016000275287", allow_web=False)
+    assert r.status == "found" and r.domain == "food" and r.product["source"] == "usda"
+    assert calls == ["usda"]
+
+
+async def test_food_barcode_miss_names_it_without_searching(food_sources):
+    state, calls = food_sources
+    state["upc"] = {"name": "Trail Mix", "brand": "Kirkland"}
+    r = await pr.resolve_food(barcode="096619000000", allow_web=False)
+    assert r.status == "need_input" and r.hint["name"] == "Trail Mix" and r.hint["from"] == "upcitemdb"
+    assert "Nutrition Facts" in r.message
+    assert not [c for c in calls if c.startswith("web")]
+
+
+async def test_food_by_name_usda_then_web_and_web_needs_nutrition(food_sources):
+    state, calls = food_sources
+    state["web"] = {"name": "Protein Bar", "brand": "Rx", "ingredients_raw": "Egg whites, Dates, Almonds",
+                    "source_domain": "rxbar.com", "source_url": "https://www.rxbar.com/p", "per_100g": None}
+    r = await pr.resolve_food(name="Protein Bar", brand="RXBAR")
+    assert r.status == "need_input", "a page without nutrition can't be scored"
+    assert calls == ["usda_name:Protein Bar", "web:food:RXBAR Protein Bar"]
+    state["web"]["per_100g"] = {"calories": 380, "protein": 23}
+    r = await pr.resolve_food(name="Protein Bar", brand="RXBAR")
+    assert r.status == "found" and r.product["source"] == "web" and r.product["source_label"] == "rxbar.com"
