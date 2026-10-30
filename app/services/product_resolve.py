@@ -22,7 +22,7 @@ from typing import Optional
 
 import structlog
 
-from app.services import dailymed_client, obf_client, pc_products, upc_client, web_product_search
+from app.services import dailymed_client, obf_client, pc_products, upc_client, usda_client, web_product_search
 
 logger = structlog.get_logger(__name__)
 
@@ -184,3 +184,60 @@ async def resolve_personal_care(*, barcode: Optional[str] = None, name: Optional
 
     return Resolved("need_input", hint=hint, next_step="find_by_name" if not code else "snap_label",
                     message=MSG_NAME if not code else MSG_BOTH, tried=tried)
+
+
+# ── Food ────────────────────────────────────────────────────────────────────
+#
+#     barcode ─▶ USDA Branded Foods ─▶ UPCitemdb name ─┐
+#     name / brand ─────────────────────────────────────┴▶ USDA by name ─▶ web search
+#
+# The app asks its own food sources first (our foods table, Open Food Facts,
+# FatSecret) and comes here when they miss. The app scores and caches a food
+# itself, so nothing is written here. A food needs nutrition to be scored:
+# a web page without it is not an answer.
+
+FOOD_MSG_SNAP = "We couldn't find this one. Snap the Nutrition Facts panel (no need to include the barcode)."
+
+
+async def resolve_food(*, barcode: Optional[str] = None, name: Optional[str] = None,
+                       brand: Optional[str] = None, allow_web: bool = True) -> Resolved:
+    tried: list[str] = []
+    code = pc_products.valid_barcode(barcode)
+    hint: Optional[dict] = None
+
+    if code:
+        tried.append("usda")
+        p = await usda_client.by_barcode(code)
+        if p:
+            return Resolved("found", domain="food", product=p, tried=tried)
+        if not name:
+            tried.append("upcitemdb")
+            named = await upc_client.name_for(code)
+            if named:
+                hint = {**{k: v for k, v in named.items() if v}, "from": "upcitemdb"}
+
+    name = (name or (hint or {}).get("name") or "").strip() or None
+    brand = (brand or (hint or {}).get("brand") or "").strip() or None
+    if name and allow_web:
+        tried.append("usda_name")
+        p = await usda_client.by_name(name, brand)
+        if p:
+            return Resolved("found", domain="food", product={**p, "barcode": code or p.get("barcode")}, tried=tried)
+        tried.append("web")
+        query = f"{brand} {name}" if brand and brand.lower() not in name.lower() else name
+        try:
+            found = await web_product_search.find(query, domain="food")
+        except web_product_search.SearchBusy:
+            found = None
+            tried.append("web_busy")
+        if found and (found.get("per_100g") or {}).get("calories") is not None:
+            return Resolved("found", domain="food", product={
+                "barcode": code, "name": found["name"] or name, "brand": found["brand"] or brand,
+                "ingredients_raw": found["ingredients_raw"], "per_100g": found["per_100g"],
+                "source": "web", "source_label": found["source_domain"], "source_url": found["source_url"],
+            }, tried=tried)
+
+    return Resolved("need_input", domain="food",
+                    hint={"name": name, "brand": brand, "from": (hint or {}).get("from") or ("member" if name else None)} if name else hint,
+                    next_step="snap_label", message=FOOD_MSG_SNAP, tried=tried)
+
