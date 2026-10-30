@@ -105,3 +105,17 @@ async def test_publish_is_service_only_and_invalidates_cache(db):
     db.rpc.assert_called_once_with("publish_pc_ruleset", {"p_notes": "t"})
     await _get("/api/personal-care/ruleset")          # cache was dropped → re-read
     assert db.table.call_count == 2
+
+
+async def test_snapshot_is_gzipped_for_a_client_that_takes_it(db):
+    """With the CosIng dictionary the snapshot is megabytes; phones get it compressed."""
+    r = await _get("/api/personal-care/ruleset", {"accept-encoding": "gzip"})
+    assert r.status_code == 200
+    assert r.headers["content-encoding"] == "gzip" and r.headers["vary"] == "Accept-Encoding"
+    assert r.json()["version"] == SNAPSHOT["version"]  # httpx decodes it
+
+
+async def test_snapshot_is_plain_for_a_client_that_does_not(db):
+    r = await _get("/api/personal-care/ruleset", {"accept-encoding": "identity"})
+    assert r.status_code == 200 and "content-encoding" not in r.headers
+    assert r.json()["version"] == SNAPSHOT["version"]
