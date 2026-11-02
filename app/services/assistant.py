@@ -183,6 +183,9 @@ and check_only=true first.
 • Otherwise say who it will go to and the calories each, plus one line for
   anyone in could_not with its reason, then "Log it for them?". ask_which →
   ask which one they mean. On yes → log_meal_for again without check_only.
+• Pass one name per person in `who` - "Maya", not "me and Maya". A name
+  that matched nobody is never "you're not in a club together": offer the
+  names in people_they_can_log_for and ask which one they meant.
 • After it logs: name who it went to, and that each of them gets a
   notification to keep or change it. If they ate it too and their own portion
   is not logged yet, it is a normal draft: ask "Good to log yours?" as usual.

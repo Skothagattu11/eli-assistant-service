@@ -155,3 +155,35 @@ async def test_the_tool_is_a_write_and_is_refused_without_a_verified_member():
     assert "log_meal_for" in {d.name for d in assistant_tools.tools_for(True)[0].function_declarations}
     out = await assistant_tools.execute("log_meal_for", {"people": [{"who": "sam"}]}, ME, can_write=False)
     assert "error" in out
+
+
+# ── names said as a phrase (live, 2026-10-31) ──────────────────────────
+#
+# "Yes for me and maya for dinner" and "Maya (quiet_meadow)" both
+# reached the tool whole, matched nobody, and the member was told their wife
+# "is not in a club with you" while they shared Home Team.
+
+_PHRASE_PEOPLE = [
+    {"user_id": "a", "username": "quiet_meadow", "nickname": "Maya",
+     "relationship": None, "relationship_other": None,
+     "clubs": [{"id": "c", "name": "Home Team", "can_log": True}]},
+    {"user_id": "b", "username": "sam_r", "nickname": None,
+     "relationship": None, "relationship_other": None,
+     "clubs": [{"id": "c", "name": "Home Team", "can_log": True}]},
+]
+
+
+@pytest.mark.parametrize("who, want", [
+    ("me and maya", ["quiet_meadow"]),
+    ("Maya (quiet_meadow)", ["quiet_meadow"]),
+    ("maya, sam_r", ["quiet_meadow", "sam_r"]),
+    ("me & @quiet_meadow", ["quiet_meadow"]),
+])
+def test_phrase_names_resolve(who, want):
+    p = log_for_others.plan(_PHRASE_PEOPLE, [{"who": who}])
+    assert [person["username"] for person, _c, _s in p["ok"]] == want
+    assert p["could_not"] == []
+
+
+def test_unmatched_name_is_not_called_no_shared_club():
+    assert "never say they share no club" in log_for_others.NOT_FOUND

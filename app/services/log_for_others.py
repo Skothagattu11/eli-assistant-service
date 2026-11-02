@@ -25,6 +25,7 @@ that is confirm_meal, as always.
 """
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -61,7 +62,8 @@ RECENT_LOGGED = timedelta(hours=2)
 MEAL_TYPES = ("breakfast", "lunch", "dinner", "snack")
 NOT_ALLOWED = ("they haven't turned on logging for them from you. They can do it in the app: "
                "their club's menu, Who can log for me")
-NOT_FOUND = "nobody by that name is in a club with them"
+NOT_FOUND = ("that name did not match anyone in their clubs - offer the names in "
+             "people_they_can_log_for, never say they share no club")
 
 
 def can_log_for_others(user_id: str, db: Any) -> bool:
@@ -150,6 +152,29 @@ def _servings(v: Any) -> float:
     return s if 0 < s <= 5 else 1.0
 
 
+_SELF = {"me", "myself", "i", "mine", "us", "both", "both of us", "too", "also"}
+
+
+def _split_who(asked: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One name per entry.
+
+    The model passes their words, and their words are often a phrase: "me and
+    maya", "Maya (quiet_meadow)", "priya, sam". Resolved whole, none
+    of those match anybody, and the member was told the person they share a
+    club with "is not in a club with you" (live, 2026-10-31). Split on and / & /
+    commas / brackets, drop the member themselves, and keep the portion."""
+    out: List[Dict[str, Any]] = []
+    for a in asked:
+        who = str(a.get("who") or "").strip()
+        parts = [x.strip(" .@") for x in re.split(r"\s*(?:,|&|\+|\band\b|\(|\))\s*", who, flags=re.I)]
+        parts = [x for x in parts if x and x.lower() not in _SELF]
+        if len(parts) <= 1:
+            out.append({**a, "who": parts[0] if parts else who})
+            continue
+        out.extend({**a, "who": x} for x in parts)
+    return out
+
+
 def plan(everyone: List[Dict[str, Any]], asked: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Match each name to one person and a club they may be logged in.
 
@@ -159,12 +184,20 @@ def plan(everyone: List[Dict[str, Any]], asked: List[Dict[str, Any]]) -> Dict[st
     could_not: list = []
     ask: list = []
     seen: set = set()
+    raw = asked
+    asked = _split_who(asked)
+    # "Maya (quiet_meadow)" is one person said two ways: both halves
+    # resolving to the same member is that member once, which `seen` handles;
+    # a half that matches nobody is noise only when another half matched.
+    matched_any = any(contacts.resolve(everyone, str(a.get("who") or "")) for a in asked)
     for a in asked:
         who = str(a.get("who") or "").strip()
         if not who:
             continue
         found = contacts.resolve(everyone, who)
         if not found:
+            if matched_any and len(asked) > len(raw):
+                continue
             could_not.append({"who": who, "why": NOT_FOUND})
             continue
         if len(found) > 1:
@@ -218,6 +251,13 @@ async def log_meal_for(user_id: str, asked: List[Dict[str, Any]], draft_id: Opti
     out: Dict[str, Any] = {"meal": meal_name(meal), "day": log_date}
     if p["could_not"]:
         out["could_not"] = p["could_not"]
+        if any(c["why"] == NOT_FOUND for c in p["could_not"]):
+            # A name that did not match is not proof they share no club. Hand
+            # over who they CAN log for, so the reply offers names instead of
+            # telling them their wife "is not in a club with you".
+            out["people_they_can_log_for"] = [
+                contacts.display(x) for x in everyone if any(c["can_log"] for c in x["clubs"])
+            ][:12]
     if p["ask"]:
         out["ask_which"] = p["ask"]
 
