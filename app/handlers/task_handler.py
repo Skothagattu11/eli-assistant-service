@@ -40,13 +40,29 @@ async def _patch_checkin(user_id: str, date: str, payload: dict) -> None:
         logger.warning("Checkin patch failed", user_id=user_id, error=str(e))
 
 
+async def _post_task(user_id: str, date: str, payload: dict) -> None:
+    """One task on their day, the same write the app makes.
+
+    _patch_checkin PATCHes /checkins/{user}/{date}, which has no PATCH route:
+    every "done" through here answered "done ✓" and saved nothing."""
+    base = settings.PERSONALIZATION_API_URL
+    try:
+        async with httpx.AsyncClient(timeout=5.0, headers=get_p_headers()) as client:
+            r = await client.post(f"{base}/api/v1/checkins/{user_id}/{date}/task", json=payload)
+            if r.status_code >= 300:
+                logger.warning("Task checkin failed", user_id=user_id, status=r.status_code)
+    except Exception as e:
+        logger.warning("Task checkin failed", user_id=user_id, error=str(e))
+
+
 async def handle_task_complete(user_id: str, session: dict, plan: dict, db) -> str:
     task = _get_task_from_session(session, plan)
     task_name = task["name"] if task else "Task"
     task_id = task["task_id"] if task else None
 
     if task_id:
-        await _patch_checkin(user_id, plan["date"], {"task_id": task_id, "completed": True})
+        await _post_task(user_id, plan["date"],
+                         {"task_id": task_id, "task_name": task_name, "completed": True})
 
     completed_ids = {task_id} if task_id else set()
     next_task = _next_incomplete_task(plan, completed_ids)
@@ -68,7 +84,8 @@ async def handle_task_skip(user_id: str, session: dict, plan: dict, db) -> str:
     task_id = task["task_id"] if task else None
 
     if task_id:
-        await _patch_checkin(user_id, plan["date"], {"task_id": task_id, "skipped": True})
+        await _post_task(user_id, plan["date"],
+                         {"task_id": task_id, "task_name": task_name, "skipped": True})
 
     completed_ids = {task_id} if task_id else set()
     next_task = _next_incomplete_task(plan, completed_ids)

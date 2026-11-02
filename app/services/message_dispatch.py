@@ -36,7 +36,7 @@ from app.handlers.rehab_handler import handle_rehab
 from app.core.database import get_user_local_date
 from app.services.context_service import ContextService
 from app.services.intent_router import IntentRouter, Intent
-from app.services import ai_gateway, assistant
+from app.services import ai_gateway, assistant, assistant_tools
 
 logger = structlog.get_logger(__name__)
 _intent_router = IntentRouter()
@@ -205,17 +205,36 @@ async def _dispatch(
         # "STOP" is deliberately not the word: it maps to DEACTIVATE, switches
         # off the whole channel, and is the SMS unsubscribe keyword. Silencing
         # a vitamin nudge must not unsubscribe anyone from the assistant.
+        #
+        # A plan or protocol task behind the reminder (CPT_...) is ticked on
+        # their day as well, the way the app's Done does; before, the reminder
+        # stopped and the task stayed open.
         last = (session or {}).get("last_context") or {}
         if last.get("type") == "reminder" and last.get("reminder_id"):
             try:
-                db.table("user_task_reminders").update({
-                    "is_active": False,
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                }).eq("id", last["reminder_id"]).execute()
-                return (f"Done — I'll stop reminding you about "
-                        f"{last.get('what') or 'that'}."), intent.value
+                row = (
+                    db.table("user_task_reminders")
+                    .select("task_name, current_task_id, apply_to_recurring")
+                    .eq("id", last["reminder_id"]).limit(1).execute()
+                ).data or []
+                task_id = (row[0].get("current_task_id") if row else "") or ""
+                what = (row[0].get("task_name") if row else None) or last.get("what") or "that"
+                done = await assistant_tools.mark_reminder_done(user_id, what, task_id)
+                if done.get("error"):
+                    raise RuntimeError(done["error"])
+                again = " — back on its next day" if row and row[0].get("apply_to_recurring") else ""
+                return f"Done — no more {what} reminders today{again}.", intent.value
             except Exception as exc:  # noqa: BLE001
                 logger.warning("reminder.stop_failed", error=str(exc)[:160])
+                try:
+                    db.table("user_task_reminders").update({
+                        "is_active": False,
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }).eq("id", last["reminder_id"]).execute()
+                    return (f"Done — I'll stop reminding you about "
+                            f"{last.get('what') or 'that'}."), intent.value
+                except Exception as exc2:  # noqa: BLE001
+                    logger.warning("reminder.stop_fallback_failed", error=str(exc2)[:160])
         reply = await handle_task_complete(user_id, session, plan, db)
     elif intent == Intent.TASK_SKIP:
         reply = await handle_task_skip(user_id, session, plan, db)
