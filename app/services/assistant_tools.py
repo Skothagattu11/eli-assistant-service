@@ -506,6 +506,13 @@ DECLARATIONS = [
             "unrelated to health ('send that email', 'put the laundry on'). Pass the "
             "time as they said it, on a 24h clock. Say 'every day' as repeat=true only "
             "if they said something that means every day; a one-off is the default. "
+            "Some days of the week only ('every Friday', 'weekdays', 'Mon and Thu') "
+            "go in days, e.g. ['fri'] or ['mon','tue','wed','thu','fri']; days "
+            "always repeats, so repeat is not needed with it.\n"
+            "Set exactly what they asked or nothing. If what they asked cannot be "
+            "set (a monthly reminder, every other week, a date months away), do not "
+            "set the nearest thing and then ask - say what you can do and let them "
+            "choose. A reminder set wrong fires before they have read your question.\n"
             "Repeat the name and time back in your reply so a mistyped 'Vitamond' is "
             "caught now rather than arriving in a reminder every morning.\n"
             "THIS IS ALSO HOW YOU EDIT ONE. Reminders are keyed on their name, so "
@@ -527,6 +534,12 @@ DECLARATIONS = [
                 ),
                 "at_time": types.Schema(type=types.Type.STRING, description="HH:MM, 24h"),
                 "repeat": types.Schema(type=types.Type.BOOLEAN),
+                "days": types.Schema(
+                    type=types.Type.ARRAY,
+                    items=types.Schema(type=types.Type.STRING),
+                    description="Only these weekdays: mon tue wed thu fri sat sun. "
+                                "Leave out for every day or a one-off.",
+                ),
             },
             required=["what", "at_time"],
         ),
@@ -544,9 +557,27 @@ DECLARATIONS = [
     types.FunctionDeclaration(
         name="cancel_reminder",
         description=(
-            "Stop a reminder. Pass the exact name list_reminders returned - call that "
-            "first if you are not certain, because cancelling the wrong one is silent "
-            "and they will only find out when the reminder they wanted does not arrive."
+            "Stop a reminder for good, repeats included. Pass the exact name "
+            "list_reminders returned - call that first if you are not certain, because "
+            "cancelling the wrong one is silent and they will only find out when the "
+            "reminder they wanted does not arrive. When they say they DID the thing "
+            "('vitamin D done', 'took my zinc'), that is mark_reminder_done, not this."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={"what": types.Schema(type=types.Type.STRING)},
+            required=["what"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="mark_reminder_done",
+        description=(
+            "They did the thing a reminder is for: 'vitamin D done', 'took my zinc', "
+            "'stretched'. Marks it done for today, so the reminder stops nagging "
+            "today and a repeating one comes back on its next day. A task from their "
+            "plan or protocol is also ticked off on their day. Pass their words; it "
+            "is matched against what is set. Never answer 'done' for something that "
+            "has a reminder with 'I can't log that' - this is how you log it."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
@@ -943,7 +974,7 @@ DECLARATIONS = [
 # is talking to — a model cannot be trusted to decline on its own what it has
 # been handed the ability to do.
 _WRITE_TOOLS = {"log_water", "log_weight", "log_sleep", "log_workout",
-                "create_reminder", "cancel_reminder",
+                "create_reminder", "cancel_reminder", "mark_reminder_done",
                 "log_meal", "estimate_meal", "confirm_meal", "log_meal_for",
                 "discard_meal", "remove_meal", "clear_log",
                 "save_meal", "log_saved_meal", "edit_saved_meal", "decline_save",
@@ -1132,6 +1163,109 @@ async def _vitals_token(user_id: str) -> Optional[str]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("assistant.vitals_link_error", error=str(exc)[:160])
         return None
+
+
+_WEEKDAYS = {"mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6, "sun": 7}
+_DAY_NAMES = {v: k.capitalize() for k, v in _WEEKDAYS.items()}
+
+
+def _parse_days(raw: Any) -> tuple[list[int] | None, list[str]]:
+    """['fri'] / ['Friday', 'mon'] -> ([1, 5], []). Unknown words come back
+    in the second list so the model is told, not silently ignored. All seven
+    days is every day, returned as None."""
+    if not raw:
+        return None, []
+    if isinstance(raw, str):
+        raw = re.split(r"[\s,]+", raw)
+    days, bad = set(), []
+    for word in raw:
+        key = str(word).strip().lower()[:3]
+        if not key:
+            continue
+        if key in _WEEKDAYS:
+            days.add(_WEEKDAYS[key])
+        else:
+            bad.append(str(word))
+    if bad or not days:
+        return None, bad
+    return (None if len(days) == 7 else sorted(days)), []
+
+
+def _repeats_words(recurring: bool, days: Any) -> str:
+    if days:
+        days = sorted(int(d) for d in days)
+        if days == [1, 2, 3, 4, 5]:
+            return "every weekday"
+        if days == [6, 7]:
+            return "every weekend"
+        return "every " + ", ".join(_DAY_NAMES[d] for d in days)
+    return "every day" if recurring else "once"
+
+
+def _match_reminder(rows: list, what: str) -> Optional[dict]:
+    """The set reminder their words mean: exact name first, then either one
+    containing the other ('zinc' / 'Zinc supplement'). Spaces are ignored
+    ('vitamin d' / 'Vitamind')."""
+    def norm(s: Any) -> str:
+        return re.sub(r"[^a-z0-9]+", "", str(s or "").lower())
+
+    want = norm(what)
+    if not want:
+        return None
+    exact = [r for r in rows if norm(r.get("task_name")) == want]
+    if exact:
+        return exact[0]
+    return next(
+        (r for r in rows
+         if norm(r.get("task_name")) and (want in norm(r.get("task_name"))
+                                          or norm(r.get("task_name")) in want)),
+        None,
+    )
+
+
+#: Reminder ids with no task on the member's day behind them - stopping the
+#: reminder is the whole of "done". Challenge sessions and habits (RUN_,
+#: RUNH_, HAB_) count only when ticked in the challenge, which needs the app.
+_REMINDER_ONLY_PREFIXES = ("custom_", "sun_window_", "meal_")
+_CHALLENGE_PREFIXES = ("RUN_", "RUNH_", "HAB_")
+
+
+async def mark_reminder_done(user_id: str, task_name: str, task_id: str) -> Dict[str, Any]:
+    """Done for today: tick the task on their day when there is one, then
+    switch the reminder off until its next day.
+
+    The tick is the same write the app makes (POST checkins/.../task), and
+    fn_task_reminder_done reads it, so the push ladder stops too. The reminder
+    goes off through the API's "done" action, which only ends today; a
+    repeating one is re-armed for its next day by the rearm pass."""
+    from app.core.database import get_user_local_date  # noqa: PLC0415
+
+    ticked = False
+    if task_id and not task_id.startswith(_REMINDER_ONLY_PREFIXES + _CHALLENGE_PREFIXES):
+        try:
+            today, _tz = get_user_local_date(user_id)
+        except Exception:  # noqa: BLE001
+            today = None
+        if today:
+            out = await _api_post(
+                f"/api/v1/checkins/{user_id}/{today}/task",
+                {"task_id": task_id, "task_name": task_name, "completed": True},
+            )
+            ticked = not out.get("error")
+
+    off = await _api_post(
+        "/api/v2/tasks/reminder/action",
+        {"user_id": user_id, "task_id": task_id, "action": "done"},
+    )
+    if off.get("error"):
+        return {"error": f"could not mark {task_name} done right now"}
+    result: Dict[str, Any] = {"done": task_name, "reminder": "off for today"}
+    if ticked:
+        result["ticked_on_their_day"] = True
+    if task_id.startswith(_CHALLENGE_PREFIXES):
+        result["note"] = ("reminder stopped for today; to count it in the challenge "
+                          "they tick it on Today in the app")
+    return result
 
 
 async def _api_post(path: str, body: Dict[str, Any],
@@ -1663,22 +1797,34 @@ async def execute(
         # protocol engine schedules.
         task_id = "custom_" + re.sub(r"[^a-z0-9]+", "_", what.lower()).strip("_")[:40]
 
-        out = await _api_post(
-            "/api/v2/tasks/reminder/set",
-            {
-                "user_id": user_id,
-                "task_id": task_id,
-                "task_name": what,
-                "anchor": "custom",
-                "remind_at_time": at,
-                "apply_to_recurring": bool(args.get("repeat")),
-            },
-        )
+        days, bad = _parse_days(args.get("days"))
+        if bad:
+            return {"error": f"not a weekday: {', '.join(bad)} - use mon tue wed thu fri sat sun"}
+        body = {
+            "user_id": user_id,
+            "task_id": task_id,
+            "task_name": what,
+            "anchor": "custom",
+            "remind_at_time": at,
+            "apply_to_recurring": bool(args.get("repeat")) or bool(days),
+        }
+        if days:
+            body["repeat_days"] = days
+
+        out = await _api_post("/api/v2/tasks/reminder/set", body)
         if out.get("error"):
             return out
+        if days and out.get("repeat_days") != days:
+            # An API without repeat_days drops the field and stores a DAILY
+            # reminder - the exact bug this exists to fix. Take it back out.
+            await _api_delete("/api/v2/tasks/reminder",
+                              {"user_id": user_id, "task_id": task_id,
+                               "stop_repeating": "true"})
+            return {"error": "weekly reminders are not switched on yet - nothing was set; "
+                             "offer every day or a one-off instead"}
         return {"created": what, "at": at,
-                "repeats": "every day" if args.get("repeat") else "once",
-                "note": "read the name and time back so a typo is caught now"}
+                "repeats": _repeats_words(bool(body["apply_to_recurring"]), days),
+                "note": "read the name, days and time back so a typo is caught now"}
 
     if name == "list_reminders":
         out = await _api_get(f"/api/v2/tasks/reminder/active/{user_id}")
@@ -1720,14 +1866,20 @@ async def execute(
             d = local.date().isoformat()
             if d == today_str:
                 return "today"
-            return "tomorrow" if d > today_str else None
+            if d < today_str:
+                return None
+            if d == (date.fromisoformat(today_str) + timedelta(days=1)).isoformat():
+                return "tomorrow"
+            # A weekly one can be days out; name the day rather than "tomorrow".
+            return local.strftime("%A")
 
         return {
             "reminders": [
                 {
                     "what": r.get("task_name"),
                     "at": r.get("remind_at_time"),
-                    "repeats": "every day" if r.get("apply_to_recurring") else "once",
+                    "repeats": _repeats_words(bool(r.get("apply_to_recurring")),
+                                              r.get("repeat_days")),
                     "next": _when(r.get("next_fire_at")),
                 }
                 for r in rows
@@ -1746,23 +1898,35 @@ async def execute(
         # succeeds silently while the reminder keeps firing.
         listed = await _api_get(f"/api/v2/tasks/reminder/active/{user_id}")
         rows = (listed or {}).get("reminders") or [] if isinstance(listed, dict) else []
-        want = what.lower()
-        match = next(
-            (r for r in rows if want in (r.get("task_name") or "").lower()
-             or (r.get("task_name") or "").lower() in want),
-            None,
-        )
+        match = _match_reminder(rows, what)
         if not match:
             return {"error": f"nothing set matching '{what}'",
                     "currently_set": [r.get("task_name") for r in rows]}
 
+        # stop_repeating: without it the API only switches the reminder off
+        # for today, and the 5-minute rearm pass brings a repeating one back
+        # for tomorrow - "cancel" that did not cancel.
         out = await _api_delete(
             "/api/v2/tasks/reminder",
-            {"user_id": user_id, "task_id": match.get("current_task_id") or ""},
+            {"user_id": user_id, "task_id": match.get("current_task_id") or "",
+             "stop_repeating": "true"},
         )
         if out.get("error"):
             return out
         return {"cancelled": match.get("task_name")}
+
+    if name == "mark_reminder_done":
+        what = (args.get("what") or "").strip()
+        if not what:
+            return {"error": "done with what? call list_reminders"}
+        listed = await _api_get(f"/api/v2/tasks/reminder/active/{user_id}")
+        rows = (listed or {}).get("reminders") or [] if isinstance(listed, dict) else []
+        match = _match_reminder(rows, what)
+        if not match:
+            return {"error": f"no reminder set matching '{what}'",
+                    "currently_set": [r.get("task_name") for r in rows]}
+        return await mark_reminder_done(user_id, match.get("task_name") or what,
+                                        match.get("current_task_id") or "")
 
     if name in ("log_meal", "estimate_meal"):
         desc = (args.get("description") or "").strip()
