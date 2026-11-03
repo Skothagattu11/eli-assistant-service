@@ -1202,6 +1202,53 @@ def _repeats_words(recurring: bool, days: Any) -> str:
     return "every day" if recurring else "once"
 
 
+# Reminder ids the API's rearm pass brings back by itself (its
+# _NON_PLAN_TASK_PREFIXES). Only these are safe to report as "back on its next
+# day" while switched off: a plan-backed one that is off may have been retired
+# by plan generation for good.
+_SELF_REARMING = ("custom_", "sun_window_", "meal_", "foundation_", "SUPP_", "RUN_", "RUNH_")
+
+
+def _resting_reminders(user_id: str) -> list:
+    """Repeating reminders that are switched off for today only.
+
+    "done" on a reminder switches it off until the 5-minute rearm pass sets
+    up its next day, and the API's /active list leaves it out meanwhile. From
+    a live thread (2026-11-03): "done" to "submit time approvals", then
+    "can you update this reminder to only friday 3 pm?" a minute later, and
+    Eli said twice that nothing was set, because for that minute nothing was.
+    """
+    try:
+        from app.core.database import get_supabase  # noqa: PLC0415
+
+        rows = (
+            get_supabase().table("user_task_reminders")
+            .select("current_task_id, task_name, remind_at_time, apply_to_recurring, "
+                    "repeat_days, next_fire_at")
+            .eq("user_id", user_id)
+            .eq("is_active", False)
+            .eq("apply_to_recurring", True)
+            .execute()
+        ).data or []
+    except Exception as exc:  # noqa: BLE001
+        logger.info("reminders.resting_failed", error=str(exc)[:120])
+        return []
+    return [r for r in rows if (r.get("current_task_id") or "").startswith(_SELF_REARMING)]
+
+
+async def _reminder_rows(user_id: str) -> Any:
+    """Everything a member would call "my reminders": what is armed, plus the
+    repeating ones resting until their next day, marked resting=True."""
+    out = await _api_get(f"/api/v2/tasks/reminder/active/{user_id}")
+    if isinstance(out, dict) and out.get("error"):
+        return out
+    rows = list((out or {}).get("reminders") or []) if isinstance(out, dict) else []
+    armed = {r.get("current_task_id") for r in rows}
+    rows += [dict(r, resting=True) for r in _resting_reminders(user_id)
+             if r.get("current_task_id") not in armed]
+    return {"reminders": rows}
+
+
 def _match_reminder(rows: list, what: str) -> Optional[dict]:
     """The set reminder their words mean: exact name first, then either one
     containing the other ('zinc' / 'Zinc supplement'). Spaces are ignored
@@ -1827,7 +1874,7 @@ async def execute(
                 "note": "read the name, days and time back so a typo is caught now"}
 
     if name == "list_reminders":
-        out = await _api_get(f"/api/v2/tasks/reminder/active/{user_id}")
+        out = await _reminder_rows(user_id)
         if isinstance(out, dict) and out.get("error"):
             return out
         rows = (out or {}).get("reminders") or []
@@ -1880,11 +1927,14 @@ async def execute(
                     "at": r.get("remind_at_time"),
                     "repeats": _repeats_words(bool(r.get("apply_to_recurring")),
                                               r.get("repeat_days")),
-                    "next": _when(r.get("next_fire_at")),
+                    "next": ("done for today - back on its next day" if r.get("resting")
+                             else _when(r.get("next_fire_at"))),
                 }
                 for r in rows
             ],
-            "note": "times are the member's own local times — say them as written",
+            "note": "times are the member's own local times — say them as written. "
+                    "One marked done for today is still set and can be changed or "
+                    "cancelled like any other",
         }
 
     if name == "cancel_reminder":
@@ -1896,7 +1946,7 @@ async def execute(
         # id from their words. "cancel the zinc one" and the stored "Zinc
         # supplement" produce different slugs, and a DELETE on a guessed id
         # succeeds silently while the reminder keeps firing.
-        listed = await _api_get(f"/api/v2/tasks/reminder/active/{user_id}")
+        listed = await _reminder_rows(user_id)
         rows = (listed or {}).get("reminders") or [] if isinstance(listed, dict) else []
         match = _match_reminder(rows, what)
         if not match:
@@ -1919,12 +1969,15 @@ async def execute(
         what = (args.get("what") or "").strip()
         if not what:
             return {"error": "done with what? call list_reminders"}
-        listed = await _api_get(f"/api/v2/tasks/reminder/active/{user_id}")
+        listed = await _reminder_rows(user_id)
         rows = (listed or {}).get("reminders") or [] if isinstance(listed, dict) else []
         match = _match_reminder(rows, what)
         if not match:
             return {"error": f"no reminder set matching '{what}'",
                     "currently_set": [r.get("task_name") for r in rows]}
+        if match.get("resting"):
+            return {"done": match.get("task_name"), "already": True,
+                    "note": "it was already marked done today; it is back on its next day"}
         return await mark_reminder_done(user_id, match.get("task_name") or what,
                                         match.get("current_task_id") or "")
 
