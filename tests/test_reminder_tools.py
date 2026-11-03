@@ -16,6 +16,12 @@ from app.services import assistant_tools as t
 UID = "00000000-0000-0000-0000-000000000001"
 
 
+@pytest.fixture(autouse=True)
+def _no_resting(monkeypatch):
+    # Nothing resting unless a test says so; never reach a real database.
+    monkeypatch.setattr(t, "_resting_reminders", lambda _uid: [])
+
+
 # ── days ────────────────────────────────────────────────────────────────
 
 
@@ -168,3 +174,68 @@ async def test_done_with_nothing_matching_lists_what_is_set():
 async def test_done_is_a_write_tool():
     out = await t.execute("mark_reminder_done", {"what": "zinc"}, UID, can_write=False)
     assert "error" in out
+
+
+# ── done for today is still set ─────────────────────────────────────────
+#
+# Live thread 2026-11-03: "done" to the submit time approvals reminder, then
+# "can you update this reminder to only friday 3 pm?" a minute later. The
+# reminder was resting until the rearm pass and Eli said nothing was set.
+
+RESTING = {"task_name": "submit time approvals",
+           "current_task_id": "custom_submit_time_approvals",
+           "remind_at_time": "14:00", "apply_to_recurring": True,
+           "repeat_days": None, "next_fire_at": "2026-11-03T18:45:00+00:00"}
+
+
+async def test_list_shows_a_reminder_done_for_today(monkeypatch):
+    monkeypatch.setattr(t, "_resting_reminders", lambda _uid: [RESTING])
+    get = AsyncMock(return_value={"reminders": []})
+    with patch.object(t, "_api_get", get):
+        out = await t.execute("list_reminders", {}, UID, can_write=True)
+    assert out["reminders"] == [{"what": "submit time approvals", "at": "14:00",
+                                 "repeats": "every day",
+                                 "next": "done for today - back on its next day"}]
+
+
+async def test_armed_copy_wins_over_resting_one(monkeypatch):
+    monkeypatch.setattr(t, "_resting_reminders", lambda _uid: [RESTING])
+    armed = dict(RESTING, next_fire_at="2026-11-04T18:45:00+00:00")
+    with patch.object(t, "_api_get", AsyncMock(return_value={"reminders": [armed]})):
+        out = await t._reminder_rows(UID)
+    assert len(out["reminders"]) == 1 and not out["reminders"][0].get("resting")
+
+
+async def test_cancel_reaches_a_resting_reminder(monkeypatch):
+    monkeypatch.setattr(t, "_resting_reminders", lambda _uid: [RESTING])
+    delete = AsyncMock(return_value={"status": "cancelled"})
+    with patch.object(t, "_api_get", AsyncMock(return_value={"reminders": []})),          patch.object(t, "_api_delete", delete):
+        out = await t.execute("cancel_reminder", {"what": "submit time approvals"},
+                              UID, can_write=True)
+    assert out == {"cancelled": "submit time approvals"}
+    assert delete.call_args.args[1]["task_id"] == "custom_submit_time_approvals"
+
+
+async def test_done_twice_does_not_call_the_api(monkeypatch):
+    monkeypatch.setattr(t, "_resting_reminders", lambda _uid: [RESTING])
+    post = AsyncMock()
+    with patch.object(t, "_api_get", AsyncMock(return_value={"reminders": []})),          patch.object(t, "_api_post", post):
+        out = await t.execute("mark_reminder_done", {"what": "submit time approvals"},
+                              UID, can_write=True)
+    assert out["already"] is True
+    post.assert_not_called()
+
+
+def test_resting_skips_plan_backed_rows(monkeypatch):
+    rows = [RESTING, {"task_name": "D3 and K2", "current_task_id": "CPT_5"}]
+
+    class Q:
+        def __getattr__(self, _n):
+            return lambda *a, **k: self
+
+        def execute(self):
+            return type("R", (), {"data": rows})()
+
+    monkeypatch.undo()
+    monkeypatch.setattr("app.core.database.get_supabase", lambda: Q())
+    assert [r["task_name"] for r in t._resting_reminders(UID)] == ["submit time approvals"]
