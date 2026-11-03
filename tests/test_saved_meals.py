@@ -55,7 +55,7 @@ class FakeSaved:
             active=self.active, declined=self.declined, add=self.add, decline=self.decline,
             update=self.update, add_alias=self.add_alias, touch=self.touch,
             normalize=real.normalize, resolve=real.resolve, scaled=real.scaled,
-            summary=real.summary, PROMPT_CAP=real.PROMPT_CAP,
+            summary=real.summary, item_lines=real.item_lines, PROMPT_CAP=real.PROMPT_CAP,
         )
 
 
@@ -170,6 +170,24 @@ async def test_half_logs_half(kitchen):
     assert posted[-1]["totals"]["calories"] == 270
 
 
+async def test_the_reply_lists_what_is_in_it(kitchen):
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    whole = await log_writer.log_saved_meal("u-1", "daily lunch")
+    half = await log_writer.log_saved_meal("u-1", "daily lunch", servings=0.5)
+    assert whole["items"] == ["Chicken rice bowl, 1 bowl"]
+    # portions are the saved serving's words: shown at one serving only
+    assert half["items"] == ["Chicken rice bowl"]
+
+
+def test_item_lines_reads_portions_and_skips_blanks():
+    meal = {"items": [{"name": "oatmeal", "portion": "1 cup (234g)"},
+                      {"name": "Mixed nuts", "serving_description": "0.25 cup (30g)"},
+                      {"name": ""}, {"name": "Cocoa powder"}]}
+    assert real.item_lines(meal) == ["Oatmeal, 1 cup (234g)", "Mixed nuts, 0.25 cup (30g)", "Cocoa powder"]
+    assert real.item_lines(meal, with_portions=False) == ["Oatmeal", "Mixed nuts", "Cocoa powder"]
+
+
 async def test_a_confirmed_near_miss_is_remembered(kitchen):
     _, saved, _ = kitchen
     await _approved_lunch()
@@ -198,18 +216,41 @@ async def test_deleted_shortcuts_stop_matching(kitchen):
 async def test_offer_follows_should_offer_save(kitchen, monkeypatch):
     monkeypatch.setattr(log_writer, "should_offer_save", lambda *a: True)
     out = await _approved_lunch()
-    assert out["offer_to_save"]["suggested_name"] == "daily lunch"
-    assert "'daily lunch'" in out["offer_to_save"]["text"]
+    assert out["offer_to_save"]["suggested_name"] == "chicken rice bowl"
+    assert "'chicken rice bowl'" in out["offer_to_save"]["text"]
 
 
 async def test_suggested_name_does_not_collide(kitchen, monkeypatch):
     monkeypatch.setattr(log_writer, "should_offer_save", lambda *a: True)
     await _approved_lunch()
-    log_writer.save_meal("u-1", "daily lunch")
-    # "Is this your daily lunch?" → no, it's another lunch.
+    log_writer.save_meal("u-1", "chicken rice bowl")
+    # "Is this your chicken rice bowl?" → no, it's another lunch.
     await log_writer.estimate_meal("u-1", "chicken rice bowl", "lunch", not_saved=True)
     out = await log_writer.confirm_meal("u-1")
-    assert out["offer_to_save"]["suggested_name"] == "daily lunch 2"
+    assert out["offer_to_save"]["suggested_name"] == "chicken rice bowl lunch"
+
+
+def _items(*pairs):
+    return [{"name": n, "calories": c} for n, c in pairs]
+
+
+@pytest.mark.parametrize("kind, items, want", [
+    # the member's real saved lunches, which came out as daily lunch / 2 / 3
+    ("lunch", _items(("Quinoa", 292), ("Bell peppers", 24), ("Chicken breast", 198)), "quinoa lunch"),
+    ("lunch", _items(("Chicken and rice with bell peppers", 450), ("Hard-boiled eggs", 234)), "chicken and rice"),
+    ("lunch", _items(("Fried Rice", 684), ("Hard-Boiled Eggs", 234)), "fried rice"),
+    ("breakfast", _items(("Oatmeal", 158), ("Cocoa powder", 23), ("Mixed nuts", 170)), "oatmeal breakfast"),
+    ("snack", _items(("Grilled chicken", 200),), "chicken snack"),
+])
+def test_names_come_from_the_food(kind, items, want):
+    assert log_writer.suggest_name({"type": kind, "items": items}, set()) == want
+
+
+def test_names_fall_back_when_the_food_names_are_taken():
+    meal = {"type": "lunch", "items": _items(("Fried Rice", 684), ("Eggs", 234))}
+    taken = {real.normalize(n) for n in ("fried rice", "fried rice lunch", "fried rice and eggs")}
+    assert log_writer.suggest_name(meal, taken) == "daily lunch"
+    assert log_writer.suggest_name({"type": "lunch", "items": []}, set()) == "daily lunch"
 
 
 async def test_a_broken_offer_never_costs_the_log(kitchen, monkeypatch):

@@ -223,9 +223,15 @@ MEALS below. The point is the least typing possible, so:
 USING ONE. A message that names a saved meal ("daily lunch", "had my usual
 breakfast", "half the daily lunch", "daily lunch x2") → log_saved_meal straight
 away, with servings for half/double. No "Good to log?" — they approved those
-numbers when they saved it. Reply with the numbers and the day total, then
-"(say undo if that's wrong)". Something close but not a saved name ("quinoa
-chicken", "the lunch thing") → ask with what yes will do and the numbers:
+numbers when they saved it. Reply with the numbers, then what was in it — the
+result's items, one "• " line each, word for word — then the day total, then
+"(say undo if that's wrong)":
+  Logged protein oat meal — 351 kcal, 13g protein.
+  • Oatmeal, 1 cup (234g)
+  • Mixed nuts, 0.25 cup (30g)
+  You're at 351 for the day.
+Something close but not a saved name ("quinoa chicken", "the lunch thing")
+→ ask with what yes will do and the numbers:
 "Log your daily lunch — 514 kcal, 49g protein?" On yes, log it with remember_as
 set to what they said, so it matches next time.
 
@@ -916,6 +922,8 @@ def _done_so_far(done: List[tuple]) -> Optional[str]:
                 bits = ", ".join(b for b in (f"{kcal} kcal" if kcal is not None else "",
                                              f"{prot}g protein" if prot is not None else "") if b)
                 lines.append(f"Logged {m.get('name') or 'that meal'}" + (f" — {bits}." if bits else "."))
+            if name == "log_saved_meal":
+                lines.extend(f"• {i}" for i in res.get("items") or [])
             day = _n((res.get("day_so_far") or {}).get("calories"))
             if day is not None:
                 lines.append(f"You're at {day:,} kcal for the day.")
