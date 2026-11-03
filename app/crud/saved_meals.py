@@ -184,6 +184,19 @@ def scaled(meal: Dict[str, Any], servings: float) -> Dict[str, Any]:
     return out
 
 
+def item_lines(meal: Dict[str, Any], with_portions: bool = True) -> List[str]:
+    """'Oatmeal, 1 cup (234g)' per item, in the saved order."""
+    out = []
+    for i in (meal.get("items") or [])[:8]:
+        name = (i.get("name") or "").strip()
+        if not name:
+            continue
+        name = name[:1].upper() + name[1:]
+        portion = (i.get("portion") or i.get("serving_description") or "").strip()
+        out.append(f"{name}, {portion}" if with_portions and portion else name)
+    return out
+
+
 def summary(row: Dict[str, Any]) -> Dict[str, Any]:
     meal = row.get("meal") or {}
     totals = meal.get("totals") or {}

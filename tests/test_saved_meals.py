@@ -55,7 +55,7 @@ class FakeSaved:
             active=self.active, declined=self.declined, add=self.add, decline=self.decline,
             update=self.update, add_alias=self.add_alias, touch=self.touch,
             normalize=real.normalize, resolve=real.resolve, scaled=real.scaled,
-            summary=real.summary, PROMPT_CAP=real.PROMPT_CAP,
+            summary=real.summary, item_lines=real.item_lines, PROMPT_CAP=real.PROMPT_CAP,
         )
 
 
@@ -168,6 +168,24 @@ async def test_half_logs_half(kitchen):
     log_writer.save_meal("u-1", "daily lunch")
     await log_writer.log_saved_meal("u-1", "daily lunch", servings=0.5)
     assert posted[-1]["totals"]["calories"] == 270
+
+
+async def test_the_reply_lists_what_is_in_it(kitchen):
+    await _approved_lunch()
+    log_writer.save_meal("u-1", "daily lunch")
+    whole = await log_writer.log_saved_meal("u-1", "daily lunch")
+    half = await log_writer.log_saved_meal("u-1", "daily lunch", servings=0.5)
+    assert whole["items"] == ["Chicken rice bowl, 1 bowl"]
+    # portions are the saved serving's words: shown at one serving only
+    assert half["items"] == ["Chicken rice bowl"]
+
+
+def test_item_lines_reads_portions_and_skips_blanks():
+    meal = {"items": [{"name": "oatmeal", "portion": "1 cup (234g)"},
+                      {"name": "Mixed nuts", "serving_description": "0.25 cup (30g)"},
+                      {"name": ""}, {"name": "Cocoa powder"}]}
+    assert real.item_lines(meal) == ["Oatmeal, 1 cup (234g)", "Mixed nuts, 0.25 cup (30g)", "Cocoa powder"]
+    assert real.item_lines(meal, with_portions=False) == ["Oatmeal", "Mixed nuts", "Cocoa powder"]
 
 
 async def test_a_confirmed_near_miss_is_remembered(kitchen):

@@ -984,6 +984,10 @@ async def log_saved_meal(user_id: str, name: str, servings: float = 1.0,
     if remember_as and "match" not in saved_meals.resolve([row], remember_as):
         saved_meals.add_alias(user_id, db, row, remember_as)
     out["from_saved_meal"] = row["name"]
+    # What's in it, so the reply can say so: a shortcut name alone ("daily
+    # lunch") hides what was logged. Portions only at one serving — they are
+    # the saved serving's words and would be wrong for half or double.
+    out["items"] = saved_meals.item_lines(meal, with_portions=servings == 1)
     out["meal_id"] = meal["id"]
     out["undo"] = "if they say undo/wrong, remove_meal with meal_id"
     return out
