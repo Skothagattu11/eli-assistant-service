@@ -35,6 +35,7 @@ Docs: https://docs.sendblue.com/api-v2
 from __future__ import annotations
 
 import asyncio
+import inspect
 import hmac
 import re
 import time
@@ -684,6 +685,22 @@ async def process_inbound(body: dict) -> dict:
 async def _answer(user_id: str, from_number: str, text: str, media_url, client, db,
                   body: dict) -> dict:
     """A consented member's message: the photo path or the assistant."""
+    # "..." on their phone at once. A cold answer takes 5-15 s (context snapshot,
+    # then the model), and without it the member sees nothing at all for that long.
+    # Its own task: send_typing waits on Sendblue for up to 5 s, and the answer
+    # must not wait behind a cosmetic call.
+    async def _typing() -> None:
+        try:
+            pending = client.send_typing(from_number)
+            if inspect.isawaitable(pending):
+                await pending
+        except Exception as exc:  # noqa: BLE001 - cosmetic; never fail an answer over it
+            logger.debug("sendblue.typing_failed", error=str(exc)[:120])
+
+    typing = asyncio.create_task(_typing())
+    _TASKS.add(typing)
+    typing.add_done_callback(_TASKS.discard)
+
     # ── a photo ──────────────────────────────────────────────────────────────
     #
     # Read it, decide WHAT IT IS, and route on that. Food gets the deterministic

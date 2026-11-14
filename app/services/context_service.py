@@ -32,7 +32,10 @@ from app.core.config import settings, get_p_headers
 logger = structlog.get_logger(__name__)
 
 _CACHE_TTL_SECONDS = 30 * 60   # 30 minutes
-_CACHE_MAX_ENTRIES = 30        # evict oldest entries beyond this limit
+# One entry per member per day, and the reminder loop now keeps every active
+# member's entry warm (see fetch(max_age_s=...)). At 30 the loop evicted the
+# very entries the chat was about to need.
+_CACHE_MAX_ENTRIES = 1000      # evict oldest entries beyond this limit
 
 
 @dataclass
@@ -203,15 +206,21 @@ class ContextService:
             del self._cache[k]
 
     async def fetch(self, user_id: str, for_date: str, force_refresh: bool = False,
-                    auth_token: Optional[str] = None) -> UserContext:
+                    auth_token: Optional[str] = None,
+                    max_age_s: Optional[float] = None) -> UserContext:
+        """max_age_s: re-fetch when the cached entry is older than this, even
+        inside the TTL. The reminder loop passes a value below the TTL so it
+        refreshes each member's entry before it expires, and a member's message
+        finds it warm instead of waiting 5-15 s on the snapshot endpoint."""
         cache_key = f"{user_id}:{for_date}"
         now = time.monotonic()
+        ttl = _CACHE_TTL_SECONDS if max_age_s is None else min(max_age_s, _CACHE_TTL_SECONDS)
 
         # Only use cache for unauthenticated fetches; always re-fetch when caller
         # supplies a JWT so we get live wearable data instead of cached nulls.
         if not force_refresh and not auth_token and cache_key in self._cache:
             cached_at, cached_ctx = self._cache[cache_key]
-            if now - cached_at < _CACHE_TTL_SECONDS:
+            if now - cached_at < ttl:
                 logger.debug("Context cache hit", user_id=user_id, age_s=int(now - cached_at))
                 return cached_ctx
 
@@ -478,3 +487,10 @@ class ContextService:
             ctx.weekly_category_progress = wk.get("category_progress") or {}
 
         return ctx
+
+
+# The one cache for the process. Chat (message_dispatch), the reminder loop
+# and group chats all read the same member context; with separate instances
+# the loop fetched every member's snapshot every 30 minutes and the chat still
+# found its own cache cold, paying the 5-15 s snapshot call on the message.
+context_service = ContextService()

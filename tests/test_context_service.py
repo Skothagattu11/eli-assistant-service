@@ -81,3 +81,34 @@ async def test_fetch_handles_api_failure_gracefully():
     assert ctx.user_id == "u1"
     assert ctx.protocol_name == ""
     assert ctx.recovery_score is None
+
+
+# ── shared cache, refreshed ahead of expiry ───────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_max_age_refreshes_inside_the_ttl_and_plain_reads_still_hit():
+    svc = ContextService()
+    calls = []
+
+    async def _fake_fetch_all(user_id, for_date, auth_token=None):
+        calls.append(user_id)
+        return UserContext(user_id=user_id)
+
+    clock = [1000.0]
+    with patch.object(svc, "_fetch_all", side_effect=_fake_fetch_all), \
+         patch("app.services.context_service.time.monotonic", side_effect=lambda: clock[0]):
+        await svc.fetch("u1", "2026-11-14")              # cold: fetch
+        clock[0] += 21 * 60
+        await svc.fetch("u1", "2026-11-14")              # chat read at 21 min: cache hit
+        assert len(calls) == 1
+        await svc.fetch("u1", "2026-11-14", max_age_s=20 * 60)  # loop: older than 20 min, refresh
+        assert len(calls) == 2
+        clock[0] += 25 * 60
+        await svc.fetch("u1", "2026-11-14")              # 25 min after the refresh: still warm
+        assert len(calls) == 2
+
+
+def test_chat_and_reminder_loop_share_one_cache():
+    from app.services import context_service as cs, message_dispatch, reminder_scheduler
+    assert message_dispatch._context_service is cs.context_service
+    assert reminder_scheduler._context_service is cs.context_service
