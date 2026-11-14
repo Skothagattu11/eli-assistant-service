@@ -266,6 +266,10 @@ class ContextService:
                 if not isinstance(ch_r, BaseException) and ch_r.status_code == 200:
                     ctx.challenges = (ch_r.json() or {}).get("challenges") or []
                     ctx.challenges_loaded = True
+                    # Which sports each workout target counts, so Eli can
+                    # route a typed workout by what it was (workout_sports).
+                    from app.services.workout_sports import attach_workout_rules  # noqa: PLC0415
+                    await attach_workout_rules(ctx.challenges)
             except Exception:  # noqa: BLE001
                 pass  # best-effort, like the SC profile
 

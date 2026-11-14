@@ -49,7 +49,7 @@ from google.genai import types
 
 from app.core.auth import primary_service_key
 from app.core.config import settings, get_p_headers
-from app.services import log_writer
+from app.services import log_writer, workout_sports
 
 logger = structlog.get_logger(__name__)
 
@@ -459,7 +459,14 @@ DECLARATIONS = [
             "where it counts now, where it is waiting for a teammate to approve, and "
             "why it doesn't count anywhere else: tell them that in one short line. "
             "If it asks for minutes, ask how long it was and call again with them; "
-            "nothing was logged yet."
+            "nothing was logged yet. "
+            "Set `sport` from what they MEANT, not how they spelled it: 'pickle ball', "
+            "'played some dinks' -> Pickleball; 'lifted', 'leg day' -> Strength training. "
+            "THEIR CHALLENGES lists 'workouts that count' for each challenge; a workout "
+            "counts toward a challenge when its sport is one listed there and it is long "
+            "enough, so choose the sport that matches what they did and that challenge. "
+            "If it could be either of two sports their challenges count differently, ask. "
+            "Never pick a sport they did not do to make it count."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
@@ -468,10 +475,15 @@ DECLARATIONS = [
                     type=types.Type.STRING,
                     description="What they did, their words: '45 min run', 'yoga', 'upper body'",
                 ),
+                "sport": types.Schema(
+                    type=types.Type.STRING,
+                    enum=workout_sports.SPORTS,
+                    description="The sport it was, by meaning. 'Other' keeps their words.",
+                ),
                 "duration_minutes": types.Schema(type=types.Type.INTEGER),
                 "day": types.Schema(type=types.Type.STRING),
             },
-            required=["activity"],
+            required=["activity", "sport"],
         ),
     ),
     types.FunctionDeclaration(
@@ -1800,16 +1812,20 @@ async def execute(
         if not minutes and workout_reviews.in_workout_challenge(user_id, db):
             return {"logged": False, "ask": "how many minutes it was",
                     "why": "it counts in their challenge only with the minutes"}
+        # Recorded under the canonical sport: challenges count a workout by
+        # matching this name (fn_cc_route_workout), and "pickle ball" as typed
+        # missed a pickleball challenge (2026-11-14).
+        recorded = workout_sports.recorded_name(args.get("sport"), activity)
         out = await _api_post(
             "/api/v2/entropy/manual-activity",
-            {"user_id": user_id, "date": day, "activity_name": activity,
+            {"user_id": user_id, "date": day, "activity_name": recorded,
              "duration_minutes": int(minutes) if minutes else None},
         )
         if out.get("error"):
             return out
         # Echo the name back so the model repeats it: this is where "Walkinh"
         # and "Strength trainy" get caught, while the member is still looking.
-        return {"logged": "workout", "day": day, "activity": activity,
+        return {"logged": "workout", "day": day, "activity": activity, "recorded_as": recorded,
                 "duration_minutes": minutes,
                 "counted_toward": out.get("goal_id") or "nothing specific",
                 "challenges": workout_reviews.routes(user_id, out.get("id"), db),

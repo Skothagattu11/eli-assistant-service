@@ -807,6 +807,9 @@ def _challenge_line(c: Dict[str, Any]) -> Optional[str]:
         bits.append("today done")
     elif need:
         bits.append(f"today needs: {need}" + (" (not done yet)" if today is False else ""))
+    if c.get("workoutRules"):
+        from app.services.workout_sports import describe_rules  # noqa: PLC0415
+        bits.append("workouts that count: " + describe_rules(c["workoutRules"]))
     if c.get("daysCounted"):
         bits.append(f"{c['daysCounted']} days counted")
     st = c.get("standing") or {}
