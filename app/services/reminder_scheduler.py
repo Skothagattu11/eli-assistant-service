@@ -13,7 +13,7 @@ from app.core.config import settings, get_p_headers
 from app.core.database import get_supabase
 from app.crud.activations import get_active_activations, update_last_reminder_sent
 from app.crud.sessions import get_session, save_session
-from app.services.context_service import ContextService, UserContext
+from app.services.context_service import ContextService, UserContext, context_service
 from app.services.gemini_client import get_client, make_config, FLASH
 from app.services import ai_consent, ai_gateway, activity_checkin, challenge_moments, digest, draft_nudges, log_writer
 from app.services.sendblue_client import get_sendblue_client
@@ -28,7 +28,7 @@ logger = structlog.get_logger(__name__)
 _scheduler = AsyncIOScheduler(
     job_defaults={"misfire_grace_time": 300, "coalesce": True, "max_instances": 1}
 )
-_context_service = ContextService()
+_context_service = context_service  # shared with the reminder loop: one warm cache
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1017,7 +1017,10 @@ async def _run_reminders():
         yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
 
         try:
-            ctx = await _context_service.fetch(user_id, today)
+            # Refreshed at 20 minutes, inside the 30-minute TTL: this loop runs
+            # every 5, so the entry never expires and the member's next message
+            # to Eli reads it from cache.
+            ctx = await _context_service.fetch(user_id, today, max_age_s=20 * 60)
 
             # Determine if this is the evening check-in window so we can
             # force-refresh the context (stale 30-min cache misses end-of-day data).

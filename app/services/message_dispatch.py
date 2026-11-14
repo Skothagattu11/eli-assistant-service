@@ -34,13 +34,13 @@ from app.handlers.cart_handler import handle_cart_check
 from app.handlers.qa_handler import handle_qa
 from app.handlers.rehab_handler import handle_rehab
 from app.core.database import get_user_local_date
-from app.services.context_service import ContextService
+from app.services.context_service import ContextService, context_service
 from app.services.intent_router import IntentRouter, Intent
 from app.services import ai_gateway, assistant, assistant_tools
 
 logger = structlog.get_logger(__name__)
 _intent_router = IntentRouter()
-_context_service = ContextService()
+_context_service = context_service  # shared with the reminder loop: one warm cache
 
 
 async def _fetch_plan(user_id: str, for_date: str) -> Optional[dict]:
