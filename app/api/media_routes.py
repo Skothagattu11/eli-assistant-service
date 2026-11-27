@@ -888,3 +888,128 @@ async def estimate_item(
         "model": FLASH,
         "latency_ms": latency_ms,
     }
+
+
+# ── workout screenshots ("Log from a screenshot" in the app) ────────────────
+
+#: Image types worth sending to the model; anything else is refused before it costs tokens.
+_WORKOUT_IMAGE_TYPES = ("image/jpeg", "image/jpg", "image/png", "image/heic", "image/heif", "image/webp")
+
+
+def _storage_url_allowed(url: str) -> bool:
+    """Only our own Supabase Storage. Fetching any URL a client names would let
+    this service be pointed at internal addresses (SSRF)."""
+    base = (settings.SUPABASE_URL or "").rstrip("/")
+    return bool(base) and url.startswith(f"{base}/storage/v1/object/")
+
+
+async def _fetch_storage_image(url: str, authorization: Optional[str]) -> tuple[bytes, str]:
+    from fastapi import HTTPException  # noqa: PLC0415
+    from app.services.log_writer import PHOTO_MAX_BYTES  # noqa: PLC0415
+
+    if not _storage_url_allowed(url):
+        raise HTTPException(status_code=400, detail="image_url must be a Supabase Storage URL")
+    headers = {}
+    # A private bucket is read as the member, so they can only send their own files.
+    if "/object/authenticated/" in url and authorization:
+        headers = {"Authorization": authorization, "apikey": settings.SUPABASE_KEY}
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as c:
+            r = await c.get(url, headers=headers)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("extract_workout.fetch_failed", error=str(e)[:160])
+        raise HTTPException(status_code=400, detail="Could not fetch image_url")
+    if r.status_code != 200:
+        raise HTTPException(status_code=400, detail="Could not fetch image_url")
+    if len(r.content) > PHOTO_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Image too large")
+    mime = (r.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
+    return r.content, mime
+
+
+@router.post("/extract-workout")
+async def extract_workout(
+    image: Optional[UploadFile] = File(None),
+    image_url: Optional[str] = Form(None),
+    user_id: Optional[str] = Form(None),
+    # The member's local date (YYYY-MM-DD), so "Today" and "Mon" on the screenshot
+    # resolve without a profile read. Falls back to their profile timezone.
+    local_date: Optional[str] = Form(None),
+    authorization: Optional[str] = Header(None),
+    caller: Optional[str] = Depends(member_or_service),
+):
+    """Read one workout off a screenshot, for the app to confirm and log.
+
+    Never writes anything: the app shows the fields on an editable sheet and
+    saves through its own manual-workout path. Values are converted to SI and
+    checked for plausibility in app/services/workout_extract.py.
+    """
+    from datetime import date as _date  # noqa: PLC0415
+    from fastapi import HTTPException  # noqa: PLC0415
+    from app.services import workout_extract  # noqa: PLC0415
+    from app.services.log_writer import PHOTO_MAX_BYTES  # noqa: PLC0415
+
+    user_id = subject_for(caller, user_id)
+    if not user_id:
+        raise HTTPException(status_code=400, detail="user_id is required for a service call")
+    if image is None and not image_url:
+        raise HTTPException(status_code=400, detail="Send image or image_url")
+    ai_consent.refuse_if_declined(user_id)
+    ai_gateway.bind_subject(user_id)
+
+    if image is not None:
+        image_bytes = await image.read(PHOTO_MAX_BYTES + 1)
+        if len(image_bytes) > PHOTO_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="Image too large")
+        mime_type = (image.content_type or "image/jpeg").lower()
+    else:
+        image_bytes, mime_type = await _fetch_storage_image(image_url, authorization)
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Empty image")
+    if mime_type not in _WORKOUT_IMAGE_TYPES:
+        return {"status": "error", "reason": "not_image"}
+
+    today = None
+    if local_date:
+        try:
+            today = _date.fromisoformat(local_date[:10])
+        except ValueError:
+            today = None
+    if today is None:
+        try:
+            today = _date.fromisoformat(_today(user_id))
+        except Exception:  # noqa: BLE001
+            today = datetime.now(timezone.utc).date()
+
+    client = get_client()
+    # thinking_budget=0 for the reason extract_label gives; the JSON is ~400 tokens.
+    config = make_config(json_mode=True, temperature=0, max_tokens=1024, thinking_budget=0)
+    contents = [workout_extract.prompt(today), types.Part.from_bytes(data=image_bytes, mime_type=mime_type)]
+
+    started = datetime.now(timezone.utc)
+    parsed = None
+    last_error: Exception | None = None
+    for attempt, delay in enumerate((1.0, 3.0, 0.0)):
+        try:
+            response = await client.aio.models.generate_content(model=FLASH, contents=contents, config=config)
+            parsed = extract_json(response.text)
+            break
+        except Exception as e:  # noqa: BLE001
+            last_error = e
+            if "RESOURCE_EXHAUSTED" not in str(e) and "429" not in str(e):
+                break
+            if delay:
+                logger.info("workout extraction throttled, retrying", attempt=attempt + 1, delay=delay)
+                await asyncio.sleep(delay)
+
+    if parsed is None:
+        throttled = last_error is not None and ("RESOURCE_EXHAUSTED" in str(last_error) or "429" in str(last_error))
+        logger.warning("workout extraction failed", error=str(last_error)[:300], throttled=throttled)
+        return {"status": "error", "reason": "busy" if throttled else "unreadable"}
+
+    out = workout_extract.validate(parsed, today)
+    logger.info("workout extraction", outcome=out.get("reason") or "ok",
+                sport=(out.get("workout") or {}).get("sport"), dropped=out.get("dropped"))
+    out["model"] = FLASH
+    out["latency_ms"] = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
+    return out

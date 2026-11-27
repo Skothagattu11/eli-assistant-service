@@ -1,0 +1,13 @@
+{"is_workout": true, "workout_confidence": 0.97, "reason": null,
+ "sport": {"text": "Morning Run", "confidence": 0.95},
+ "start_date": {"text": "Today", "iso": "2026-11-27", "confidence": 0.9},
+ "start_time": {"text": "7:02 AM", "hhmm": "07:02", "confidence": 0.9},
+ "duration": {"text": "26:00", "confidence": 0.95},
+ "distance": {"value": 5.0, "unit": "km", "confidence": 0.97},
+ "pace": {"text": "5:12 /km", "confidence": 0.93},
+ "speed": null,
+ "avg_hr": {"value": 152, "confidence": 0.9},
+ "max_hr": {"value": 171, "confidence": 0.88},
+ "calories": {"value": 389, "confidence": 0.8},
+ "elevation": {"value": 42, "unit": "m", "confidence": 0.85},
+ "source_app": {"text": "Strava", "confidence": 0.95}}
