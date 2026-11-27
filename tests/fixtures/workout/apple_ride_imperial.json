@@ -1,0 +1,13 @@
+{"is_workout": true, "workout_confidence": 92,
+ "sport": {"text": "Outdoor Cycle", "confidence": 0.9},
+ "start_date": {"text": "Yesterday", "iso": null, "confidence": 0.8},
+ "start_time": {"text": "5:30 PM", "hhmm": "17:30", "confidence": 0.85},
+ "duration": {"text": "1:02:33", "confidence": 0.9},
+ "distance": {"value": "18.4", "unit": "mi", "confidence": 0.9},
+ "pace": {"text": null, "confidence": 0},
+ "speed": {"value": 17.6, "unit": "mph", "confidence": 0.85},
+ "avg_hr": {"value": 141, "confidence": 0.8},
+ "max_hr": null,
+ "calories": {"value": "1,045", "confidence": 0.8},
+ "elevation": {"value": 820, "unit": "ft", "confidence": 0.7},
+ "source_app": {"text": "Apple Fitness", "confidence": 0.7}}

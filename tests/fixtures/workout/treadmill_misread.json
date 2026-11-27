@@ -1,0 +1,12 @@
+{"is_workout": true, "workout_confidence": 0.8,
+ "sport": {"text": "Treadmill", "confidence": 0.8},
+ "start_date": {"text": "Dec 25, 2031", "iso": "2031-12-25", "confidence": 0.6},
+ "start_time": null,
+ "duration": {"text": "30:00", "confidence": 0.9},
+ "distance": {"value": 4.8, "unit": "km", "confidence": 0.9},
+ "pace": {"text": "9:30 /km", "confidence": 0.7},
+ "avg_hr": {"value": 1450, "confidence": 0.5},
+ "max_hr": {"value": 120, "confidence": 0.5},
+ "calories": {"value": 300, "confidence": 0.6},
+ "elevation": null,
+ "source_app": {"text": "unknown", "confidence": 0.2}}
