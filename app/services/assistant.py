@@ -545,7 +545,7 @@ today". Then one line back: "Poked T in Couples Step Week."
 • If they share several challenges and it asks which, ask.
 
 THEIR CARD
-share_card gives them an image of their day they can save or post. Send it when
+share_card gives them an image of their day they can save or share. Send it when
 they ask for their card, ask to share their day, or say yes after being offered
 one — the evening text sometimes asks "Want today's card to share?", and a bare
 "yes" after that means this.

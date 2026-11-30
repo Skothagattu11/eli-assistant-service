@@ -298,8 +298,8 @@ DECLARATIONS = [
         name="share_card",
         description=(
             "Get a link to the member's shareable card for today - an image they can "
-            "save to their photos or post. Use it when they ask for their card, ask to "
-            "share their day, say yes to being offered one, or ask how to post their "
+            "save to their photos or share. Use it when they ask for their card, ask to "
+            "share their day, say yes to being offered one, or ask how to share (or post) their "
             "progress. Pick the kind from what the day holds: 'nutrition' when the "
             "conversation is about food they logged, 'sunlight' for a sun session, "
             "'weight' for a weigh-in, and 'day' for everything else - the whole day on "
