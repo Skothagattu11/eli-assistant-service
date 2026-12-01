@@ -27,12 +27,14 @@ turn that calls log_water and then phrases the confirmation badly passes here.
 
 USAGE
 
-    export GEMINI_API_KEY=...            # or GOOGLE_API_KEY / ADC on Cloud Run
+    gcloud auth application-default login           # Vertex AI via ADC; no API key is used
     python scripts/assistant_eval.py                 # everything
     python scripts/assistant_eval.py --only food     # cases tagged food
     python scripts/assistant_eval.py --repeat 3      # 3x each, to see flakiness
 
-Exit code is 1 if any case fails, so it can gate a deploy.
+Exit code is 1 if any case fails, so it can gate a deploy. Without database
+credentials it logs 'supabase_url is required' warnings; they are expected,
+because every tool is stubbed. Latest results: evals/RESULTS.md.
 """
 from __future__ import annotations
 

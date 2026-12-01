@@ -12,7 +12,7 @@ Python · FastAPI · Gemini · Supabase Postgres · Cloud Run
 
 ## For reviewers: a 10-minute reading path
 
-1. **[`scripts/assistant_eval.py`](scripts/assistant_eval.py)**: evaluation against the real model, prompt and tool loop, with only tool execution stubbed. It's tagged, repeatable to catch flakiness, and exits 1 to block a deploy. The docstring says what it can't catch.
+1. **[`scripts/assistant_eval.py`](scripts/assistant_eval.py)**: evaluation against the real model, prompt and tool loop, with only tool execution stubbed. It's tagged, repeatable to catch flakiness, and exits 1 to block a deploy. The docstring says what it can't catch. **Latest run: 30 of 31 cases passed all 3 repeats, 1 flaky ([results](evals/RESULTS.md)).**
 2. **[`app/services/ai_gateway.py`](app/services/ai_gateway.py)**: the single gateway every model call goes through. It handles consent, strips identifying details and logs what is sent. A test fails the build if anything bypasses it.
 3. **[`app/services/assistant.py`](app/services/assistant.py) → `run()`**: the agent loop. It's bounded by `MAX_ROUNDS`, the tools offered depend on who is calling, and it always replies.
 4. **[`docs/2026-10-24-eli-ai-privacy-gateway.md`](docs/2026-10-24-eli-ai-privacy-gateway.md)**: the design doc behind #2. It starts from an audit of what was actually reaching the model.
