@@ -4,9 +4,9 @@ The production backend for **Eli**, the AI companion in the Entropy app. Members
 
 Python · FastAPI · Gemini · Supabase Postgres · Cloud Run
 
-[![Eli demo: an iMessage conversation with Eli, end to end](docs/media/eli-showcase.gif)](docs/media/eli-showcase.mp4)
+[![Meet Eli: a 30-second launch film](docs/media/eli-showcase.gif)](docs/media/eli-showcase.mp4)
 
-*A 50-second walkthrough: logging a meal by text and by photo, two logs in one message, a question about the member's own data, and a reminder that follows up. The GIF is silent; [watch the MP4 with voice-over](docs/media/eli-showcase.mp4).*
+*30 seconds: text a meal, snap a plate, ask about your own data, set a reminder that follows up. The GIF is silent; [watch it with sound](docs/media/eli-showcase.mp4).*
 
 > Published as a code sample. It runs in production against private infrastructure, so it won't start without credentials. The test suite (1,270+ tests) runs offline.
 
