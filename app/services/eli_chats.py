@@ -97,8 +97,8 @@ def _kind_label(conv: Dict[str, Any]) -> str:
     return "two-person" if conv.get("type") == "direct" else "group"
 
 
-def tag_uses_today(db: Any, user_id: str) -> int:
-    start = datetime.now(timezone.utc) - timedelta(hours=24)
+def tag_uses_today(db: Any, user_id: str, now: Optional[datetime] = None) -> int:
+    start = (now or datetime.now(timezone.utc)) - timedelta(hours=24)
     try:
         res = (db.table("direct_messages").select("id", count="exact")
                .eq("sender_id", ELI_USER_ID).eq("attachment_metadata->>asked_by", user_id)
@@ -275,7 +275,7 @@ async def reply(db: Any, user_id: str, conversation_id: str, message_id: str,
         if not eli_groups.plus_active(db, user_id):
             return {"status": "plus_required"}
         used, limit, _plus = eli_scan.usage_today(user_id)
-        if used + tag_uses_today(db, user_id) >= limit:
+        if used + tag_uses_today(db, user_id, now) >= limit:
             return {"status": "limit"}
 
     members = [{"user_id": str(p["user_id"]), "phone_number": str(p["user_id"]),

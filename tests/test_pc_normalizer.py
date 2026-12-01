@@ -11,8 +11,8 @@ import pytest
 from app.services.pc_normalizer import RulesetIndex, normalize_name, parse, parse_list
 
 FIX = Path(__file__).parent / "fixtures" / "pc"
-CASES = json.loads((FIX / "normalize_cases.json").read_text())["cases"]
-SNAPSHOT = json.loads((FIX / "ruleset_v1.json").read_text())
+CASES = json.loads((FIX / "normalize_cases.json").read_text(encoding="utf-8"))["cases"]
+SNAPSHOT = json.loads((FIX / "ruleset_v1.json").read_text(encoding="utf-8"))
 INDEX = RulesetIndex(SNAPSHOT)
 
 

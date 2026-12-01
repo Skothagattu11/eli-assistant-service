@@ -91,7 +91,7 @@ class TestTheTimezoneLookup:
             calls.append(user_id)
             return "2026-10-05", "America/New_York"
 
-        with patch("app.core.database.get_user_local_date", fake):
+        with patch("app.core.database.get_user_local_date", fake),                 patch.object(lw, "get_supabase", lambda: None):
             lw._member_today("m1")
             lw._member_today("m1")
             lw._member_today("m1")

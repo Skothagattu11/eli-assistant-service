@@ -305,7 +305,7 @@ def test_nothing_builds_its_own_gemini_client():
     check in the gateway."""
     root = pathlib.Path(__file__).resolve().parents[1] / "app"
     offenders = [str(p.relative_to(root)) for p in root.rglob("*.py")
-                 if re.search(r"genai\.Client\(", p.read_text())
+                 if re.search(r"genai\.Client\(", p.read_text(encoding="utf-8"))
                  and p.name != "gemini_client.py"]
     assert offenders == []
 
