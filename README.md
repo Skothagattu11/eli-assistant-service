@@ -4,6 +4,10 @@ The production backend for **Eli**, the AI companion in the Entropy app. Members
 
 Python · FastAPI · Gemini · Supabase Postgres · Cloud Run
 
+[![Eli demo: an iMessage conversation on the left, the agent's tool calls for each message on the right](docs/media/eli-showcase.gif)](docs/media/eli-showcase.mp4)
+
+*A one-minute demo: each message, the tools the agent called (with real tool names and parameters), and which of its 43 tools it has used so far. [Full-quality MP4](docs/media/eli-showcase.mp4).*
+
 > Published as a code sample. It runs in production against private infrastructure, so it won't start without credentials. The test suite (1,270+ tests) runs offline.
 
 ## For reviewers: a 10-minute reading path
